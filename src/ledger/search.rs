@@ -1,0 +1,165 @@
+//! The Transactions page list: filters, search, totals and paging.
+
+use chrono::NaiveDate;
+use sqlx::{PgConnection, Postgres, QueryBuilder};
+use uuid::Uuid;
+
+use crate::models::{TXN_ROW_SELECT, TxnRow};
+use crate::money;
+use crate::util::parse_iso_date;
+
+pub const PAGE_SIZE: i64 = 100;
+pub const KINDS: [&str; 7] = ["expense", "income", "transfer", "refund", "investment", "fee", "interest"];
+
+#[derive(Clone, Debug, Default, serde::Deserialize)]
+pub struct Params {
+    pub q: Option<String>,
+    pub account: Option<String>,
+    pub from: Option<String>,
+    pub to: Option<String>,
+    pub min: Option<String>,
+    pub max: Option<String>,
+    pub status: Option<String>,
+    pub category: Option<String>,
+    pub kind: Option<String>,
+    pub page: Option<String>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Search {
+    pub q: Option<String>,
+    pub account: Option<Uuid>,
+    pub from: Option<NaiveDate>,
+    pub to: Option<NaiveDate>,
+    pub min: Option<i64>,
+    pub max: Option<i64>,
+    pub status: Option<String>,
+    pub category: Option<String>,
+    pub kind: Option<String>,
+    pub page: i64,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Totals {
+    pub count: i64,
+    pub inflow: i64,
+    pub outflow: i64,
+}
+
+fn dollars(s: Option<&str>) -> Option<i64> {
+    s.filter(|v| !v.trim().is_empty()).and_then(|v| money::parse_dollars(v).ok()).map(i64::abs)
+}
+
+impl Search {
+    /// Filters are parsed leniently from the query string: bad values are ignored.
+    pub fn new(p: &Params) -> Self {
+        let category = p.category.clone().filter(|c| {
+            c == "none" || (c.len() <= 9 && !c.is_empty() && c.chars().all(|ch| ch.is_ascii_digit()) && !c.starts_with('0'))
+        });
+        Search {
+            q: p.q.as_deref().map(|q| q.trim().chars().take(100).collect::<String>()).filter(|q| !q.is_empty()),
+            account: p.account.as_deref().and_then(|a| Uuid::parse_str(a).ok()),
+            status: p.status.clone().filter(|s| s == "pending" || s == "posted"),
+            kind: p.kind.clone().filter(|k| KINDS.contains(&k.as_str())),
+            category,
+            page: p.page.as_deref().and_then(|v| v.parse::<i64>().ok()).unwrap_or(1).clamp(1, 10_000),
+            from: p.from.as_deref().and_then(parse_iso_date),
+            to: p.to.as_deref().and_then(parse_iso_date),
+            min: dollars(p.min.as_deref()),
+            max: dollars(p.max.as_deref()),
+        }
+    }
+
+    /// The active filters as query-string pairs (without the page).
+    pub fn filters(&self) -> Vec<(&'static str, String)> {
+        let mut out = vec![];
+        let mut push = |k: &'static str, v: Option<String>| {
+            if let Some(v) = v {
+                out.push((k, v));
+            }
+        };
+        push("q", self.q.clone());
+        push("account", self.account.map(|a| a.to_string()));
+        push("from", self.from.map(|d| d.to_string()));
+        push("to", self.to.map(|d| d.to_string()));
+        push("min", self.min.map(|c| money::to_input(Some(c))));
+        push("max", self.max.map(|c| money::to_input(Some(c))));
+        push("status", self.status.clone());
+        push("category", self.category.clone());
+        push("kind", self.kind.clone());
+        out
+    }
+
+    fn where_clause<'a>(&'a self, b: &mut QueryBuilder<'a, Postgres>) {
+        b.push(" WHERE NOT a.hidden");
+        if let Some(a) = self.account {
+            b.push(" AND t.account_id = ").push_bind(a);
+        }
+        if let Some(d) = self.from {
+            b.push(" AND t.posted_date >= ").push_bind(d);
+        }
+        if let Some(d) = self.to {
+            b.push(" AND t.posted_date <= ").push_bind(d);
+        }
+        if let Some(m) = self.min {
+            b.push(" AND abs(t.amount_cents) >= ").push_bind(m);
+        }
+        if let Some(m) = self.max {
+            b.push(" AND abs(t.amount_cents) <= ").push_bind(m);
+        }
+        if let Some(s) = &self.status {
+            b.push(" AND t.pending = ").push_bind(s == "pending");
+        }
+        if let Some(k) = &self.kind {
+            b.push(" AND t.kind = ").push_bind(k.as_str());
+        }
+        match self.category.as_deref() {
+            Some("none") => {
+                b.push(
+                    " AND t.category_id IS NULL AND t.kind IN ('expense', 'refund', 'income') AND a.include_in_spending
+                      AND NOT EXISTS (SELECT 1 FROM transaction_splits s WHERE s.transaction_id = t.id)",
+                );
+            }
+            Some(c) => {
+                let id: i64 = c.parse().unwrap_or(0);
+                b.push(" AND (t.category_id = ").push_bind(id);
+                b.push(" OR EXISTS (SELECT 1 FROM transaction_splits s WHERE s.transaction_id = t.id AND s.category_id = ").push_bind(id);
+                b.push("))");
+            }
+            None => {}
+        }
+        if let Some(q) = &self.q {
+            // Matches the trigram index expression in the migration.
+            let escaped = q.to_lowercase().replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
+            b.push(
+                " AND lower(t.description_raw || ' ' || coalesce(t.payee_raw, '') || ' ' || t.payee_normalized || ' ' || coalesce(t.memo, '') || ' ' || coalesce(t.note, '') || ' ' || coalesce(t.display_name, '') || ' ' || coalesce(al.display_name, '') || ' ' || coalesce(tr.name, '')) LIKE ",
+            )
+            .push_bind(format!("%{escaped}%"));
+        }
+    }
+
+    /// One page of rows, plus whether there are more.
+    pub async fn rows(&self, db: &mut PgConnection) -> sqlx::Result<(Vec<TxnRow>, bool)> {
+        let mut b = QueryBuilder::new(TXN_ROW_SELECT);
+        self.where_clause(&mut b);
+        b.push(" ORDER BY t.posted_date DESC, t.created_at DESC, t.id DESC OFFSET ")
+            .push_bind((self.page - 1) * PAGE_SIZE)
+            .push(" LIMIT ")
+            .push_bind(PAGE_SIZE + 1);
+        let mut rows: Vec<TxnRow> = b.build_query_as().fetch_all(db).await?;
+        let more = rows.len() as i64 > PAGE_SIZE;
+        rows.truncate(PAGE_SIZE as usize);
+        Ok((rows, more))
+    }
+
+    pub async fn totals(&self, db: &mut PgConnection) -> sqlx::Result<Totals> {
+        let mut b = QueryBuilder::new(
+            "SELECT count(*), coalesce(sum(greatest(t.amount_cents, 0)), 0)::bigint, coalesce(sum(least(t.amount_cents, 0)), 0)::bigint
+             FROM transactions t JOIN accounts a ON a.id = t.account_id
+             LEFT JOIN payee_aliases al ON al.payee_normalized = t.payee_normalized LEFT JOIN trips tr ON tr.id = t.trip_id",
+        );
+        self.where_clause(&mut b);
+        let (count, inflow, outflow): (i64, i64, i64) = b.build_query_as().fetch_one(db).await?;
+        Ok(Totals { count, inflow, outflow })
+    }
+}

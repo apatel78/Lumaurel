@@ -1,0 +1,11 @@
+.git
+target
+tests
+node_modules
+.env
+.env.*
+!.env.example
+deploy/production.env
+deploy/*.env
+web/node_modules
+static/app

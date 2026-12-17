@@ -1,0 +1,203 @@
+//! Value series, contributions, performance and holdings for a group of accounts.
+
+use std::collections::HashMap;
+
+use chrono::NaiveDate;
+use rust_decimal::Decimal;
+use serde_json::json;
+use sqlx::PgConnection;
+use uuid::Uuid;
+
+use super::performance::{self, Perf, Series, PERIODS};
+use crate::models::{settings, Account};
+use crate::providers::quantities;
+use crate::util::parse_iso_date;
+
+pub const PERIOD_KEY: &str = "ui:period";
+
+#[derive(Clone, Debug)]
+pub struct Period {
+    pub key: String,
+    pub from: Option<NaiveDate>,
+    pub to: Option<NaiveDate>,
+}
+
+pub struct Group {
+    pub perf: Perf,
+    pub per_account: HashMap<Uuid, Perf>,
+    pub chart: Series,
+    pub flows: Series,
+}
+
+#[derive(Clone, Debug)]
+pub struct Holding {
+    pub security_id: i64,
+    pub symbol: Option<String>,
+    pub name: String,
+    pub security_type: String,
+    pub quantity: String,
+    pub price_cents: Option<i64>,
+    pub value_cents: i64,
+    pub cost_basis_cents: Option<i64>,
+    pub start_value_cents: Option<i64>,
+    pub accounts: Vec<String>,
+    pub as_of_date: NaiveDate,
+}
+
+impl Holding {
+    pub fn gain_cents(&self) -> Option<i64> {
+        self.cost_basis_cents.map(|c| self.value_cents - c)
+    }
+    pub fn period_change_cents(&self) -> Option<i64> {
+        self.start_value_cents.map(|s| self.value_cents - s)
+    }
+}
+
+/// ?p=1M (or ?p=custom&from=&to=). With no ?p, your last choice is used so Home, Investments and HSA agree.
+pub async fn period(db: &mut PgConnection, p: Option<&str>, from: Option<&str>, to: Option<&str>) -> sqlx::Result<Period> {
+    let key = p.map(|s| s.to_uppercase());
+    if key.as_deref() == Some("CUSTOM")
+        && let Some(f) = from.and_then(parse_iso_date) {
+            return Ok(Period { key: "custom".into(), from: Some(f), to: to.and_then(parse_iso_date) });
+        }
+    if let Some(k) = key.filter(|k| PERIODS.contains(&k.as_str())) {
+        settings::set(db, PERIOD_KEY, &json!(k)).await?;
+        return Ok(Period { key: k, from: None, to: None });
+    }
+    let saved = settings::get(db, PERIOD_KEY).await?.and_then(|v| v.as_str().map(String::from));
+    let key = saved.filter(|s| PERIODS.contains(&s.as_str())).unwrap_or_else(|| "1M".into());
+    Ok(Period { key, from: None, to: None })
+}
+
+pub async fn accounts(db: &mut PgConnection, types: &[&str]) -> sqlx::Result<Vec<Account>> {
+    Ok(Account::visible(db).await?.into_iter().filter(|a| types.contains(&a.account_type.as_str())).collect())
+}
+
+/// Each account's balance snapshots (its total value, stored sign), oldest first.
+pub async fn value_series(db: &mut PgConnection, ids: &[Uuid]) -> sqlx::Result<HashMap<Uuid, Series>> {
+    let mut out: HashMap<Uuid, Series> = ids.iter().map(|id| (*id, vec![])).collect();
+    let rows: Vec<(Uuid, NaiveDate, i64)> =
+        sqlx::query_as("SELECT account_id, as_of_date, balance_cents FROM balance_snapshots WHERE account_id = ANY($1) ORDER BY as_of_date")
+            .bind(ids)
+            .fetch_all(db)
+            .await?;
+    for (id, d, c) in rows {
+        out.entry(id).or_default().push((d, c));
+    }
+    Ok(out)
+}
+
+/// Money you moved into (+) or out of (-) these accounts: matched transfers, plus
+/// deposits and withdrawals that say so (contribution, ACH, rollover, employer...).
+/// Dividends, interest, buys, sells and fees are market activity, not contributions.
+pub async fn contributions(db: &mut PgConnection, ids: &[Uuid]) -> sqlx::Result<HashMap<Uuid, Series>> {
+    let mut out: HashMap<Uuid, Series> = ids.iter().map(|id| (*id, vec![])).collect();
+    if ids.is_empty() {
+        return Ok(out);
+    }
+    let rows: Vec<(Uuid, NaiveDate, i64)> = sqlx::query_as(
+        r"SELECT t.account_id, t.posted_date, sum(t.amount_cents)::bigint
+        FROM transactions t
+        WHERE t.account_id = ANY($1) AND NOT t.pending
+          AND (t.kind = 'transfer'
+            OR (t.kind IN ('income', 'investment', 'expense')
+              AND t.description_raw ~* '(DEPOSIT|CONTRIB|TRANSFER|\mACH\M|\mEFT\M|ROLLOVER|WITHDRAW|DISTRIBUTION|EMPLOYER|PAYROLL|JOURNAL)'
+              AND t.description_raw !~* '(DIVIDEND|INTEREST|REINVEST|\mBUY\M|BOUGHT|\mSELL\M|SOLD|\mFEE\M)'))
+        GROUP BY 1, 2 ORDER BY 2",
+    )
+    .bind(ids)
+    .fetch_all(db)
+    .await?;
+    for (id, d, c) in rows {
+        out.entry(id).or_default().push((d, c));
+    }
+    Ok(out)
+}
+
+pub async fn performance(db: &mut PgConnection, ids: &[Uuid], period: &Period, today: NaiveDate) -> sqlx::Result<Group> {
+    let series_by = value_series(db, ids).await?;
+    let flows_by = contributions(db, ids).await?;
+    let lists: Vec<&Series> = ids.iter().filter_map(|id| series_by.get(id)).collect();
+    let series = performance::combine(&lists);
+    let mut flows: Series = flows_by.values().flatten().copied().collect();
+    flows.sort_by_key(|(d, _)| *d);
+    let last_date = series.last().map(|(d, _)| *d).unwrap_or(today);
+    let finish = match period.to {
+        Some(to) if period.key == "custom" && to < last_date => to,
+        _ => last_date,
+    };
+    let first = series.first().map(|(d, _)| *d);
+    let previous = series.iter().rev().find(|(d, _)| *d < finish).map(|(d, _)| *d);
+    let start = performance::period_start(&period.key, finish, first, previous, period.from);
+    let perf = performance::modified_dietz(
+        start,
+        finish,
+        performance::value_on(&series, start).unwrap_or(0),
+        performance::value_on(&series, finish).unwrap_or(0),
+        &flows,
+    );
+    let empty: Series = vec![];
+    let per_account = ids
+        .iter()
+        .map(|id| {
+            let s = series_by.get(id).unwrap_or(&empty);
+            let f = flows_by.get(id).unwrap_or(&empty);
+            (*id, performance::modified_dietz(start, finish, performance::value_on(s, start).unwrap_or(0), performance::value_on(s, finish).unwrap_or(0), f))
+        })
+        .collect();
+    let mut chart: Series = series.iter().filter(|(d, _)| *d >= start && *d <= finish).copied().collect();
+    // Make sure the chart starts at the period start.
+    if let Some(sv) = performance::value_on(&series, start)
+        && chart.first().is_none_or(|(d, _)| *d != start) {
+            chart.insert(0, (start, sv));
+        }
+    Ok(Group { perf, per_account, chart, flows })
+}
+
+/// Current holdings (each account's latest date), combined by security across
+/// accounts, with each one's value at start when known.
+pub async fn holdings(db: &mut PgConnection, ids: &[Uuid], start: NaiveDate) -> sqlx::Result<Vec<Holding>> {
+    if ids.is_empty() {
+        return Ok(vec![]);
+    }
+    type Row = (i64, Option<String>, String, String, Decimal, Option<i64>, i64, Option<i64>, Option<bool>, Option<i64>, Vec<String>, NaiveDate);
+    let rows: Vec<Row> = sqlx::query_as(
+        "WITH latest AS (
+          SELECT account_id, max(as_of_date) AS d FROM holding_snapshots WHERE account_id = ANY($1) GROUP BY account_id
+        ), cur AS (
+          SELECT h.* FROM holding_snapshots h JOIN latest l ON l.account_id = h.account_id AND l.d = h.as_of_date
+        ), start_day AS (
+          SELECT account_id, max(as_of_date) AS d FROM holding_snapshots WHERE account_id = ANY($1) AND as_of_date <= $2 GROUP BY account_id
+        ), st AS (
+          SELECT h.security_id, sum(h.market_value_cents)::bigint AS v FROM holding_snapshots h
+          JOIN start_day s ON s.account_id = h.account_id AND s.d = h.as_of_date GROUP BY h.security_id
+        )
+        SELECT s.id, s.symbol, s.name, s.security_type, sum(cur.quantity), max(cur.price_cents),
+          sum(cur.market_value_cents)::bigint, sum(cur.cost_basis_cents)::bigint, bool_and(cur.cost_basis_cents IS NOT NULL),
+          st.v, array_agg(DISTINCT coalesce(a.display_name, a.source_name)), max(cur.as_of_date)
+        FROM cur JOIN securities s ON s.id = cur.security_id JOIN accounts a ON a.id = cur.account_id
+        LEFT JOIN st ON st.security_id = s.id
+        GROUP BY s.id, s.symbol, s.name, s.security_type, st.v
+        ORDER BY sum(cur.market_value_cents) DESC",
+    )
+    .bind(ids)
+    .bind(start)
+    .fetch_all(db)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|r| Holding {
+            security_id: r.0,
+            symbol: r.1,
+            name: r.2,
+            security_type: r.3,
+            quantity: quantities::format(&r.4),
+            price_cents: r.5,
+            value_cents: r.6,
+            cost_basis_cents: if r.8 == Some(true) { r.7 } else { None },
+            start_value_cents: r.9,
+            accounts: r.10,
+            as_of_date: r.11,
+        })
+        .collect())
+}

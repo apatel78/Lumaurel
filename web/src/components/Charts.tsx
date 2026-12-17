@@ -1,0 +1,122 @@
+import { useMemo, useState } from "react"
+import { compact, parseDate } from "../format"
+
+type Point = [string, number]
+
+/** Small trend line for a KPI tile. */
+export function Sparkline({ points, width = 84, height = 28 }: { points: Point[]; width?: number; height?: number }) {
+  const d = useMemo(() => {
+    if (points.length < 2) return ""
+    const step = Math.max(1, Math.floor(points.length / 40))
+    const pts = points.filter((_, i) => i % step === 0 || i === points.length - 1)
+    const vals = pts.map((p) => p[1])
+    const min = Math.min(...vals)
+    const max = Math.max(...vals)
+    const span = max - min || 1
+    return pts.map((p, i) => `${i ? "L" : "M"}${((i / (pts.length - 1)) * (width - 4) + 2).toFixed(1)},${(height - 3 - ((p[1] - min) / span) * (height - 6)).toFixed(1)}`).join("")
+  }, [points, width, height])
+  return (
+    <svg width={width} height={height} viewBox={`0 0 ${width} ${height}`} aria-hidden="true">
+      <path d={d} fill="none" stroke="#c8f169" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  )
+}
+
+const W = 670
+const H = 232
+const PAD = { l: 44, r: 20, t: 24, b: 28 }
+
+function niceTicks(min: number, max: number, count = 3) {
+  const span = max - min || Math.abs(max) || 1
+  const raw = span / count
+  const mag = 10 ** Math.floor(Math.log10(raw))
+  const step = [1, 2, 2.5, 5, 10].map((m) => m * mag).find((s) => s >= raw) ?? raw
+  const lo = Math.floor(min / step) * step
+  const hi = Math.ceil(max / step) * step
+  const out = []
+  for (let v = lo; v <= hi + step / 2; v += step) out.push(v)
+  return out
+}
+
+/** Net worth over time with axis, month labels and a hover readout. */
+export function AreaChart({ points, label }: { points: Point[]; label: string }) {
+  const [hover, setHover] = useState<number | null>(null)
+  const g = useMemo(() => {
+    if (points.length < 2) return null
+    const vals = points.map((p) => p[1])
+    const ticks = niceTicks(Math.min(...vals), Math.max(...vals))
+    const lo = ticks[0]
+    const hi = ticks[ticks.length - 1]
+    const x = (i: number) => PAD.l + (i / (points.length - 1)) * (W - PAD.l - PAD.r)
+    const y = (v: number) => PAD.t + (1 - (v - lo) / (hi - lo || 1)) * (H - PAD.t - PAD.b)
+    const line = points.map((p, i) => `${i ? "L" : "M"}${x(i).toFixed(1)},${y(p[1]).toFixed(1)}`).join("")
+    const area = `${line}L${x(points.length - 1).toFixed(1)},${H - PAD.b}L${PAD.l},${H - PAD.b}Z`
+    // Month (or week, for short ranges) labels where the period starts.
+    const days = points.length
+    const marks: { i: number; text: string }[] = []
+    points.forEach((p, i) => {
+      const d = parseDate(p[0])
+      if (days > 70 ? d.getDate() === 1 : d.getDay() === 1) {
+        marks.push({ i, text: days > 70 ? d.toLocaleDateString("en-US", { month: "short" }) : d.toLocaleDateString("en-US", { month: "short", day: "numeric" }) })
+      }
+    })
+    const every = Math.ceil(marks.length / 12)
+    return { ticks, x, y, line, area, marks: marks.filter((_, k) => k % every === 0) }
+  }, [points])
+
+  if (!g) return <div className="empty">Not enough history yet.</div>
+  const last = points[points.length - 1]
+  const h = hover ?? points.length - 1
+  const hp = points[h]
+
+  const onMove = (e: React.PointerEvent<SVGSVGElement>) => {
+    const r = e.currentTarget.getBoundingClientRect()
+    const px = ((e.clientX - r.left) / r.width) * W
+    const i = Math.round(((px - PAD.l) / (W - PAD.l - PAD.r)) * (points.length - 1))
+    setHover(Math.max(0, Math.min(points.length - 1, i)))
+  }
+
+  return (
+    <svg
+      viewBox={`0 0 ${W} ${H}`}
+      role="img"
+      aria-label={label}
+      style={{ width: "100%", height: "auto", display: "block", touchAction: "pan-y" }}
+      onPointerMove={onMove}
+      onPointerLeave={() => setHover(null)}
+    >
+      <defs>
+        <linearGradient id="nwfill" x1="0" x2="0" y1="0" y2="1">
+          <stop offset="0" stopColor="#c8f169" stopOpacity="0.22" />
+          <stop offset="1" stopColor="#c8f169" stopOpacity="0" />
+        </linearGradient>
+      </defs>
+      <g stroke="#26282e" strokeWidth="1">
+        {g.ticks.map((t) => (
+          <line key={t} x1={PAD.l} x2={W - PAD.r} y1={g.y(t)} y2={g.y(t)} />
+        ))}
+      </g>
+      <g fontSize="11" fill="#9b9ea6" textAnchor="end">
+        {g.ticks.map((t) => (
+          <text key={t} x={PAD.l - 8} y={g.y(t) + 4}>
+            {compact(t).replace("$", "")}
+          </text>
+        ))}
+      </g>
+      <path d={g.area} fill="url(#nwfill)" />
+      <path d={g.line} fill="none" stroke="#c8f169" strokeWidth="2" strokeLinejoin="round" strokeLinecap="round" />
+      <g fontSize="11" fill="#9b9ea6" textAnchor="middle">
+        {g.marks.map((m) => (
+          <text key={m.i} x={g.x(m.i)} y={H - 8}>
+            {m.text}
+          </text>
+        ))}
+      </g>
+      <line x1={g.x(h)} x2={g.x(h)} y1={PAD.t} y2={H - PAD.b} stroke="#3a3d44" strokeDasharray="3 3" opacity={hover == null ? 0 : 1} />
+      <circle cx={g.x(h)} cy={g.y(hp[1])} r="4" fill="#c8f169" stroke="#15161a" strokeWidth="2" />
+      <text x={W - PAD.r} y={14} textAnchor="end" fontSize="12" fontWeight="600" fill="#ededef">
+        {hover == null ? compact(last[1]) : `${parseDate(hp[0]).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })} · ${compact(hp[1])}`}
+      </text>
+    </svg>
+  )
+}

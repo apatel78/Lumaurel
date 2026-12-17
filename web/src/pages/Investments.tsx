@@ -1,0 +1,268 @@
+import { useEffect, useState } from "react"
+import { api, type InvestPage, type LoansPage } from "../api"
+import { ALLOCATION_COLORS, compact, dollars, longDate, money, pct, securityTypeLabel, signed } from "../format"
+import { AreaChart } from "../components/Charts"
+import { Failed, Loading, MonthBars, PageHead, PERIODS, Stat } from "../components/Bits"
+import type { PageProps } from "./types"
+
+function Tabs({ page }: { page: string }) {
+  return (
+    <div className="seg" role="tablist" aria-label="Section">
+      {[
+        ["investments", "Investments"],
+        ["hsa", "HSA"],
+        ["loans", "Loans"],
+      ].map(([k, l]) => (
+        <a key={k} role="tab" href={`#/${k}`} aria-selected={page === k} className={page === k ? "on" : ""}>
+          {l}
+        </a>
+      ))}
+    </div>
+  )
+}
+
+function PeriodPicker({ value, onChange }: { value: string; onChange: (p: string) => void }) {
+  return (
+    <div className="seg" role="group" aria-label="Period">
+      {PERIODS.map((p) => (
+        <button key={p} aria-pressed={value === p} onClick={() => onChange(p)}>
+          {p === "ALL" ? "All" : p}
+        </button>
+      ))}
+    </div>
+  )
+}
+
+function Holdings({ d }: { d: InvestPage }) {
+  const total = d.holdings.reduce((s, h) => s + h.value_cents, 0) || 1
+  const byType = new Map<string, number>()
+  for (const h of d.holdings) byType.set(h.type, (byType.get(h.type) ?? 0) + h.value_cents)
+  const types = [...byType.entries()].sort((a, b) => b[1] - a[1])
+  return (
+    <section className="tx-card">
+      <div className="tx-head">
+        <h2>Holdings</h2>
+        <div className="alloc" style={{ width: 320 }} role="img" aria-label="Allocation">
+          {types.map(([t, v], i) => (
+            <div key={t} title={securityTypeLabel(t)} style={{ flex: `${v / total} 1 0`, background: ALLOCATION_COLORS[i % ALLOCATION_COLORS.length] }}>
+              {v / total > 0.12 ? `${Math.round((v / total) * 100)}%` : ""}
+            </div>
+          ))}
+        </div>
+      </div>
+      <div className="tx-scroll">
+        <table className="tx">
+          <thead>
+            <tr>
+              <th>Holding</th>
+              <th>Type</th>
+              <th className="r">Shares</th>
+              <th className="r">Price</th>
+              <th className="r">Value</th>
+              <th className="r">Gain vs cost</th>
+              <th className="r">This period</th>
+            </tr>
+          </thead>
+          <tbody>
+            {d.holdings.map((h) => (
+              <tr key={`${h.id}-${h.accounts.join()}`}>
+                <td>
+                  <div className="merchant">
+                    {h.symbol && <span className="ticker">{h.symbol}</span>} {h.name}
+                  </div>
+                  <div className="raw">{h.accounts.join(", ")}</div>
+                </td>
+                <td className="muted">{securityTypeLabel(h.type)}</td>
+                <td className="r num muted">{Number(h.quantity).toLocaleString("en-US", { maximumFractionDigits: 4 })}</td>
+                <td className="r num muted">{h.price_cents != null ? money(h.price_cents) : "—"}</td>
+                <td className="r num">{money(h.value_cents)}</td>
+                <td className={`r num ${h.gain_cents == null ? "muted" : h.gain_cents >= 0 ? "good" : "bad"}`}>{h.gain_cents == null ? "—" : signed(h.gain_cents, dollars)}</td>
+                <td className={`r num ${h.period_change_cents == null ? "muted" : h.period_change_cents >= 0 ? "good" : "bad"}`}>
+                  {h.period_change_cents == null ? "—" : signed(h.period_change_cents, dollars)}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        {d.holdings.length === 0 && <div className="empty">No holdings reported for these accounts.</div>}
+      </div>
+      {!!d.without_holdings?.length && <div className="tx-foot">No holdings detail from: {d.without_holdings.join(", ")}. Their balances still count.</div>}
+    </section>
+  )
+}
+
+function Perf({ d, label }: { d: InvestPage; label: string }) {
+  const p = d.perf!
+  return (
+    <section className="card">
+      <div className="card-head">
+        <div>
+          <h2>{label}</h2>
+          <p className="sub">
+            {longDate(p.start)} – {longDate(p.finish)}
+          </p>
+        </div>
+      </div>
+      <AreaChart points={d.chart} label={`${label} went from ${compact(p.start_value_cents)} to ${compact(p.end_value_cents)}`} />
+    </section>
+  )
+}
+
+function useInvest(kind: "investments" | "hsa", version: number) {
+  const [period, setPeriod] = useState<string | undefined>()
+  const [account, setAccount] = useState<string | undefined>()
+  const [d, setD] = useState<InvestPage | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  useEffect(() => {
+    ;(kind === "hsa" ? api.hsa(period) : api.investments(period, account)).then(setD, (e: Error) => setError(e.message))
+  }, [kind, period, account, version])
+  return { d, error, setPeriod, account, setAccount }
+}
+
+export function InvestmentsPage({ version }: PageProps) {
+  const { d, error, setPeriod, account, setAccount } = useInvest("investments", version)
+  if (error) return <Failed error={error} />
+  if (!d) return <Loading />
+  return (
+    <>
+      <PageHead title="Investments">
+        <Tabs page="investments" />
+        {!d.empty && <PeriodPicker value={d.period.key} onChange={setPeriod} />}
+      </PageHead>
+      {d.empty ? (
+        <div className="card empty">No investment accounts yet. Connect a brokerage under Settings → Connections.</div>
+      ) : (
+        <>
+          <div className="kpis">
+            <Stat label="Value" value={dollars(d.perf!.end_value_cents)} sub={`from ${dollars(d.perf!.start_value_cents)}`} />
+            <Stat label="Market gain" value={signed(d.perf!.gain_cents, dollars)} tone={d.perf!.gain_cents >= 0 ? "good" : "bad"} sub={d.perf!.return_rate != null ? `${pct(d.perf!.return_rate)} return` : "return unknown"} />
+            <Stat label="You added" value={signed(d.perf!.contributions_cents, dollars)} sub="deposits minus withdrawals" />
+            <Stat label="Total change" value={signed(d.perf!.change_cents, dollars)} tone={d.perf!.change_cents >= 0 ? "good" : "bad"} sub={`over ${d.period.key === "ALL" ? "all time" : d.period.key}`} />
+          </div>
+          <div className="row">
+            <div style={{ flex: "2 1 520px", minWidth: 0, display: "flex", flexDirection: "column" }}>
+              <Perf d={d} label={account ? d.accounts.find((a) => a.id === account)?.name ?? "Account" : "All investments"} />
+            </div>
+            <section className="card" style={{ flex: "1 1 320px" }}>
+              <h2>Accounts</h2>
+              <ul className="rec-list">
+                <li className={`rec acct-pick ${!account ? "on" : ""}`}>
+                  <button className="grow link-btn" onClick={() => setAccount(undefined)}>
+                    <div className="t">All accounts</div>
+                  </button>
+                </li>
+                {d.accounts.map((a) => (
+                  <li key={a.id} className={`rec acct-pick ${account === a.id ? "on" : ""}`}>
+                    <button className="grow link-btn" onClick={() => setAccount(a.id)}>
+                      <div className="t">{a.name}</div>
+                      <div className="s">
+                        {a.institution} · {a.type_label}
+                      </div>
+                    </button>
+                    <div style={{ textAlign: "right" }}>
+                      <div className="num">{a.value_cents != null ? dollars(a.value_cents) : "—"}</div>
+                      {a.gain_cents != null && (
+                        <div className={`num ${a.gain_cents >= 0 ? "good" : "bad"}`} style={{ fontSize: 12 }}>
+                          {signed(a.gain_cents, dollars)}
+                          {a.return_rate != null && ` · ${pct(a.return_rate)}`}
+                        </div>
+                      )}
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          </div>
+          <Holdings d={d} />
+        </>
+      )}
+    </>
+  )
+}
+
+export function HsaPage({ version }: PageProps) {
+  const { d, error, setPeriod } = useInvest("hsa", version)
+  if (error) return <Failed error={error} />
+  if (!d) return <Loading />
+  const h = d.hsa
+  return (
+    <>
+      <PageHead title="HSA">
+        <Tabs page="hsa" />
+        {!d.empty && <PeriodPicker value={d.period.key} onChange={setPeriod} />}
+      </PageHead>
+      {d.empty || !h ? (
+        <div className="card empty">No HSA account yet. Connect one, or add it by hand on the Accounts page (type “HSA”).</div>
+      ) : (
+        <>
+          <div className="kpis">
+            <Stat label="Balance" value={dollars(h.total_cents)} sub={`${dollars(h.invested_cents)} invested · ${dollars(h.cash_cents)} cash`} />
+            <Stat label={`Deposits ${h.year}`} value={dollars(h.deposits_ytd_cents)} tone="good" />
+            <Stat label={`Withdrawals ${h.year}`} value={dollars(h.withdrawals_ytd_cents)} />
+            <Stat label="Market gain" value={signed(d.perf!.gain_cents, dollars)} tone={d.perf!.gain_cents >= 0 ? "good" : "bad"} sub={d.perf!.return_rate != null ? pct(d.perf!.return_rate) : undefined} />
+          </div>
+          <Perf d={d} label="HSA value" />
+          <Holdings d={d} />
+        </>
+      )}
+    </>
+  )
+}
+
+export function LoansPage({ version }: PageProps) {
+  const [d, setD] = useState<LoansPage | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  useEffect(() => {
+    api.loans().then(setD, (e: Error) => setError(e.message))
+  }, [version])
+  if (error) return <Failed error={error} />
+  if (!d) return <Loading />
+  return (
+    <>
+      <PageHead title="Loans">
+        <Tabs page="loans" />
+      </PageHead>
+      {d.loans.length === 0 ? (
+        <div className="card empty">No loans yet. Connect your servicer, or add the loan by hand on the Accounts page (type “Loan”).</div>
+      ) : (
+        <>
+          <div className="kpis">
+            <Stat label="Owed" value={dollars(d.owed_cents)} sub={`${d.loans.length} loan${d.loans.length === 1 ? "" : "s"}`} />
+            <Stat label="Paid, last 12 months" value={dollars(d.paid_12_cents)} tone="good" />
+            <Stat label="Paid, all time" value={dollars(d.paid_total_cents)} />
+          </div>
+          <div className="row">
+            <section className="card" style={{ flex: "2 1 480px" }}>
+              <h2>Amount owed</h2>
+              {d.owed_series.length > 1 ? <AreaChart points={d.owed_series} label="Amount owed over time" /> : <div className="muted">Not enough balance history yet.</div>}
+            </section>
+            <section className="card" style={{ flex: "1 1 320px" }}>
+              <h2>Payments by month</h2>
+              <MonthBars points={d.payments} label="Loan payments by month" color="var(--good)" />
+              <p className="note">
+                {d.source === "loan" ? "From the loan accounts' own transactions." : d.source === "category" ? "From transactions in the Loan Payment category." : "No payments found yet."}
+              </p>
+            </section>
+          </div>
+          <section className="card">
+            <h2>Loans</h2>
+            <ul className="rec-list">
+              {d.loans.map((l) => (
+                <li key={l.id} className="rec">
+                  <a className="grow" href={`#/accounts/${l.id}`}>
+                    <div className="t">{l.name}</div>
+                    <div className="s">
+                      {l.institution}
+                      {l.balance_date && ` · as of ${longDate(l.balance_date)}`}
+                    </div>
+                  </a>
+                  <div className="num amt">{l.balance_cents != null ? dollars(l.balance_cents) : "—"}</div>
+                </li>
+              ))}
+            </ul>
+          </section>
+        </>
+      )}
+    </>
+  )
+}

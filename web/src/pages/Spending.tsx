@@ -1,0 +1,236 @@
+import { useEffect, useState } from "react"
+import { api, type Category, type SpendingCategoryPage, type SpendingPage as Data } from "../api"
+import { categoryColor, dollars, money, shortDate, signed, toInput } from "../format"
+import { Failed, Loading, MonthBars, MonthSwitch, PageHead, Stat } from "../components/Bits"
+import { CategoryPill } from "../components/Transactions"
+import type { PageProps } from "./types"
+
+/** ?month= in the hash, so reloads and back/forward keep it. */
+export function useHashMonth(): [string | undefined, (m: string | undefined) => void] {
+  const read = () => new URLSearchParams(location.hash.split("?")[1] ?? "").get("month") ?? undefined
+  const [m, setM] = useState(read)
+  const set = (next: string | undefined) => {
+    const [path] = location.hash.split("?")
+    history.replaceState(null, "", next ? `${path}?month=${next}` : path)
+    setM(next)
+  }
+  return [m, set]
+}
+
+function LimitEditor({ category, month, limit, run, onDone }: { category: Category; month: string; limit: number | null; run: PageProps["run"]; onDone: () => void }) {
+  const [v, setV] = useState(toInput(limit))
+  return (
+    <form
+      className="inline-form"
+      onSubmit={async (e) => {
+        e.preventDefault()
+        if (await run(api.setLimit(category.id, month, v))) onDone()
+      }}
+    >
+      <span className="input-prefix">
+        $<input className="input" autoFocus inputMode="decimal" aria-label={`Monthly limit for ${category.name}`} placeholder="400" value={v} onChange={(e) => setV(e.target.value)} />
+      </span>
+      <button className="btn-accent">Save</button>
+      {limit != null && (
+        <button type="button" className="btn-ghost" onClick={async () => (await run(api.setLimit(category.id, month, ""))) && onDone()}>
+          Remove
+        </button>
+      )}
+      <button type="button" className="btn-ghost" onClick={onDone}>
+        Cancel
+      </button>
+    </form>
+  )
+}
+
+export function SpendingPage({ o, version, run }: PageProps) {
+  const [month, setMonth] = useHashMonth()
+  const [d, setD] = useState<Data | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [editing, setEditing] = useState<number | null>(null)
+  useEffect(() => {
+    api.spending(month).then(setD, (e: Error) => setError(e.message))
+  }, [month, version])
+  if (error) return <Failed error={error} />
+  if (!d) return <Loading />
+  const cats = new Map(o.categories.map((c) => [c.id, c]))
+  const rows = [...d.rows].sort((a, b) => b.spent_cents - a.spent_cents)
+  const used = new Set(rows.map((r) => r.category_id))
+  const others = o.categories.filter((c) => c.kind === "expense" && !used.has(c.id))
+  const pace = d.month.current ? d.month.day / d.month.days_in_month : null
+  const max = Math.max(1, ...rows.map((r) => Math.max(r.spent_cents, r.limit_cents ?? 0)))
+  const change = d.total_cents - d.previous_cents
+
+  return (
+    <>
+      <PageHead title="Spending">
+        <MonthSwitch monthKey={d.month.key} label={d.month.label} current={d.month.current} onChange={(k) => setMonth(k && k >= o.today.slice(0, 7) ? undefined : k)} />
+      </PageHead>
+      <div className="kpis">
+        <Stat label={d.month.current ? "Spent so far" : "Spent"} value={dollars(d.total_cents)} sub={`${d.month.label}`} />
+        <Stat label="Last month" value={dollars(d.previous_cents)} sub={<span className={change > 0 ? "bad" : "good"}>{signed(change, dollars)} this month</span>} />
+        <Stat label="Soft limits" value={d.budgeted_cents ? dollars(d.budgeted_cents) : "None"} sub={d.budgeted_cents ? `${dollars(Math.max(0, d.budgeted_cents - d.total_cents))} left` : "Set one on any category below"} />
+        <Stat label="Daily average" value={dollars(d.total_cents / Math.max(1, d.month.day))} sub={`over ${d.month.day} days`} />
+      </div>
+      <section className="card">
+        <div className="card-head">
+          <h2>Last 12 months</h2>
+          <span className="muted" style={{ fontSize: 12 }}>
+            Click a month to open it
+          </span>
+        </div>
+        <MonthBars points={d.trend} selected={d.month.key} onPick={(k) => setMonth(k >= o.today.slice(0, 7) ? undefined : k)} label="Spending by month" />
+      </section>
+      <section className="card">
+        <div className="card-head">
+          <h2>By category</h2>
+          <span className="muted" style={{ fontSize: 12 }}>
+            Limits are soft: going over is fine.
+          </span>
+        </div>
+        {rows.length === 0 && <div className="muted">Nothing spent this month yet.</div>}
+        <ul className="cat-list">
+          {rows.map((r) => {
+            const c = r.category_id != null ? cats.get(r.category_id) : undefined
+            const over = r.limit_cents != null && r.spent_cents > r.limit_cents
+            const href = c ? `#/spending/${c.id}?month=${d.month.key}` : "#/transactions"
+            return (
+              <li key={r.category_id ?? "none"} className="cat-row">
+                <a className="cat-main" href={href}>
+                  <span className="dot" style={{ background: categoryColor(c) }} />
+                  <span className="grow">
+                    <span className="t">{c?.name ?? "Uncategorized"}</span>
+                    <span className="s">
+                      {r.count} purchase{r.count === 1 ? "" : "s"}
+                      {r.limit_cents != null && (over ? ` · ${dollars(r.spent_cents - r.limit_cents)} over` : ` · ${dollars(r.limit_cents - r.spent_cents)} left of ${dollars(r.limit_cents)}`)}
+                    </span>
+                  </span>
+                  <span className={`num amt ${over ? "bad" : ""}`}>{money(r.spent_cents)}</span>
+                </a>
+                <div className="bar wide-bar">
+                  <div style={{ width: `${(r.spent_cents / (r.limit_cents ?? max)) * 100 > 100 ? 100 : (r.spent_cents / (r.limit_cents ?? max)) * 100}%`, background: over ? "var(--bad)" : categoryColor(c) }} />
+                  {r.limit_cents != null && pace != null && <span className="pace" style={{ left: `${pace * 100}%` }} title="Where you'd be at an even pace" />}
+                </div>
+                {c &&
+                  (editing === c.id ? (
+                    <LimitEditor category={c} month={d.month.key} limit={r.limit_cents} run={run} onDone={() => setEditing(null)} />
+                  ) : (
+                    <button className="link-btn small" onClick={() => setEditing(c.id)}>
+                      {r.limit_cents != null ? "Change limit" : "Set a limit"}
+                    </button>
+                  ))}
+              </li>
+            )
+          })}
+        </ul>
+      </section>
+      {others.length > 0 && (
+        <section className="card">
+          <h2>Nothing spent yet</h2>
+          <ul className="chip-list">
+            {others.map((c) =>
+              editing === c.id ? (
+                <li key={c.id} style={{ flexBasis: "100%" }}>
+                  <LimitEditor category={c} month={d.month.key} limit={null} run={run} onDone={() => setEditing(null)} />
+                </li>
+              ) : (
+                <li key={c.id}>
+                  <button className="pill" onClick={() => setEditing(c.id)} title="Set a limit">
+                    <span className="dot" style={{ background: categoryColor(c) }} />
+                    {c.name}
+                  </button>
+                </li>
+              ),
+            )}
+          </ul>
+        </section>
+      )}
+    </>
+  )
+}
+
+export function SpendingCategory({ id, o, version, run }: PageProps & { id: number }) {
+  const [month, setMonth] = useHashMonth()
+  const [d, setD] = useState<SpendingCategoryPage | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [editing, setEditing] = useState(false)
+  useEffect(() => {
+    api.spendingCategory(id, month).then(setD, (e: Error) => setError(e.message))
+  }, [id, month, version])
+  if (error) return <Failed error={error} />
+  if (!d) return <Loading />
+  const c = d.category
+  const color = categoryColor(c)
+  const avg = d.trend.slice(0, -1).reduce((s, p) => s + p[1], 0) / Math.max(1, d.trend.length - 1)
+  return (
+    <>
+      <PageHead title={c.name} back={{ href: `#/spending?month=${d.month.key}`, label: "Spending" }}>
+        <MonthSwitch monthKey={d.month.key} label={d.month.label} current={d.month.current} onChange={(k) => setMonth(k && k >= o.today.slice(0, 7) ? undefined : k)} />
+      </PageHead>
+      <div className="kpis">
+        <Stat label="Spent" value={dollars(d.spent_cents)} sub={d.month.label} />
+        <Stat label="Monthly average" value={dollars(avg)} sub="previous 11 months" />
+        <div className="kpi">
+          <span className="label">Soft limit</span>
+          {editing ? (
+            <LimitEditor category={c} month={d.month.key} limit={d.limit_cents} run={run} onDone={() => setEditing(false)} />
+          ) : (
+            <>
+              <span className="value num">{d.limit_cents != null ? dollars(d.limit_cents) : "None"}</span>
+              <button className="link-btn small" onClick={() => setEditing(true)}>
+                {d.limit_cents != null ? "Change" : "Set a limit"}
+              </button>
+            </>
+          )}
+        </div>
+      </div>
+      <div className="row">
+        <section className="card" style={{ flex: "2 1 480px" }}>
+          <h2>Last 12 months</h2>
+          <MonthBars points={d.trend} selected={d.month.key} onPick={(k) => setMonth(k >= o.today.slice(0, 7) ? undefined : k)} color={color} label={`${c.name} by month`} />
+        </section>
+        <section className="card" style={{ flex: "1 1 300px" }}>
+          <h2>Top merchants</h2>
+          {d.merchants.length === 0 && <div className="muted">None this month.</div>}
+          <ul className="legend">
+            {d.merchants.slice(0, 8).map((m) => (
+              <li key={m.payee}>
+                <span className="grow">
+                  {m.name} <span className="muted">· {m.count}</span>
+                </span>
+                <span className="num">{money(m.spent_cents)}</span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      </div>
+      <section className="tx-card">
+        <div className="tx-head">
+          <h2>{d.rows.length} transactions</h2>
+        </div>
+        <table className="tx">
+          <tbody>
+            {d.rows.map((t) => (
+              <tr key={t.id}>
+                <td className="muted" style={{ width: 80 }}>
+                  {shortDate(t.date)}
+                </td>
+                <td>
+                  <div className="merchant">{t.title}</div>
+                  <div className="raw">{t.account}</div>
+                </td>
+                <td style={{ width: 200 }}>
+                  <CategoryPill t={t} cats={o.categories} />
+                </td>
+                <td className={`r num ${t.amount_cents > 0 ? "good" : ""}`} style={{ width: 130 }}>
+                  {signed(t.amount_cents, money)}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        {d.rows.length === 0 && <div className="empty">No {c.name.toLowerCase()} spending in {d.month.label}.</div>}
+      </section>
+    </>
+  )
+}

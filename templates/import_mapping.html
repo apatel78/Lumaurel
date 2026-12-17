@@ -1,0 +1,66 @@
+{% extends "layout.html" %}
+{% block content %}
+<header class="page-head"><div><p class="muted"><a href="/settings/import">‹ Import CSV</a></p><h1>Check columns</h1>
+  <p class="muted">{{ account_name }} · {{ kind }} · {{ crate::ui::plural(info.row_count as i64, "row") }}{% if info.saved %} · using your saved columns{% endif %}</p></div></header>
+
+{% if let Some(e) = error %}<div class="banner">{{ e }}</div>{% endif %}
+
+<section class="card">
+  <h2>First rows</h2>
+  <div class="scroll-x"><table class="plain">
+    <thead><tr>{% for h in info.header %}<th>{{ h }}</th>{% endfor %}</tr></thead>
+    <tbody>{% for row in info.sample %}<tr>{% for h in info.header %}<td>{{ self.cell(row, loop.index0) }}</td>{% endfor %}</tr>{% endfor %}</tbody>
+  </table></div>
+</section>
+
+<form method="post" action="/settings/import" class="card form-grid">
+  <input type="hidden" name="account_id" value="{{ account_id }}">
+  <input type="hidden" name="kind" value="{{ kind }}">
+  <textarea name="csv" hidden>{{ csv }}</textarea>
+  {% if kind == "transactions" %}
+    <div class="form-grid two">
+      <label class="field"><span>Date</span>{% let key = "date" %}{% include "import_select.html" %}</label>
+      <label class="field"><span>Date order</span><select name="mapping[date_order]">
+        {% for (v, label) in [("MDY", "Month/day/year (US)"), ("DMY", "Day/month/year"), ("YMD", "Year-month-day only")] %}<option value="{{ v }}"{% if self.val("date_order") == *v %} selected{% endif %}>{{ label }}</option>{% endfor %}
+      </select></label>
+      <label class="field"><span>Description</span>{% let key = "description" %}{% include "import_select.html" %}</label>
+      <label class="field"><span>Payee (optional)</span>{% let key = "payee" %}{% include "import_select.html" %}</label>
+      <label class="field"><span>Amount (one signed column)</span>{% let key = "amount" %}{% include "import_select.html" %}</label>
+      <label class="field"><span>Memo (optional)</span>{% let key = "memo" %}{% include "import_select.html" %}</label>
+      <label class="field"><span>Or money out</span>{% let key = "debit" %}{% include "import_select.html" %}</label>
+      <label class="field"><span>and money in</span>{% let key = "credit" %}{% include "import_select.html" %}</label>
+      <label class="field"><span>Running balance (optional)</span>{% let key = "balance" %}{% include "import_select.html" %}</label>
+    </div>
+    <input type="hidden" name="mapping[negate]" value="0">
+    <label class="check"><input type="checkbox" name="mapping[negate]" value="1"{% if self.negate() %} checked{% endif %}> Money spent shows as positive in this file (flip signs)</label>
+    <label class="field"><span>Current balance (optional, as the institution shows it)</span><input type="text" name="balance" value="{{ balance }}" inputmode="decimal" placeholder="Leave empty to use the running balance"></label>
+  {% else %}
+    <div class="form-grid two">
+      <label class="field"><span>Name</span>{% let key = "name" %}{% include "import_select.html" %}</label>
+      <label class="field"><span>Symbol (optional)</span>{% let key = "symbol" %}{% include "import_select.html" %}</label>
+      <label class="field"><span>Quantity</span>{% let key = "quantity" %}{% include "import_select.html" %}</label>
+      <label class="field"><span>Value</span>{% let key = "value" %}{% include "import_select.html" %}</label>
+      <label class="field"><span>Price (optional)</span>{% let key = "price" %}{% include "import_select.html" %}</label>
+      <label class="field"><span>Cost basis (optional)</span>{% let key = "cost_basis" %}{% include "import_select.html" %}</label>
+      <label class="field"><span>As of</span><input type="date" name="as_of_date" value="{{ as_of_date }}"></label>
+      <label class="field"><span>Account balance (optional)</span><input type="text" name="balance" value="{{ balance }}" inputmode="decimal"></label>
+    </div>
+    <label class="check"><input type="checkbox" name="balance_from_holdings" value="1"{% if balance_from_holdings %} checked{% endif %}> Use the holdings total as the balance</label>
+  {% endif %}
+
+  {% if let Some(r) = result %}
+    <div class="stack">
+      <h3>Preview</h3>
+      <table class="plain"><tbody>
+        {% for p in r.preview %}<tr><td>{{ self.short(p.date) }}</td><td>{{ p.description }}</td><td class="r">{{ crate::ui::money(p.amount_cents)|safe }}</td></tr>{% endfor %}
+      </tbody></table>
+      <p class="muted">{{ crate::ui::plural(r.rows as i64, "row") }}{% if let Some(rg) = r.range %} · {{ rg.first }} to {{ rg.last }}{% endif %}{% if let Some(b) = r.balance %} · balance <span class="amount">{{ crate::ui::dollars(b.cents) }}</span>{% endif %}</p>
+      {% for e in r.errors.iter().take(5) %}<p class="warn">Row {{ e.row }}: {{ e.message }}</p>{% endfor %}
+    </div>
+  {% endif %}
+  <div class="row">
+    <button class="btn" name="commit_action" value="preview">Preview</button>
+    <button class="btn primary" name="commit_action" value="import" data-busy="Importing…">Import</button>
+  </div>
+</form>
+{% endblock %}

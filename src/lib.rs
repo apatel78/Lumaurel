@@ -1,0 +1,26 @@
+//! Personal finance app: SimpleFIN/Plaid sync, CSV import, categories,
+//! budgets, income and investments, behind a single owner's passkeys.
+
+// sqlx rows are read as plain tuples next to the query that defines them; naming
+// each tuple type would move the column list away from the SQL it mirrors.
+#![allow(clippy::type_complexity)]
+
+pub mod auth;
+pub mod categorize;
+pub mod config;
+pub mod fake_simplefin;
+pub mod imports;
+pub mod income;
+pub mod investments;
+pub mod lambda;
+pub mod ledger;
+pub mod models;
+pub mod money;
+pub mod providers;
+pub mod recurring;
+pub mod spending;
+pub mod state;
+pub mod sync;
+pub mod ui;
+pub mod util;
+pub mod web;

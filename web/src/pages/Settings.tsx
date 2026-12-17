@@ -1,0 +1,157 @@
+import { useEffect, useState } from "react"
+import { api, type CategoryFull, type SettingsInfo } from "../api"
+import { categoryColor } from "../format"
+import { Failed, Loading, PageHead } from "../components/Bits"
+import type { PageProps } from "./types"
+
+export function SettingsPage({ version }: PageProps) {
+  const [d, setD] = useState<SettingsInfo | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  useEffect(() => {
+    api.settings().then(setD, (e: Error) => setError(e.message))
+  }, [version])
+  if (error) return <Failed error={error} />
+  if (!d) return <Loading />
+  const items: [string, string, string][] = [
+    ["#/settings/categories", "Categories", `${d.categories} in use. Add, rename, recolor or archive`],
+    ["#/rules", "Rules", `${d.rules} rule${d.rules === 1 ? "" : "s"}. Which merchant goes in which category`],
+    ["#/recurring", "Recurring", "Bills and paychecks that repeat"],
+    ["/settings/connections", "Connections", `${d.connections} connected. SimpleFIN, Plaid and sync status`],
+    ["/settings/coverage", "Coverage", "Check every institution came through"],
+    ["/settings/import", "Import CSV", "For accounts SimpleFIN and Plaid can't reach"],
+    ["/settings/export", "Export", "Download your data as CSV"],
+    ["/settings/security", "Security", `${d.passkeys} passkey${d.passkeys === 1 ? "" : "s"}. Devices and recovery codes`],
+  ]
+  return (
+    <>
+      <PageHead title="Settings" sub={`Last sync ${d.last_sync_label}`} />
+      {d.dev_auth_bypass && (
+        <div className="demo-banner" style={{ background: "#2a1a10", borderColor: "#5a3418", color: "#f3c3a0" }}>
+          Sign-in is turned off for local development (DEV_AUTH_BYPASS). This build refuses to start that way in production.
+        </div>
+      )}
+      <div className="settings-grid">
+        {items.map(([href, label, sub]) => (
+          <a key={href} className="card settings-item" href={href}>
+            <strong>{label}</strong>
+            <span className="muted">{sub}</span>
+          </a>
+        ))}
+      </div>
+      <form method="post" action="/logout">
+        <button className="btn-ghost bad">Sign out</button>
+      </form>
+    </>
+  )
+}
+
+const KINDS = [
+  ["expense", "Spending"],
+  ["income", "Income"],
+  ["transfer", "Transfers"],
+] as const
+
+function CategoryRow({ c, run }: { c: CategoryFull; run: PageProps["run"] }) {
+  const [edit, setEdit] = useState(false)
+  const [name, setName] = useState(c.name)
+  const [color, setColor] = useState(c.color)
+  if (edit)
+    return (
+      <li className="rec">
+        <form
+          className="inline-form grow"
+          onSubmit={async (e) => {
+            e.preventDefault()
+            if (await run(api.updateCategory(c.id, { name, color }))) setEdit(false)
+          }}
+        >
+          <input type="color" className="swatch" aria-label="Color" value={color} onChange={(e) => setColor(e.target.value)} />
+          <input className="input" autoFocus required maxLength={40} aria-label="Name" value={name} onChange={(e) => setName(e.target.value)} />
+          <button className="btn-accent">Save</button>
+          <button type="button" className="btn-ghost" onClick={() => setEdit(false)}>
+            Cancel
+          </button>
+        </form>
+      </li>
+    )
+  return (
+    <li className={`rec ${c.archived ? "paused" : ""}`}>
+      <span className="dot" style={{ background: categoryColor(c) }} />
+      <div className="grow">
+        <div className="t">{c.name}</div>
+        <div className="s">
+          {c.txn_count.toLocaleString()} transactions · {c.rule_count} rule{c.rule_count === 1 ? "" : "s"}
+          {c.archived && " · archived"}
+        </div>
+      </div>
+      <div className="btn-row">
+        {c.kind === "expense" && !c.archived && (
+          <a className="btn-ghost" href={`#/spending/${c.id}`}>
+            Spending
+          </a>
+        )}
+        <button className="btn-outline" onClick={() => setEdit(true)}>
+          Edit
+        </button>
+        {c.key !== "transfer" && (
+          <button className="btn-ghost" onClick={() => run(api.archiveCategory(c.id, !c.archived))}>
+            {c.archived ? "Restore" : "Archive"}
+          </button>
+        )}
+      </div>
+    </li>
+  )
+}
+
+export function CategoriesPage({ version, run }: PageProps) {
+  const [cats, setCats] = useState<CategoryFull[] | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [f, setF] = useState({ name: "", kind: "expense", color: "#4f9cf0" })
+  useEffect(() => {
+    api.categories().then((r) => setCats(r.categories), (e: Error) => setError(e.message))
+  }, [version])
+  if (error) return <Failed error={error} />
+  if (!cats) return <Loading />
+  return (
+    <>
+      <PageHead title="Categories" back={{ href: "#/settings", label: "Settings" }} sub="Archiving hides a category from pickers and turns off its rules. Past transactions keep it." />
+      <section className="card">
+        <h2>New category</h2>
+        <form
+          className="inline-form"
+          onSubmit={async (e) => {
+            e.preventDefault()
+            if (await run(api.createCategory(f))) setF({ ...f, name: "" })
+          }}
+        >
+          <input type="color" className="swatch" aria-label="Color" value={f.color} onChange={(e) => setF({ ...f, color: e.target.value })} />
+          <input className="input" required maxLength={40} placeholder="Pets" aria-label="Name" value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} />
+          <select className="select" aria-label="Kind" value={f.kind} onChange={(e) => setF({ ...f, kind: e.target.value })}>
+            {KINDS.map(([k, l]) => (
+              <option key={k} value={k}>
+                {l}
+              </option>
+            ))}
+          </select>
+          <button className="btn-accent" disabled={!f.name.trim()}>
+            Add
+          </button>
+        </form>
+      </section>
+      <div className="acct-grid">
+        {KINDS.map(([k, l]) => (
+          <section key={k} className="card">
+            <h2>{l}</h2>
+            <ul className="rec-list">
+              {cats
+                .filter((c) => c.kind === k)
+                .map((c) => (
+                  <CategoryRow key={`${c.id}-${c.name}-${c.color}-${c.archived}`} c={c} run={run} />
+                ))}
+            </ul>
+          </section>
+        ))}
+      </div>
+    </>
+  )
+}

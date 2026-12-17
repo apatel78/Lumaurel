@@ -1,0 +1,19 @@
+import { defineConfig } from "vite"
+import react from "@vitejs/plugin-react"
+
+// The Rust server serves the build from static/app at /app/.
+// `npm run dev` runs on :5173 and forwards API calls and old pages to the Rust server on :3000.
+export default defineConfig({
+  plugins: [react()],
+  base: "/app/",
+  build: { outDir: "../static/app", emptyOutDir: true },
+  server: {
+    port: 5173,
+    // Everything that isn't the React app goes to the Rust server (API, old pages, icons).
+    proxy: {
+      // Present requests as coming from the Rust server's own origin so its
+      // cross-site check accepts POSTs made from the dev server.
+      "^/(?!app/|@|src/|node_modules/).*": { target: "http://localhost:3000", headers: { origin: "http://localhost:3000" } },
+    },
+  },
+})

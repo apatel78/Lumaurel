@@ -1,0 +1,217 @@
+//! Upserts a provider's transactions for one account. Re-syncing never
+//! duplicates; pending charges that vanish are matched to their posted
+//! version (keeping your category and note). Nothing is lost: a pending row
+//! that leaves the ledger (replaced or voided) is first copied, with its
+//! splits, to `archived_transactions`.
+
+use std::collections::{HashMap, HashSet};
+
+use chrono::{DateTime, NaiveDate, Utc};
+use sqlx::PgConnection;
+use uuid::Uuid;
+
+use crate::categorize::payees;
+use crate::providers::Txn;
+
+/// Days apart a pending charge and its posted version may be.
+pub const PENDING_MATCH_DAYS: i64 = 5;
+
+#[derive(Debug, Default, Clone, Copy)]
+pub struct IngestResult {
+    pub added: i64,
+    pub updated: i64,
+    pub pending_resolved: i64,
+}
+
+/// Pairs vanished pending rows with posted ones: same amount, at most 5 days apart, closest first.
+pub fn match_pending_to_posted(pending: &[(Uuid, NaiveDate, i64)], posted: &[(String, NaiveDate, i64)]) -> HashMap<Uuid, String> {
+    let mut pairs = vec![];
+    for (pid, pdate, pamt) in pending {
+        for (sid, qdate, qamt) in posted {
+            if qamt != pamt {
+                continue;
+            }
+            let gap = (*pdate - *qdate).num_days().abs();
+            if gap <= PENDING_MATCH_DAYS {
+                pairs.push((*pid, sid.clone(), gap));
+            }
+        }
+    }
+    pairs.sort_by_key(|p| p.2);
+    let mut out = HashMap::new();
+    let mut used = HashSet::new();
+    for (pid, sid, _) in pairs {
+        if out.contains_key(&pid) || used.contains(&sid) {
+            continue;
+        }
+        used.insert(sid.clone());
+        out.insert(pid, sid);
+    }
+    out
+}
+
+const UPSERT: &str = "INSERT INTO transactions (account_id, source_txn_id, posted_date, transacted_date, amount_cents, description_raw, payee_raw,
+    payee_normalized, memo, pending, kind, source, raw, created_at, updated_at)
+  VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $14)
+  ON CONFLICT (account_id, source_txn_id) DO UPDATE SET
+    posted_date = excluded.posted_date, transacted_date = excluded.transacted_date, amount_cents = excluded.amount_cents,
+    description_raw = excluded.description_raw, payee_raw = excluded.payee_raw, payee_normalized = excluded.payee_normalized,
+    memo = excluded.memo, pending = excluded.pending, raw = excluded.raw, updated_at = excluded.updated_at
+  -- Only touch rows whose provider data actually changed.
+  WHERE (transactions.posted_date, transactions.transacted_date, transactions.amount_cents, transactions.description_raw,
+         transactions.payee_raw, transactions.memo, transactions.pending)
+    IS DISTINCT FROM (excluded.posted_date, excluded.transacted_date, excluded.amount_cents, excluded.description_raw,
+         excluded.payee_raw, excluded.memo, excluded.pending)
+  RETURNING (xmax = 0) AS inserted";
+
+#[allow(clippy::too_many_arguments)]
+pub async fn ingest(
+    db: &mut PgConnection,
+    account_id: Uuid,
+    source: &str,
+    txns: &[Txn],
+    window_start: NaiveDate,
+    window_end: NaiveDate,
+    today: NaiveDate,
+    now: DateTime<Utc>,
+) -> sqlx::Result<IngestResult> {
+    let mut r = IngestResult::default();
+    let mut seen: Vec<String> = vec![];
+    let mut posted_seen = vec![];
+    for t in txns {
+        let posted = t.posted_date.or(t.transacted_date).unwrap_or(today);
+        seen.push(t.source_txn_id.clone());
+        if !t.pending {
+            posted_seen.push((t.source_txn_id.clone(), posted, t.amount_cents));
+        }
+        let inserted: Option<bool> = sqlx::query_scalar(UPSERT)
+            .bind(account_id)
+            .bind(&t.source_txn_id)
+            .bind(posted)
+            .bind(t.transacted_date)
+            .bind(t.amount_cents)
+            .bind(&t.description)
+            .bind(&t.payee)
+            .bind(payees::for_txn(t.payee.as_deref(), &t.description))
+            .bind(&t.memo)
+            .bind(t.pending)
+            .bind(if t.amount_cents > 0 { "income" } else { "expense" })
+            .bind(source)
+            .bind(&t.raw)
+            .bind(now)
+            .fetch_optional(&mut *db)
+            .await?;
+        match inserted {
+            Some(true) => r.added += 1,
+            Some(false) => r.updated += 1,
+            None => {}
+        }
+    }
+
+    // A bank can change an amount after the fact; splits that no longer add up are
+    // archived (so you can redo them) and removed from the ledger.
+    if r.updated > 0 {
+        let broken: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT t.id FROM transactions t
+             WHERE t.account_id = $1 AND EXISTS (SELECT 1 FROM transaction_splits s WHERE s.transaction_id = t.id)
+               AND t.amount_cents <> (SELECT sum(amount_cents) FROM transaction_splits x WHERE x.transaction_id = t.id)",
+        )
+        .bind(account_id)
+        .fetch_all(&mut *db)
+        .await?;
+        for id in broken {
+            archive(&mut *db, id, "amount_changed_splits", None).await?;
+            sqlx::query("DELETE FROM transaction_splits WHERE transaction_id = $1").bind(id).execute(&mut *db).await?;
+        }
+    }
+
+    // Pending rows in the covered window that the provider stopped reporting.
+    #[derive(sqlx::FromRow)]
+    struct Vanished {
+        id: Uuid,
+        posted_date: NaiveDate,
+        amount_cents: i64,
+        category_id: Option<i64>,
+        category_locked: bool,
+        kind: String,
+        kind_locked: bool,
+        note: Option<String>,
+    }
+    let vanished: Vec<Vanished> = sqlx::query_as(
+        "SELECT id, posted_date, amount_cents, category_id, category_locked, kind, kind_locked, note FROM transactions
+         WHERE account_id = $1 AND pending AND posted_date BETWEEN $2 AND $3 AND NOT (source_txn_id = ANY($4))",
+    )
+    .bind(account_id)
+    .bind(window_start)
+    .bind(window_end)
+    .bind(&seen)
+    .fetch_all(&mut *db)
+    .await?;
+    if !vanished.is_empty() {
+        let pending: Vec<_> = vanished.iter().map(|v| (v.id, v.posted_date, v.amount_cents)).collect();
+        let matches = match_pending_to_posted(&pending, &posted_seen);
+        for p in &vanished {
+            if let Some(posted_id) = matches.get(&p.id) {
+                sqlx::query(
+                    "UPDATE transactions SET
+                       category_id = CASE WHEN $3 THEN $4 ELSE category_id END,
+                       category_locked = category_locked OR $3,
+                       kind = CASE WHEN $5 THEN $6 ELSE kind END,
+                       kind_locked = kind_locked OR $5,
+                       note = coalesce($7, note),
+                       updated_at = $8
+                     WHERE account_id = $1 AND source_txn_id = $2",
+                )
+                .bind(account_id)
+                .bind(posted_id)
+                .bind(p.category_locked)
+                .bind(p.category_id)
+                .bind(p.kind_locked)
+                .bind(&p.kind)
+                .bind(&p.note)
+                .bind(now)
+                .execute(&mut *db)
+                .await?;
+            }
+            // Either replaced by its posted version, or voided by the bank. Archive, then drop
+            // it from the ledger so it isn't counted twice.
+            let reason = if matches.contains_key(&p.id) { "replaced_by_posted" } else { "voided_by_provider" };
+            archive(&mut *db, p.id, reason, matches.get(&p.id).map(String::as_str)).await?;
+            sqlx::query("DELETE FROM transactions WHERE id = $1").bind(p.id).execute(&mut *db).await?;
+            r.pending_resolved += 1;
+        }
+    }
+    Ok(r)
+}
+
+/// Copies a transaction row and its splits to `archived_transactions` (kept forever).
+pub async fn archive(db: &mut PgConnection, id: Uuid, reason: &str, replaced_by: Option<&str>) -> sqlx::Result<()> {
+    sqlx::query(
+        "INSERT INTO archived_transactions (transaction_id, account_id, reason, replaced_by_source_txn_id, row_data, splits)
+         SELECT t.id, t.account_id, $2, $3, to_jsonb(t),
+                coalesce((SELECT jsonb_agg(to_jsonb(s) ORDER BY s.position) FROM transaction_splits s WHERE s.transaction_id = t.id), '[]'::jsonb)
+         FROM transactions t WHERE t.id = $1",
+    )
+    .bind(id)
+    .bind(reason)
+    .bind(replaced_by)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn matches_vanished_pending_to_the_closest_posted_charge() {
+        let d = |n| NaiveDate::from_ymd_opt(2026, 11, n).unwrap();
+        let (p1, p2) = (Uuid::new_v4(), Uuid::new_v4());
+        let pending = vec![(p1, d(1), -500), (p2, d(10), -900)];
+        let posted = vec![("a".to_string(), d(3), -500), ("b".to_string(), d(2), -500), ("c".to_string(), d(20), -900)];
+        let m = match_pending_to_posted(&pending, &posted);
+        assert_eq!(m.get(&p1).map(String::as_str), Some("b"));
+        assert!(!m.contains_key(&p2));
+    }
+}

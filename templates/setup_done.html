@@ -1,0 +1,12 @@
+{% extends "auth_layout.html" %}
+{% block content %}
+<div class="card">
+  <h1>Save your recovery codes</h1>
+  <p class="muted">If you ever lose every passkey, one of these gets you back in. Each works once. Put them in your password manager now; they won't be shown again.</p>
+  <ul class="codes">{% for c in codes %}<li>{{ c }}</li>{% endfor %}</ul>
+  <div class="row">
+    <button class="btn" data-copy="{{ codes.join("\n") }}">Copy codes</button>
+    <a href="/" class="btn primary">I saved them</a>
+  </div>
+</div>
+{% endblock %}

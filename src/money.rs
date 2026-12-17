@@ -1,0 +1,130 @@
+//! Money is always whole cents in an `i64`, never a float.
+
+use rust_decimal::prelude::*;
+use std::sync::LazyLock;
+
+use regex::Regex;
+
+static DOLLARS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\A([+-])?(\d+)?(?:\.(\d{0,2}))?\z").unwrap());
+static DECIMAL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\A\s*([+-])?(\d*)(?:\.(\d*))?\s*\z").unwrap());
+
+/// Largest amount accepted from a file or provider ($100 billion). Anything bigger is bad
+/// data, and would overflow the totals (sums of cents) further down.
+pub const MAX_CENTS: i64 = 10_000_000_000_000;
+
+/// "12.34", "-1,234.5", "$0.07" to cents. At most 2 decimals.
+pub fn parse_dollars(input: &str) -> Result<i64, String> {
+    let cleaned: String = input.trim().chars().filter(|c| !matches!(c, '$' | ',') && !c.is_whitespace()).collect();
+    let bad = || format!("Not a dollar amount: \"{input}\"");
+    let m = DOLLARS.captures(&cleaned).ok_or_else(bad)?;
+    let whole = m.get(2).map(|g| g.as_str()).unwrap_or("");
+    let frac = m.get(3).map(|g| g.as_str()).unwrap_or("");
+    if whole.is_empty() && frac.is_empty() {
+        return Err(bad());
+    }
+    let whole: i64 = if whole.is_empty() { 0 } else { whole.parse().map_err(|_| bad())? };
+    let frac_cents: i64 = format!("{frac}00")[..2].parse().unwrap_or(0);
+    let cents = whole.checked_mul(100).and_then(|w| w.checked_add(frac_cents)).filter(|c| *c <= MAX_CENTS).ok_or_else(bad)?;
+    Ok(if m.get(1).map(|g| g.as_str()) == Some("-") { -cents } else { cents })
+}
+
+/// A provider's decimal string ("-1234.5", "12.3456") to cents, rounding half away from zero.
+pub fn parse_decimal(input: &str) -> Result<i64, String> {
+    let bad = || format!("Not a decimal amount: \"{input}\"");
+    let m = DECIMAL.captures(input).ok_or_else(bad)?;
+    let whole = m.get(2).map(|g| g.as_str()).unwrap_or("");
+    let frac = m.get(3).map(|g| g.as_str()).unwrap_or("");
+    if whole.is_empty() && frac.is_empty() {
+        return Err(bad());
+    }
+    let whole = if whole.is_empty() { "0" } else { whole };
+    let frac = if frac.is_empty() { "0" } else { frac };
+    let d = Decimal::from_str(&format!("{whole}.{frac}")).map_err(|_| bad())?;
+    let cents = (d * Decimal::from(100))
+        .round_dp_with_strategy(0, RoundingStrategy::MidpointAwayFromZero)
+        .to_i64()
+        .filter(|c| *c <= MAX_CENTS)
+        .ok_or_else(bad)?;
+    Ok(if m.get(1).map(|g| g.as_str()) == Some("-") { -cents } else { cents })
+}
+
+/// A JSON number (as f64) to cents, via its shortest decimal form.
+pub fn from_f64(v: f64) -> Result<i64, String> {
+    parse_decimal(&format_f64(v))
+}
+
+/// Shortest exact decimal text for a float ("0.1" not "0.1000000000000000055").
+pub fn format_f64(v: f64) -> String {
+    let s = format!("{v}");
+    if s.contains('e') || s.contains('E') {
+        Decimal::from_f64(v).map(|d| d.normalize().to_string()).unwrap_or(s)
+    } else {
+        s
+    }
+}
+
+fn group(whole: u64) -> String {
+    let digits = whole.to_string();
+    let mut out = String::new();
+    for (i, ch) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// 123456 -> "$1,234.56", -5 -> "-$0.05".
+pub fn format(cents: i64) -> String {
+    let neg = cents < 0;
+    let abs = cents.unsigned_abs();
+    format!("{}${}.{:02}", if neg { "-" } else { "" }, group(abs / 100), abs % 100)
+}
+
+/// Plain signed decimal ("-1234.50") that spreadsheets read as a number.
+pub fn to_decimal(cents: i64) -> String {
+    let abs = cents.unsigned_abs();
+    format!("{}{}.{:02}", if cents < 0 { "-" } else { "" }, abs / 100, abs % 100)
+}
+
+/// For form fields: 40000 -> "400", 25050 -> "250.50".
+pub fn to_input(cents: Option<i64>) -> String {
+    match cents {
+        None => String::new(),
+        Some(c) if c % 100 == 0 => (c / 100).to_string(),
+        Some(c) => to_decimal(c),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_and_formats_dollars_as_whole_cents() {
+        assert_eq!(parse_dollars("1,234.56"), Ok(123_456));
+        assert_eq!(parse_dollars("-$5"), Ok(-500));
+        assert_eq!(parse_dollars("0.7"), Ok(70));
+        assert_eq!(parse_dollars(".07"), Ok(7));
+        assert!(parse_dollars("abc").is_err());
+        assert!(parse_dollars("1.234").is_err());
+        assert!(parse_dollars("").is_err());
+        assert_eq!(format(-123_456), "-$1,234.56");
+        assert_eq!(format(5), "$0.05");
+        assert_eq!(format(100_000_000), "$1,000,000.00");
+    }
+
+    #[test]
+    fn parses_provider_decimals_rounding_half_away_from_zero() {
+        assert_eq!(parse_decimal("-1234.5"), Ok(-123_450));
+        assert_eq!(parse_decimal("12.345"), Ok(1235));
+        assert_eq!(parse_decimal("-12.345"), Ok(-1235));
+        assert_eq!(parse_decimal(" 7 "), Ok(700));
+        assert!(parse_decimal("1e5").is_err());
+        assert_eq!(from_f64(0.1), Ok(10));
+        assert_eq!(to_decimal(-123_450), "-1234.50");
+        assert_eq!(to_input(Some(40_000)), "400");
+        assert_eq!(to_input(Some(25_050)), "250.50");
+    }
+}

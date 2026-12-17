@@ -1,0 +1,368 @@
+//! Rows the pages and logic share, with the small rules that belong to them.
+
+use chrono::{DateTime, Duration, NaiveDate, Utc};
+use serde_json::Value;
+use sqlx::PgConnection;
+use uuid::Uuid;
+
+use crate::categorize::payees;
+
+pub const ACCOUNT_TYPES: [&str; 8] = ["checking", "savings", "credit_card", "brokerage", "retirement", "hsa", "loan", "other"];
+pub const LIABILITIES: [&str; 2] = ["credit_card", "loan"];
+/// Purchases in these accounts are not day-to-day spending by default.
+pub const NOT_SPENDING: [&str; 3] = ["brokerage", "retirement", "loan"];
+pub const INVESTMENT_TYPES: [&str; 3] = ["brokerage", "retirement", "hsa"];
+pub const GROUP_ORDER: [&str; 6] = ["cash", "credit", "investments", "hsa", "loans", "other"];
+
+pub fn type_label(t: &str) -> &'static str {
+    match t {
+        "checking" => "Checking",
+        "savings" => "Savings",
+        "credit_card" => "Credit card",
+        "brokerage" => "Brokerage",
+        "retirement" => "Retirement",
+        "hsa" => "HSA",
+        "loan" => "Loan",
+        _ => "Other",
+    }
+}
+
+pub fn group_of(t: &str) -> &'static str {
+    match t {
+        "checking" | "savings" => "cash",
+        "credit_card" => "credit",
+        "brokerage" | "retirement" => "investments",
+        "hsa" => "hsa",
+        "loan" => "loans",
+        _ => "other",
+    }
+}
+
+pub fn group_label(g: &str) -> &'static str {
+    match g {
+        "cash" => "Cash",
+        "credit" => "Credit cards",
+        "investments" => "Investments",
+        "hsa" => "HSA",
+        "loans" => "Loans",
+        _ => "Other",
+    }
+}
+
+/// Balances keep the provider's sign (negative = owed); cards and loans show "amount owed".
+pub fn display_balance(account_type: &str, stored_cents: i64) -> i64 {
+    if LIABILITIES.contains(&account_type) { -stored_cents } else { stored_cents }
+}
+
+/// Best guess from the name and institution; you can change it and sync keeps your choice.
+pub fn guess_account_type(name: &str, institution: &str, has_holdings: bool) -> &'static str {
+    use regex::Regex;
+    use std::sync::LazyLock;
+    static HSA: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bhsa\b|health ?equity|health savings").unwrap());
+    static LOAN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"edfinancial|nelnet|mohela|aidvantage|navient|great lakes|sallie mae|\bloan\b|mortgage|student").unwrap());
+    static CARD: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"credit card|\bcard\b|sapphire|freedom|slate|quicksilver|savor|venture|platinum|\bvisa\b|mastercard|\bamex\b|discover it|\bgold card\b|rewards").unwrap()
+    });
+    static RETIRE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b(roth|ira|401 ?\(?k\)?|403 ?\(?b\)?|457|sep|retirement|pension)\b").unwrap());
+    static CHECKING: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"checking|spend(ing)?\b|debit").unwrap());
+    static SAVINGS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"savings|hysa|high.?yield|money market|\bcash account\b|\bcash\b|vault").unwrap());
+    static BROKER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"brokerage|individual|invest|stocks?|crypto|automated|portfolio|joint|trust").unwrap());
+    static CARD_BANKS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"capital one|discover|american express|\bciti\b|barclays|synchrony").unwrap());
+    static NOT_CARD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"360|bank").unwrap());
+    static BROKER_BANKS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"robinhood|schwab|fidelity|wealthfront|betterment|vanguard|e\*?trade|webull|merrill|interactive brokers|public\.com|coinbase|kraken|gemini").unwrap());
+    static SAVINGS_BANKS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"tab bank|ally|marcus|cit bank|ufb|bread savings|amex savings").unwrap());
+    let n = name.to_lowercase();
+    let inst = institution.to_lowercase();
+    let both = format!("{n} {inst}");
+    if HSA.is_match(&both) {
+        "hsa"
+    } else if LOAN.is_match(&both) {
+        "loan"
+    } else if CARD.is_match(&n) {
+        "credit_card"
+    } else if RETIRE.is_match(&n) {
+        "retirement"
+    } else if CHECKING.is_match(&n) {
+        "checking"
+    } else if SAVINGS.is_match(&n) {
+        "savings"
+    } else if has_holdings || BROKER.is_match(&n) {
+        "brokerage"
+    } else if CARD_BANKS.is_match(&inst) && !NOT_CARD.is_match(&n) {
+        "credit_card"
+    } else if BROKER_BANKS.is_match(&inst) {
+        "brokerage"
+    } else if SAVINGS_BANKS.is_match(&inst) {
+        "savings"
+    } else {
+        "other"
+    }
+}
+
+#[derive(Clone, Debug, sqlx::FromRow)]
+pub struct Account {
+    pub id: Uuid,
+    pub connection_id: Option<Uuid>,
+    pub institution: String,
+    pub source_name: String,
+    pub display_name: Option<String>,
+    pub account_type: String,
+    pub type_locked: bool,
+    pub is_manual: bool,
+    pub hidden: bool,
+    pub include_in_spending: bool,
+    pub display_order: i32,
+    pub last_new_data_at: Option<DateTime<Utc>>,
+    pub balance_cents: Option<i64>,
+    pub balance_date: Option<NaiveDate>,
+    pub extra: Option<serde_json::Value>,
+}
+
+const ACCOUNT_SELECT: &str = "SELECT a.id, a.connection_id, a.institution, a.source_name, a.display_name, a.account_type, a.type_locked,
+    a.is_manual, a.hidden, a.include_in_spending, a.display_order, a.last_new_data_at, l.balance_cents, l.as_of_date AS balance_date,
+    a.extra
+  FROM accounts a
+  LEFT JOIN LATERAL (SELECT balance_cents, as_of_date FROM balance_snapshots b WHERE b.account_id = a.id
+    ORDER BY as_of_date DESC LIMIT 1) l ON true";
+
+impl Account {
+    pub fn name(&self) -> String {
+        self.display_name.clone().filter(|n| !n.trim().is_empty()).unwrap_or_else(|| self.source_name.clone())
+    }
+    pub fn type_label(&self) -> &'static str {
+        type_label(&self.account_type)
+    }
+    pub fn group(&self) -> &'static str {
+        group_of(&self.account_type)
+    }
+    pub fn liability(&self) -> bool {
+        LIABILITIES.contains(&self.account_type.as_str())
+    }
+    pub fn investment(&self) -> bool {
+        INVESTMENT_TYPES.contains(&self.account_type.as_str())
+    }
+    pub fn display_cents(&self) -> Option<i64> {
+        self.balance_cents.map(|c| display_balance(&self.account_type, c))
+    }
+    /// One line of loan terms from Plaid Liabilities, e.g. "4.99% · $212.50 minimum · next due 2026-12-28".
+    pub fn loan_terms(&self) -> Option<String> {
+        loan_terms(self.extra.as_ref()?.get("liability")?)
+    }
+    pub fn stale(&self, now: impl crate::ui::Num<DateTime<Utc>>) -> bool {
+        let now = now.get();
+        !self.is_manual && self.last_new_data_at.is_none_or(|t| now - t > Duration::days(3))
+    }
+
+    /// All accounts (with their newest balance), in display order.
+    pub async fn all(db: &mut PgConnection) -> sqlx::Result<Vec<Account>> {
+        sqlx::query_as(&format!("{ACCOUNT_SELECT} ORDER BY a.display_order, a.created_at")).fetch_all(db).await
+    }
+
+    pub async fn visible(db: &mut PgConnection) -> sqlx::Result<Vec<Account>> {
+        Ok(Self::all(db).await?.into_iter().filter(|a| !a.hidden).collect())
+    }
+
+    pub async fn find(db: &mut PgConnection, id: Uuid) -> sqlx::Result<Option<Account>> {
+        sqlx::query_as(&format!("{ACCOUNT_SELECT} WHERE a.id = $1")).bind(id).fetch_optional(db).await
+    }
+}
+
+pub fn loan_terms(l: &serde_json::Value) -> Option<String> {
+    let mut parts = vec![];
+    if let Some(r) = l["interest_rate_percent"].as_f64() {
+        parts.push(format!("{r:.2}% interest"));
+    }
+    if let Some(c) = l["minimum_payment_cents"].as_i64() {
+        parts.push(format!("{} minimum", crate::money::format(c)));
+    }
+    if let Some(d) = l["next_payment_due_date"].as_str() {
+        parts.push(format!("next due {d}"));
+    }
+    if let Some(s) = l["status"].as_str() {
+        parts.push(s.replace('_', " "));
+    }
+    if let Some(p) = l["repayment_plan"].as_str() {
+        parts.push(p.to_string());
+    }
+    if parts.is_empty() { None } else { Some(parts.join(" · ")) }
+}
+
+#[derive(Clone, Debug, sqlx::FromRow)]
+pub struct Category {
+    pub id: i64,
+    pub key: Option<String>,
+    pub name: String,
+    pub kind: String,
+    pub color: String,
+    pub archived: bool,
+    pub sort_order: i32,
+}
+
+impl Category {
+    pub async fn all(db: &mut PgConnection) -> sqlx::Result<Vec<Category>> {
+        sqlx::query_as(
+            "SELECT id, key, name, kind, color, archived, sort_order FROM categories
+             ORDER BY CASE kind WHEN 'expense' THEN 0 WHEN 'income' THEN 1 ELSE 2 END, sort_order, name",
+        )
+        .fetch_all(db)
+        .await
+    }
+
+    pub async fn active(db: &mut PgConnection) -> sqlx::Result<Vec<Category>> {
+        Ok(Self::all(db).await?.into_iter().filter(|c| !c.archived).collect())
+    }
+
+    pub async fn find(db: &mut PgConnection, id: i64) -> sqlx::Result<Option<Category>> {
+        sqlx::query_as("SELECT id, key, name, kind, color, archived, sort_order FROM categories WHERE id = $1").bind(id).fetch_optional(db).await
+    }
+}
+
+/// One transaction as the lists show it.
+#[derive(Clone, Debug, sqlx::FromRow)]
+pub struct TxnRow {
+    pub id: Uuid,
+    pub account_id: Uuid,
+    pub account_name: String,
+    pub posted_date: NaiveDate,
+    pub amount_cents: i64,
+    pub description_raw: String,
+    pub payee_normalized: String,
+    pub pending: bool,
+    pub category_id: Option<i64>,
+    pub category_locked: bool,
+    pub kind: String,
+    pub note: Option<String>,
+    pub split_count: i64,
+    /// Your name for this one transaction.
+    pub display_name: Option<String>,
+    /// Your name for every transaction from this merchant.
+    pub alias: Option<String>,
+    pub trip_id: Option<i64>,
+    pub trip_name: Option<String>,
+}
+
+pub const TXN_ROW_SELECT: &str = "SELECT t.id, t.account_id, coalesce(a.display_name, a.source_name) AS account_name, t.posted_date,
+    t.amount_cents, t.description_raw, t.payee_normalized, t.pending, t.category_id, t.category_locked, t.kind, t.note,
+    (SELECT count(*) FROM transaction_splits s WHERE s.transaction_id = t.id) AS split_count,
+    t.display_name, al.display_name AS alias, t.trip_id, tr.name AS trip_name
+  FROM transactions t JOIN accounts a ON a.id = t.account_id
+  LEFT JOIN payee_aliases al ON al.payee_normalized = t.payee_normalized
+  LEFT JOIN trips tr ON tr.id = t.trip_id";
+
+impl TxnRow {
+    pub fn payee(&self) -> String {
+        payees::display(&self.payee_normalized)
+    }
+    /// Your name for it if you gave one, else the cleaned-up merchant, else the bank's text.
+    pub fn title(&self) -> String {
+        if let Some(n) = self.display_name.as_ref().or(self.alias.as_ref()) {
+            return n.clone();
+        }
+        let p = self.payee();
+        if p.is_empty() { self.description_raw.clone() } else { p }
+    }
+
+    pub async fn by_ids(db: &mut PgConnection, ids: &[Uuid]) -> sqlx::Result<Vec<TxnRow>> {
+        sqlx::query_as(&format!("{TXN_ROW_SELECT} WHERE t.id = ANY($1)")).bind(ids).fetch_all(db).await
+    }
+}
+
+/// A small key/value store (JSON values): history-download progress, the chosen investment period, setup bookkeeping.
+pub mod settings {
+    use super::*;
+
+    pub async fn get(db: &mut PgConnection, key: &str) -> sqlx::Result<Option<Value>> {
+        sqlx::query_scalar("SELECT value FROM app_settings WHERE key = $1").bind(key).fetch_optional(db).await
+    }
+
+    pub async fn set(db: &mut PgConnection, key: &str, value: &Value) -> sqlx::Result<()> {
+        sqlx::query(
+            "INSERT INTO app_settings (key, value, updated_at) VALUES ($1, $2, now())
+             ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+        )
+        .bind(key)
+        .bind(value)
+        .execute(db)
+        .await?;
+        Ok(())
+    }
+}
+
+pub async fn last_sync_success(db: &mut PgConnection) -> sqlx::Result<Option<DateTime<Utc>>> {
+    sqlx::query_scalar("SELECT max(started_at) FROM sync_runs WHERE status IN ('ok', 'partial')").fetch_one(db).await
+}
+
+pub fn security_label(t: &str) -> &'static str {
+    match t {
+        "stock" => "Stock",
+        "etf" => "ETF",
+        "mutual_fund" => "Mutual fund",
+        "bond" => "Bond",
+        "cash" => "Cash",
+        "crypto" => "Crypto",
+        _ => "Other",
+    }
+}
+
+pub fn guess_security_type(symbol: Option<&str>, name: &str) -> &'static str {
+    use regex::Regex;
+    use std::sync::LazyLock;
+    const CRYPTO: [&str; 16] = ["BTC", "ETH", "SOL", "DOGE", "LTC", "ADA", "XRP", "AVAX", "SHIB", "USDC", "BCH", "DOT", "LINK", "MATIC", "XLM", "UNI"];
+    const ETFS: [&str; 41] = [
+        "VOO", "VTI", "SPY", "IVV", "QQQ", "QQQM", "VXUS", "VEA", "VWO", "BND", "BNDX", "AGG", "SCHD", "SCHB", "SCHX", "SCHF", "SCHG", "SCHA", "VT",
+        "VUG", "VTV", "VGT", "VIG", "VYM", "ITOT", "IXUS", "IEFA", "IEMG", "IWM", "DIA", "GLD", "TLT", "SGOV", "BIL", "JEPI", "VNQ", "XLK", "ARKK",
+        "SPLG", "VBR", "VO",
+    ];
+    const CASH: [&str; 9] = ["SPAXX", "FDRXX", "FZFXX", "SWVXX", "SNVXX", "VMFXX", "CASH", "CORE", "USD"];
+    static CASH_N: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b(MONEY MARKET|CASH|SWEEP|CORE POSITION)\b").unwrap());
+    static CRYPTO_N: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b(BITCOIN|ETHEREUM|CRYPTO)\b").unwrap());
+    static ETF_N: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bETF\b").unwrap());
+    static BOND_N: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b(BOND|TREASURY|T-BILL|NOTE)\b").unwrap());
+    static FUND_W: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bFUND\b").unwrap());
+    static MF_SYM: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\A[A-Z]{4}X\z").unwrap());
+    static MF_N: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b(FUND|INDEX FD|ADMIRAL|INSTL|TARGET|PORTFOLIO)\b").unwrap());
+    static STOCK_SYM: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\A[A-Z.]{1,5}\z").unwrap());
+    let sym = symbol.unwrap_or("").to_uppercase();
+    let sym = sym.strip_suffix("-USD").unwrap_or(&sym).to_string();
+    let n = name.to_uppercase();
+    if CASH.contains(&sym.as_str()) || CASH_N.is_match(&n) {
+        "cash"
+    } else if CRYPTO.contains(&sym.as_str()) || CRYPTO_N.is_match(&n) {
+        "crypto"
+    } else if ETFS.contains(&sym.as_str()) || ETF_N.is_match(&n) {
+        "etf"
+    } else if BOND_N.is_match(&n) && !FUND_W.is_match(&n) {
+        "bond"
+    } else if MF_SYM.is_match(&sym) || MF_N.is_match(&n) {
+        "mutual_fund"
+    } else if STOCK_SYM.is_match(&sym) {
+        "stock"
+    } else {
+        "other"
+    }
+}
+
+pub fn security_key(symbol: Option<&str>, name: &str) -> String {
+    let sym = symbol.unwrap_or("").trim().to_uppercase();
+    if sym.is_empty() { format!("name:{}", name.trim().to_lowercase()) } else { format!("sym:{sym}") }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn guesses_account_and_security_types() {
+        assert_eq!(guess_account_type("Discover it Card", "Discover", false), "credit_card");
+        assert_eq!(guess_account_type("Vanguard 401(k)", "Vanguard", true), "retirement");
+        assert_eq!(guess_account_type("Marcus High Yield Savings", "Marcus", false), "savings");
+        assert_eq!(guess_account_type("Direct Loan", "Nelnet", false), "loan");
+        assert_eq!(guess_account_type("Robinhood Individual", "Robinhood", true), "brokerage");
+        assert_eq!(guess_account_type("BTC Wallet", "Kraken", false), "brokerage");
+        assert_eq!(guess_account_type("Premier", "Barclays", false), "credit_card", "a card bank's account without a type word");
+        assert_eq!(guess_security_type(Some("FXAIX"), "Fidelity 500 Index Fund"), "mutual_fund");
+        assert_eq!(guess_security_type(Some("BTC"), "Bitcoin"), "crypto");
+        assert_eq!(guess_security_type(None, "Cash & Cash Investments"), "cash");
+        assert_eq!(guess_security_type(Some("AAPL"), "Apple Inc"), "stock");
+    }
+}

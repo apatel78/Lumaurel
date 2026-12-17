@@ -1,0 +1,432 @@
+// Types for the Rust JSON endpoints in src/web/api_v1.rs.
+
+export type Cents = number
+
+export interface Account {
+  id: string
+  name: string
+  institution: string | null
+  group: "cash" | "credit" | "investments" | "hsa" | "loans" | "other"
+  group_label: string
+  type_label: string
+  balance_cents: Cents | null
+  stale: boolean
+}
+
+export interface Category {
+  id: number
+  key: string | null
+  name: string
+  kind: "expense" | "income" | "transfer"
+  color: string
+}
+
+export interface Txn {
+  id: string
+  date: string
+  title: string
+  description: string
+  account: string
+  amount_cents: Cents
+  pending: boolean
+  kind: string
+  category_id: number | null
+  needs_review: boolean
+  split_count: number
+  /** The cleaned-up merchant name; "rename every one" applies to all of these. */
+  merchant: string
+  display_name: string | null
+  alias: string | null
+  trip_id: number | null
+  trip_name: string | null
+  category_locked: boolean
+  note: string | null
+}
+
+export interface CategorySpend {
+  category_id: number | null
+  spent_cents: Cents
+  count: number
+  limit_cents: Cents | null
+}
+
+export interface Holding {
+  symbol: string | null
+  name: string
+  type: string
+  value_cents: Cents
+  cost_basis_cents: Cents | null
+  accounts: string[]
+}
+
+export interface Investments {
+  period: string
+  value_cents: Cents
+  gain_cents: Cents
+  contributions_cents: Cents
+  return_rate: number | null
+  allocation: { type: string; value_cents: Cents }[]
+  holdings: Holding[]
+  accounts: { id: string; name: string; balance_cents: Cents | null; gain_cents: Cents | null }[]
+}
+
+export interface Upcoming {
+  name: string
+  date: string
+  amount_cents: Cents
+  category_id: number | null
+  /** false: guessed from history, not yet confirmed on the Recurring page. */
+  confirmed: boolean
+}
+
+export interface Overview {
+  today: string
+  month: {
+    start: string
+    label: string
+    current: boolean
+    as_of: string
+    days_in_month: number
+    day: number
+    income_cents: Cents
+    spent_cents: Cents
+    prev_spent_cents: Cents
+    by_category: CategorySpend[]
+  }
+  totals: { net_worth_cents: Cents; cash_cents: Cents; invested_cents: Cents; debt_cents: Cents }
+  accounts: Account[]
+  categories: Category[]
+  net_worth: [string, Cents][]
+  investments: Investments | null
+  upcoming: Upcoming[]
+  recent: Txn[]
+  uncategorized: number
+  last_sync: string | null
+  last_sync_label: string
+}
+
+export interface TxnPage {
+  rows: Txn[]
+  more: boolean
+  count: number
+  inflow_cents: Cents
+  outflow_cents: Cents
+}
+
+async function get<T>(path: string): Promise<T> {
+  const res = await fetch(path, { headers: { Accept: "application/json" }, credentials: "same-origin" })
+  if (res.status === 401) {
+    window.location.href = "/login"
+    throw new Error("Signed out")
+  }
+  if (!res.ok) throw new Error(`${res.status} ${res.statusText}`)
+  return res.json() as Promise<T>
+}
+
+async function post<T>(path: string, form: [string, string][]): Promise<T> {
+  const res = await fetch(path, {
+    method: "POST",
+    headers: { Accept: "application/json", "Content-Type": "application/x-www-form-urlencoded" },
+    credentials: "same-origin",
+    body: new URLSearchParams(form),
+  })
+  const body = await res.json().catch(() => ({}))
+  if (!res.ok) throw new Error(body.error ?? `${res.status} ${res.statusText}`)
+  return body as T
+}
+
+export interface Trip {
+  id: number
+  name: string
+  start_date: string | null
+  end_date: string | null
+  note: string | null
+  count: number
+  total_cents: Cents
+  first_date: string | null
+  last_date: string | null
+  by_category: { category_id: number | null; spent_cents: Cents }[]
+}
+
+export interface TripDetail {
+  trip: { id: number; name: string; start_date: string | null; end_date: string | null; note: string | null; total_cents: Cents; count: number }
+  rows: Txn[]
+  candidates: Txn[]
+}
+
+export interface RecurringItem {
+  id: number
+  name: string
+  payee: string
+  amount_cents: Cents
+  cadence: string
+  next_date: string
+  category_id: number | null
+  active: boolean
+  monthly_cents: Cents
+  last_seen: string | null
+}
+
+export interface Suggestion {
+  payee: string
+  name: string
+  amount_cents: Cents
+  cadence: string
+  next_date: string
+  last_date: string
+  count: number
+  category_id: number | null
+}
+
+export interface RecurringPage {
+  items: RecurringItem[]
+  suggestions: Suggestion[]
+  cadences: { key: string; label: string }[]
+}
+
+export interface Rule {
+  id: number
+  field: string
+  match: string
+  pattern: string
+  priority: number
+  amount_min_cents: Cents | null
+  amount_max_cents: Cents | null
+  enabled: boolean
+  match_count: number
+  category_id: number
+  account_id: string | null
+  account_name: string | null
+}
+
+export interface RulesPage {
+  rules: Rule[]
+  fields: { key: string; label: string }[]
+  matches: { key: string; label: string }[]
+}
+
+// ---- Spending, Income, Investments, Accounts, Categories ----
+
+export interface MonthInfo { start: string; key: string; label: string; current: boolean; day: number; days_in_month: number }
+export type Series = [string, Cents][]
+
+export interface SpendingPage {
+  month: MonthInfo
+  total_cents: Cents
+  previous_cents: Cents
+  budgeted_cents: Cents
+  trend: Series
+  rows: CategorySpend[]
+}
+
+export interface SpendingCategoryPage {
+  category: Category
+  month: MonthInfo
+  spent_cents: Cents
+  limit_cents: Cents | null
+  trend: Series
+  merchants: { payee: string; name: string; spent_cents: Cents; count: number }[]
+  rows: Txn[]
+  more: boolean
+}
+
+export interface IncomeSource {
+  id: number
+  name: string
+  cadence: string
+  cadence_label: string
+  status: "suggested" | "confirmed" | "dismissed"
+  category_id: number | null
+  typical_cents: Cents
+  deposit_count: number
+  last_seen: string
+}
+
+export interface IncomePage {
+  month: MonthInfo
+  average_cents: Cents
+  months: { month: string; total_cents: Cents; paychecks: Cents; interest: Cents; dividends: Cents; other: Cents }[]
+  buckets: { key: "paychecks" | "interest" | "dividends" | "other"; label: string }[]
+  sources: IncomeSource[]
+}
+
+export interface Perf {
+  start: string
+  finish: string
+  start_value_cents: Cents
+  end_value_cents: Cents
+  change_cents: Cents
+  contributions_cents: Cents
+  gain_cents: Cents
+  return_rate: number | null
+}
+
+export interface InvestHolding {
+  id: number
+  symbol: string | null
+  name: string
+  type: string
+  quantity: string
+  price_cents: Cents | null
+  value_cents: Cents
+  cost_basis_cents: Cents | null
+  gain_cents: Cents | null
+  period_change_cents: Cents | null
+  accounts: string[]
+  as_of: string
+}
+
+export interface InvestPage {
+  empty: boolean
+  period: { key: string; from: string | null; to: string | null }
+  selected?: string | null
+  perf?: Perf
+  chart: Series
+  accounts: { id: string; name: string; institution: string; type_label: string; value_cents: Cents | null; gain_cents: Cents | null; return_rate: number | null }[]
+  holdings: InvestHolding[]
+  without_holdings?: string[]
+  hsa?: { total_cents: Cents; invested_cents: Cents; cash_cents: Cents; year: number; deposits_ytd_cents: Cents; withdrawals_ytd_cents: Cents }
+}
+
+export interface LoansPage {
+  loans: { id: string; name: string; institution: string; balance_cents: Cents | null; balance_date: string | null }[]
+  owed_cents: Cents
+  paid_12_cents: Cents
+  paid_total_cents: Cents
+  owed_series: Series
+  payments: Series
+  source: "loan" | "category" | "none"
+}
+
+export interface AccountFull extends Account {
+  source_name: string
+  account_type: string
+  balance_date: string | null
+  is_manual: boolean
+  hidden: boolean
+  include_in_spending: boolean
+  last_new_data_at: string | null
+  sparkline?: Cents[]
+}
+
+export interface AccountsPage {
+  groups: { key: string; label: string; total_cents: Cents; accounts: AccountFull[] }[]
+  hidden: AccountFull[]
+  types: { key: string; label: string }[]
+  last_sync_label: string
+  today: string
+}
+
+export interface AccountPage {
+  account: AccountFull
+  history: Series
+  txn_count: number
+  oldest: string | null
+  recent: Txn[]
+  types: { key: string; label: string }[]
+  today: string
+}
+
+export interface CategoryFull extends Category {
+  archived: boolean
+  txn_count: number
+  rule_count: number
+}
+
+export interface SettingsInfo {
+  connections: number
+  passkeys: number
+  rules: number
+  categories: number
+  last_sync_label: string
+  dev_auth_bypass: boolean
+}
+
+export interface Splits {
+  total_cents: Cents
+  lines: { category_id: number; amount_cents: Cents; note: string | null }[]
+}
+
+type Msg = { message: string }
+/** What the server's form endpoints answer when asked for JSON. */
+export type Done = { ok: true; message: string; location?: string }
+type Form = Record<string, string | string[] | number | boolean | null | undefined>
+const pairs = (f: Form): [string, string][] =>
+  Object.entries(f).flatMap(([k, v]): [string, string][] =>
+    v == null ? [] : Array.isArray(v) ? v.map((x) => [k, x] as [string, string]) : [[k, typeof v === "boolean" ? (v ? "1" : "0") : String(v)]],
+  )
+
+export const api = {
+  overview: (month?: string) => get<Overview>(`/api/v1/overview${month ? `?month=${month}` : ""}`),
+  transactions: (params: Record<string, string | undefined>) => {
+    const q = new URLSearchParams(Object.entries(params).filter((e): e is [string, string] => !!e[1]))
+    return get<TxnPage>(`/api/v1/transactions?${q}`)
+  },
+  sync: () => post<{ status: string; message: string }>("/sync", []),
+  /** always: also make a rule so future transactions from this payee get the category. */
+  setCategory: (id: string, categoryId: number, always = false) =>
+    post<Msg>(`/transactions/${id}/category`, pairs({ category_id: categoryId, always: always ? "1" : undefined })),
+  /** Let rules decide again; also removes a split. */
+  clearCategory: (id: string) => post<Msg>(`/transactions/${id}/category/clear`, []),
+  splits: (id: string) => get<Splits>(`/api/v1/transactions/${id}/splits`),
+  /** Lines are positive dollars ("12.50"); they must add up to the transaction exactly. */
+  saveSplits: (id: string, lines: { category_id: number; amount: string }[]) =>
+    post<Msg>(
+      `/transactions/${id}/splits`,
+      lines.flatMap((l, i): [string, string][] => [
+        [`lines[${i}][category_id]`, String(l.category_id)],
+        [`lines[${i}][amount]`, l.amount],
+      ]),
+    ),
+  bulkCategory: (ids: string[], categoryId: number) => post<Msg>("/transactions/bulk_category", pairs({ ids, category_id: categoryId })),
+  /** scope "merchant" renames every transaction from the same merchant. Empty name resets. */
+  rename: (id: string, name: string, scope: "one" | "merchant") => post<Msg>(`/api/v1/transactions/${id}/rename`, pairs({ name, scope })),
+
+  trips: () => get<{ trips: Trip[] }>("/api/v1/trips"),
+  trip: (id: number) => get<TripDetail>(`/api/v1/trips/${id}`),
+  createTrip: (f: { name: string; start_date?: string; end_date?: string; note?: string; ids?: string[] }) =>
+    post<Msg & { id: number }>("/api/v1/trips", pairs(f)),
+  updateTrip: (id: number, f: { name: string; start_date?: string; end_date?: string; note?: string }) => post<Msg>(`/api/v1/trips/${id}`, pairs(f)),
+  deleteTrip: (id: number) => post<Msg>(`/api/v1/trips/${id}/delete`, []),
+  addToTrip: (id: number, ids: string[]) => post<Msg>(`/api/v1/trips/${id}/add`, pairs({ ids })),
+  removeFromTrip: (ids: string[]) => post<Msg>("/api/v1/trips/remove", pairs({ ids })),
+
+  recurring: () => get<RecurringPage>("/api/v1/recurring"),
+  saveRecurring: (id: number | null, f: Form) => post<Msg>(id == null ? "/api/v1/recurring" : `/api/v1/recurring/${id}`, pairs(f)),
+  deleteRecurring: (id: number) => post<Msg>(`/api/v1/recurring/${id}/delete`, []),
+  dismissRecurring: (s: Suggestion) => post<Msg>("/api/v1/recurring/dismiss", pairs({ payee: s.payee, name: s.name, amount_cents: s.amount_cents })),
+
+  rules: () => get<RulesPage>("/api/v1/rules"),
+  saveRule: (id: number | null, f: Form) => post<Msg>(id == null ? "/settings/rules" : `/settings/rules/${id}`, pairs(f)),
+  deleteRule: (id: number) => post<Msg>(`/settings/rules/${id}/delete`, []),
+  toggleRule: (id: number) => post<Msg>(`/api/v1/rules/${id}/toggle`, []),
+  rerunRules: () => post<Msg>("/settings/rules/rerun", []),
+
+  spending: (month?: string) => get<SpendingPage>(`/api/v1/spending${month ? `?month=${month}` : ""}`),
+  spendingCategory: (id: number, month?: string) => get<SpendingCategoryPage>(`/api/v1/spending/${id}${month ? `?month=${month}` : ""}`),
+  /** Empty limit removes it. Applies from this month on. */
+  setLimit: (categoryId: number, month: string, limit: string) => post<Done>("/spending/limits", pairs({ category_id: categoryId, month, limit })),
+
+  income: (month?: string) => get<IncomePage>(`/api/v1/income${month ? `?month=${month}` : ""}`),
+  confirmIncome: (id: number, categoryId: number | null) => post<Done>(`/income/sources/${id}/confirm`, pairs({ category_id: categoryId })),
+  dismissIncome: (id: number) => post<Done>(`/income/sources/${id}/dismiss`, []),
+  detectIncome: () => post<Done>("/income/detect", []),
+
+  investments: (p?: string, account?: string) => get<InvestPage>(`/api/v1/investments?${new URLSearchParams(Object.entries({ p, account }).filter((e): e is [string, string] => !!e[1]))}`),
+  hsa: (p?: string) => get<InvestPage>(`/api/v1/hsa${p ? `?p=${p}` : ""}`),
+  loans: () => get<LoansPage>("/api/v1/loans"),
+
+  accounts: () => get<AccountsPage>("/api/v1/accounts"),
+  account: (id: string) => get<AccountPage>(`/api/v1/accounts/${id}`),
+  createAccount: (f: { name: string; institution: string; account_type: string; balance: string; date: string }) => post<Done>("/accounts", pairs(f)),
+  updateAccount: (id: string, f: { display_name: string; account_type: string; hidden: boolean; include_in_spending: boolean }) =>
+    post<Done>(`/accounts/${id}`, pairs({ ...f, hidden: f.hidden ? "1" : undefined, include_in_spending: f.include_in_spending ? "1" : undefined })),
+  recordBalance: (id: string, balance: string, date: string) => post<Done>(`/accounts/${id}/balances`, pairs({ balance, date })),
+
+  categories: () => get<{ categories: CategoryFull[] }>("/api/v1/categories"),
+  createCategory: (f: { name: string; kind: string; color: string }) => post<Done>("/settings/categories", pairs(f)),
+  updateCategory: (id: number, f: { name: string; color: string }) => post<Done>(`/settings/categories/${id}`, pairs(f)),
+  archiveCategory: (id: number, archived: boolean) => post<Done>(`/settings/categories/${id}/archive`, pairs({ archived: archived ? "1" : "0" })),
+
+  settings: () => get<SettingsInfo>("/api/v1/settings"),
+}

@@ -1,0 +1,143 @@
+import { useEffect, useState } from "react"
+import { api, type Category, type Trip, type Txn } from "../api"
+import { longDate, money, signed } from "../format"
+import { SplitEditor } from "./SplitEditor"
+import { CategorySelect } from "./Transactions"
+
+interface Props {
+  t: Txn
+  categories: Category[]
+  trips: Trip[]
+  onClose: () => void
+  run: (p: Promise<{ message: string }>) => Promise<boolean>
+}
+
+/** Everything you can change about one transaction: its name, category (once or for good) and trip. */
+export function TxnPanel({ t, categories, trips, onClose, run }: Props) {
+  const [name, setName] = useState(t.title)
+  const [always, setAlways] = useState(false)
+  const [splitting, setSplitting] = useState(false)
+  const merchant = t.merchant || t.description
+  useEffect(() => {
+    setName(t.title)
+    setAlways(false)
+  }, [t.id, t.title])
+  useEffect(() => setSplitting(false), [t.id])
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose()
+    window.addEventListener("keydown", onKey)
+    return () => window.removeEventListener("keydown", onKey)
+  }, [onClose])
+
+  const changed = name.trim() !== t.title
+  const renamed = t.display_name != null
+  const aliased = t.alias != null
+
+  return (
+    <>
+      <div className="scrim" onClick={onClose} />
+      <aside className="panel" role="dialog" aria-label={`Edit ${t.title}`}>
+        <div className="panel-head">
+          <div>
+            <div className="muted" style={{ fontSize: 12 }}>
+              {longDate(t.date)} · {t.account}
+            </div>
+            <h2>{t.title}</h2>
+          </div>
+          <button className="icon-btn" aria-label="Close" onClick={onClose}>
+            ✕
+          </button>
+        </div>
+        <div className={`panel-amount num ${t.amount_cents > 0 ? "good" : ""}`}>{signed(t.amount_cents, money)}</div>
+        <div className="raw" style={{ marginBottom: 16 }}>
+          Bank text: {t.description}
+        </div>
+
+        <section className="panel-sec">
+          <h3>Name</h3>
+          <input className="input" aria-label="Name" value={name} maxLength={100} onChange={(e) => setName(e.target.value)} />
+          <div className="btn-row">
+            <button className="btn-accent" disabled={!changed || !name.trim()} onClick={() => run(api.rename(t.id, name, "one"))}>
+              Rename this one
+            </button>
+            {t.merchant && (
+              <button className="btn-outline" disabled={!name.trim() || name.trim() === t.alias} onClick={() => run(api.rename(t.id, name, "merchant"))}>
+                Rename every “{merchant}”
+              </button>
+            )}
+          </div>
+          {(renamed || aliased) && (
+            <div className="hint">
+              {renamed ? "You renamed this one. " : `Every ${merchant} transaction shows as “${t.alias}”. `}
+              <button className="link-btn" onClick={() => run(api.rename(t.id, "", renamed ? "one" : "merchant"))}>
+                Use the bank's name
+              </button>
+            </div>
+          )}
+        </section>
+
+        <section className="panel-sec">
+          <h3>Category</h3>
+          {splitting ? (
+            <SplitEditor t={t} categories={categories} onCancel={() => setSplitting(false)} run={(p) => run(p).then((ok) => (ok && setSplitting(false), ok))} />
+          ) : t.split_count > 0 ? (
+            <div className="hint">
+              Split across {t.split_count} categories.{" "}
+              <button className="link-btn" onClick={() => setSplitting(true)}>
+                Edit the split
+              </button>
+            </div>
+          ) : (
+            <>
+              <CategorySelect cats={categories} value={t.category_id} label="Category" onChange={(c) => run(api.setCategory(t.id, c, always && !!t.merchant))} />
+              {t.merchant && (
+                <label className="check">
+                  <input type="checkbox" checked={always} onChange={(e) => setAlways(e.target.checked)} />
+                  Always use this for {merchant} (makes a rule, and re-files past ones)
+                </label>
+              )}
+              <div className="hint">
+                <button className="link-btn" onClick={() => setSplitting(true)}>
+                  Split across categories
+                </button>{" "}
+                · Need more control (match on text, amount or account)? <a href={`#/rules?pattern=${encodeURIComponent(t.merchant || t.description)}`}>Make a rule</a>
+              </div>
+            </>
+          )}
+        </section>
+
+        <section className="panel-sec">
+          <h3>Trip</h3>
+          <select
+            className="select"
+            aria-label="Trip"
+            value={t.trip_id ?? ""}
+            onChange={(e) => {
+              const v = e.target.value
+              run(v ? api.addToTrip(Number(v), [t.id]) : api.removeFromTrip([t.id]))
+            }}
+          >
+            <option value="">Not part of a trip</option>
+            {trips.map((x) => (
+              <option key={x.id} value={x.id}>
+                {x.name}
+              </option>
+            ))}
+          </select>
+          {t.trip_id != null && (
+            <div className="hint">
+              <a href={`#/trips/${t.trip_id}`}>Open {t.trip_name}</a>
+            </div>
+          )}
+        </section>
+
+        {t.note && (
+          <section className="panel-sec">
+            <h3>Note</h3>
+            <div>{t.note}</div>
+          </section>
+        )}
+      </aside>
+    </>
+  )
+}

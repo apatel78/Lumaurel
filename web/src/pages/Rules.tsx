@@ -1,0 +1,198 @@
+import { useEffect, useState } from "react"
+import { api, type Rule, type RulesPage as Data } from "../api"
+import { categoryColor, money, toInput } from "../format"
+import { CategorySelect } from "../components/Transactions"
+import type { PageProps } from "./types"
+
+interface Draft {
+  field: string
+  match: string
+  pattern: string
+  set_category_id: string
+  account_id: string
+  amount_min: string
+  amount_max: string
+  priority: string
+  enabled: boolean
+}
+
+const blank = (pattern = ""): Draft => ({ field: "payee", match: "contains", pattern, set_category_id: "", account_id: "", amount_min: "", amount_max: "", priority: "100", enabled: true })
+const draftOf = (r: Rule): Draft => ({
+  field: r.field,
+  match: r.match,
+  pattern: r.pattern,
+  set_category_id: String(r.category_id),
+  account_id: r.account_id ?? "",
+  amount_min: toInput(r.amount_min_cents),
+  amount_max: toInput(r.amount_max_cents),
+  priority: String(r.priority),
+  enabled: r.enabled,
+})
+
+function RuleForm({ draft, data, o, submit, onSave, onCancel }: { draft: Draft; data: Data; o: PageProps["o"]; submit: string; onSave: (d: Draft) => Promise<boolean>; onCancel: () => void }) {
+  const [d, setD] = useState(draft)
+  const [more, setMore] = useState(!!(draft.account_id || draft.amount_min || draft.amount_max))
+  const set = (k: keyof Draft) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => setD({ ...d, [k]: e.target.value })
+  return (
+    <form
+      className="rule-form"
+      onSubmit={async (e) => {
+        e.preventDefault()
+        await onSave(d)
+      }}
+    >
+      <div className="rule-sentence">
+        <span>When the</span>
+        <select className="select" aria-label="Field" value={d.field} onChange={set("field")}>
+          {data.fields.map((f) => (
+            <option key={f.key} value={f.key}>
+              {f.label.toLowerCase()}
+            </option>
+          ))}
+        </select>
+        <select className="select" aria-label="Match" value={d.match} onChange={set("match")}>
+          {data.matches.map((m) => (
+            <option key={m.key} value={m.key}>
+              {m.label}
+            </option>
+          ))}
+        </select>
+        <input className="input" aria-label="Text to match" required maxLength={200} placeholder="UBER" value={d.pattern} onChange={set("pattern")} style={{ width: 200 }} />
+        <span>file it under</span>
+        <CategorySelect cats={o.categories} value={d.set_category_id ? Number(d.set_category_id) : ""} label="Category" onChange={(c) => setD({ ...d, set_category_id: String(c) })} />
+      </div>
+      {more ? (
+        <div className="form-grid">
+          <label>
+            Only this account
+            <select className="select" value={d.account_id} onChange={set("account_id")}>
+              <option value="">Any account</option>
+              {o.accounts.map((a) => (
+                <option key={a.id} value={a.id}>
+                  {a.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            Amount at least
+            <input className="input" inputMode="decimal" placeholder="Any" value={d.amount_min} onChange={set("amount_min")} />
+          </label>
+          <label>
+            Amount at most
+            <input className="input" inputMode="decimal" placeholder="Any" value={d.amount_max} onChange={set("amount_max")} />
+          </label>
+          <label>
+            Priority (lower runs first)
+            <input className="input" inputMode="numeric" value={d.priority} onChange={set("priority")} />
+          </label>
+        </div>
+      ) : (
+        <button type="button" className="link-btn" onClick={() => setMore(true)}>
+          + Account, amount or priority
+        </button>
+      )}
+      <div className="btn-row">
+        <button className="btn-accent" disabled={!d.pattern.trim() || !d.set_category_id}>
+          {submit}
+        </button>
+        <button type="button" className="btn-ghost" onClick={onCancel}>
+          Cancel
+        </button>
+        <span className="muted" style={{ fontSize: 12 }}>
+          Saving re-files every matching transaction, past and future. Ones you've set by hand stay as they are.
+        </span>
+      </div>
+    </form>
+  )
+}
+
+export function RulesPage({ o, version, run, query }: PageProps & { query: string }) {
+  const [data, setData] = useState<Data | null>(null)
+  const prefill = new URLSearchParams(location.hash.split("?")[1] ?? "").get("pattern")
+  const [editing, setEditing] = useState<number | "new" | null>(prefill ? "new" : null)
+  useEffect(() => {
+    api.rules().then(setData)
+  }, [version])
+  if (!data) return <div className="skeleton" style={{ height: 300 }} />
+  const save = (id: number | null) => async (d: Draft) => {
+    const ok = await run(api.saveRule(id, { ...d, enabled: d.enabled ? "1" : "0" }))
+    if (ok) {
+      setEditing(null)
+      if (prefill) history.replaceState(null, "", "#/rules")
+    }
+    return ok
+  }
+  const label = (list: Data["fields"], k: string) => list.find((x) => x.key === k)?.label ?? k
+  const q = query.trim().toUpperCase()
+  const rules = q ? data.rules.filter((r) => r.pattern.toUpperCase().includes(q)) : data.rules
+
+  return (
+    <>
+      <header className="head">
+        <div className="head-left">
+          <h1>Rules</h1>
+          <span className="muted">Permanent category changes. New transactions are filed by these automatically.</span>
+        </div>
+        <div className="head-right">
+          <button className="btn-outline" onClick={() => run(api.rerunRules())}>
+            Re-run all rules
+          </button>
+          <button className="btn-accent" onClick={() => setEditing("new")}>
+            New rule
+          </button>
+        </div>
+      </header>
+      {editing === "new" && (
+        <section className="card">
+          <h2>New rule</h2>
+          <RuleForm draft={blank(prefill ?? "")} data={data} o={o} submit="Save rule" onSave={save(null)} onCancel={() => setEditing(null)} />
+        </section>
+      )}
+      <section className="card">
+        <h2>
+          {rules.length} rule{rules.length === 1 ? "" : "s"}
+        </h2>
+        {rules.length === 0 && <div className="muted">No rules yet. Pick a category on a transaction with “Always use this” checked, or make one here.</div>}
+        <ul className="rec-list">
+          {rules.map((r) => {
+            const c = o.categories.find((x) => x.id === r.category_id)
+            if (editing === r.id)
+              return (
+                <li key={r.id} className="rec-edit">
+                  <RuleForm draft={draftOf(r)} data={data} o={o} submit="Save" onSave={save(r.id)} onCancel={() => setEditing(null)} />
+                </li>
+              )
+            const extra = [r.account_name, r.amount_min_cents != null && `${money(r.amount_min_cents)}+`, r.amount_max_cents != null && `up to ${money(r.amount_max_cents)}`].filter(Boolean)
+            return (
+              <li key={r.id} className={`rec ${r.enabled ? "" : "paused"}`}>
+                <span className="dot" style={{ background: categoryColor(c) }} />
+                <div className="grow">
+                  <div className="t">
+                    {label(data.fields, r.field)} {label(data.matches, r.match)} <code>{r.pattern}</code> → {c?.name ?? "?"}
+                  </div>
+                  <div className="s">
+                    {r.match_count} matches{extra.length ? ` · ${extra.join(" · ")}` : ""} · priority {r.priority}
+                    {!r.enabled && " · off"}
+                  </div>
+                </div>
+                <div className="btn-row">
+                  <label className="switch" title={r.enabled ? "On" : "Off"}>
+                    <input type="checkbox" role="switch" aria-label={`Rule ${r.pattern} on`} checked={r.enabled} onChange={() => run(api.toggleRule(r.id))} />
+                    <span />
+                  </label>
+                  <button className="btn-outline" onClick={() => setEditing(r.id)}>
+                    Edit
+                  </button>
+                  <button className="btn-ghost bad" onClick={() => confirm(`Delete the rule for “${r.pattern}”?`) && run(api.deleteRule(r.id))}>
+                    Delete
+                  </button>
+                </div>
+              </li>
+            )
+          })}
+        </ul>
+      </section>
+    </>
+  )
+}

@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="en"{% if l.demo %} class="demo-mode"{% endif %}>
+  <head>
+    <meta charset="utf-8">
+    <title>{{ l.title }} · Lumaurel</title>
+    <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+    <meta name="robots" content="noindex, nofollow">
+    {% include "pwa_head.html" %}
+    <link rel="stylesheet" href="/app.css">
+    <script src="/app.js" defer></script>
+  </head>
+  <body>
+    <div class="shell">
+      <nav class="nav" aria-label="Main">
+        <span class="brand">Lumaurel</span>
+        {{ l.nav("Overview", "/app/#/", "home", [])|safe }}
+        {{ l.nav("Transactions", "/app/#/transactions", "transactions", [])|safe }}
+        {{ l.nav("Spending", "/app/#/spending", "spending", [])|safe }}
+        {{ l.nav("Accounts", "/app/#/accounts", "accounts", [])|safe }}
+        {{ l.nav("Settings", "/app/#/settings", "more", ["/settings"])|safe }}
+      </nav>
+      <main class="main" id="main">
+        {% if l.demo %}<p class="demo-note">Demo mode: amounts are hidden. Turn it off from the sidebar in the <a href="/app/">app</a>.</p>{% endif %}
+        {% block content %}{% endblock %}
+      </main>
+    </div>
+    <div id="sheet"></div>
+    <div id="toasts" aria-live="polite">
+      {% if let Some(f) = l.flash %}{% include "toast_flash.html" %}{% endif %}
+    </div>
+  </body>
+</html>

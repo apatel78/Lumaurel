@@ -1,0 +1,235 @@
+// The few interactive bits on the server pages (sign-in, connections, security,
+// import): passkeys, Plaid Link, toasts, copy and confirm buttons. The main
+// screens are the React app in web/.
+(() => {
+  "use strict"
+
+  // ---- Helpers -------------------------------------------------------------
+  const $ = (sel, root = document) => root.querySelector(sel)
+  const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel))
+
+  async function postJSON(url, body) {
+    const res = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify(body || {}),
+      credentials: "same-origin",
+    })
+    const json = await res.json().catch(() => ({}))
+    if (!res.ok) throw new Error(json.error || `Request failed (${res.status})`)
+    return json
+  }
+
+  function fromB64(s) {
+    const b64 = s.replace(/-/g, "+").replace(/_/g, "/").padEnd(Math.ceil(s.length / 4) * 4, "=")
+    return Uint8Array.from(atob(b64), (ch) => ch.charCodeAt(0)).buffer
+  }
+
+  function toB64(buf) {
+    let s = ""
+    new Uint8Array(buf).forEach((b) => (s += String.fromCharCode(b)))
+    return btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "")
+  }
+
+  // ---- Passkeys ------------------------------------------------------------
+  // The server sends WebAuthn options with base64url strings; the browser needs
+  // ArrayBuffers, and the answer goes back as JSON.
+  function creationOptions(o) {
+    return {
+      ...o,
+      challenge: fromB64(o.challenge),
+      user: { ...o.user, id: fromB64(o.user.id) },
+      excludeCredentials: (o.excludeCredentials || []).map((c) => ({ ...c, id: fromB64(c.id) })),
+    }
+  }
+
+  function requestOptions(o) {
+    return { ...o, challenge: fromB64(o.challenge), allowCredentials: (o.allowCredentials || []).map((c) => ({ ...c, id: fromB64(c.id) })) }
+  }
+
+  function serialize(c) {
+    const r = c.response
+    const response = { clientDataJSON: toB64(r.clientDataJSON) }
+    if (r.attestationObject) {
+      response.attestationObject = toB64(r.attestationObject)
+      response.transports = r.getTransports ? r.getTransports() : []
+    } else {
+      response.authenticatorData = toB64(r.authenticatorData)
+      response.signature = toB64(r.signature)
+      if (r.userHandle) response.userHandle = toB64(r.userHandle)
+    }
+    return { id: c.id, rawId: toB64(c.rawId), type: c.type, response, extensions: c.getClientExtensionResults() }
+  }
+
+  async function runPasskey(box, button) {
+    const error = $("[data-passkey-error]", box)
+    const fail = (m) => error && (error.textContent = m)
+    if (error) error.textContent = ""
+    if (!window.PublicKeyCredential) return fail("This browser doesn't support passkeys.")
+    button.disabled = true
+    button.setAttribute("aria-busy", "true")
+    try {
+      const extra = box.dataset.extra ? JSON.parse(box.dataset.extra) : {}
+      const { options } = await postJSON(box.dataset.optionsUrl, extra)
+      const o = options.publicKey || options
+      const credential = box.dataset.mode === "create"
+        ? await navigator.credentials.create({ publicKey: creationOptions(o) })
+        : await navigator.credentials.get({ publicKey: requestOptions(o) })
+      const body = { ...extra, credential: serialize(credential) }
+      const label = $("[data-passkey-label]", box)
+      if (label) body.device_label = label.value
+      const remember = $("[data-passkey-remember]", box)
+      if (remember) body.remember = remember.checked
+      const result = await postJSON(box.dataset.verifyUrl, body)
+      window.location.assign(result.redirect || "/")
+    } catch (e) {
+      if (e.name === "NotAllowedError") fail("Cancelled or timed out. Try again.")
+      else if (e.name === "InvalidStateError") fail("This device already has a passkey for this app.")
+      else fail(e.message || "Something went wrong.")
+    } finally {
+      button.disabled = false
+      button.removeAttribute("aria-busy")
+    }
+  }
+
+  // ---- Plaid Link (loaded from Plaid's CDN only when needed) -----------------
+  function loadPlaid() {
+    if (window.Plaid) return Promise.resolve()
+    return new Promise((resolve, reject) => {
+      const s = document.createElement("script")
+      s.src = "https://cdn.plaid.com/link/v2/stable/link-initialize.js"
+      s.onload = resolve
+      s.onerror = () => reject(new Error("Could not load Plaid Link."))
+      document.head.appendChild(s)
+    })
+  }
+
+  async function startPlaid(box, token, receivedRedirectUri) {
+    const fail = (m) => { const e = $("[data-plaid-error]", box); if (e) e.textContent = m }
+    await loadPlaid()
+    const handler = window.Plaid.create({
+      token,
+      receivedRedirectUri,
+      onSuccess: async (publicToken, metadata) => {
+        try {
+          let purpose
+          try { purpose = sessionStorage.getItem("plaidPurpose") || undefined } catch (_) {}
+          const res = await postJSON(box.dataset.doneUrl, { public_token: publicToken, institution: metadata?.institution?.name, purpose })
+          sessionStorage.removeItem("plaidLinkToken")
+          sessionStorage.removeItem("plaidPurpose")
+          window.location.assign(res.redirect || "/settings/connections")
+        } catch (e) {
+          fail(e.message)
+        }
+      },
+      onExit: (err) => err && fail(err.display_message || err.error_message || "Plaid closed."),
+    })
+    handler.open()
+  }
+
+  async function openPlaid(box, purpose) {
+    const fail = (m) => { const e = $("[data-plaid-error]", box); if (e) e.textContent = m }
+    try {
+      const { linkToken } = await postJSON(box.dataset.tokenUrl, { connection_id: box.dataset.connection || undefined, purpose })
+      try { sessionStorage.setItem("plaidLinkToken", linkToken); sessionStorage.setItem("plaidPurpose", purpose || "bank") } catch (_) {}
+      await startPlaid(box, linkToken)
+    } catch (e) {
+      fail(e.message)
+    }
+  }
+
+  // ---- Toasts: hide after a few seconds ------------------------------------
+  function armToasts(root = document) {
+    $$(".toast[data-toast]", root).forEach((t) => {
+      if (t.dataset.armed) return
+      t.dataset.armed = "1"
+      setTimeout(() => t.remove(), Number(t.dataset.toast) || 4500)
+    })
+  }
+
+  // ---- Events ------------------------------------------------------------------
+  document.addEventListener("click", (e) => {
+    const t = e.target
+    const pk = t.closest("[data-passkey-run]")
+    if (pk) {
+      e.preventDefault()
+      return runPasskey(pk.closest("[data-passkey]"), pk)
+    }
+    const plaid = t.closest("[data-plaid-open]")
+    if (plaid) {
+      e.preventDefault()
+      return openPlaid(plaid.closest("[data-plaid]"), plaid.dataset.purpose)
+    }
+    if (t.closest("[data-toast-close]")) return t.closest(".toast")?.remove()
+    const copy = t.closest("[data-copy]")
+    if (copy) {
+      navigator.clipboard.writeText(copy.dataset.copy).then(() => {
+        const old = copy.textContent
+        copy.textContent = "Copied"
+        setTimeout(() => (copy.textContent = old), 1500)
+      })
+      return
+    }
+  })
+
+  document.addEventListener("submit", (e) => {
+    const form = e.target
+    if (!navigator.onLine && (form.method || "").toLowerCase() === "post") {
+      e.preventDefault()
+      e.stopImmediatePropagation()
+      return errorToast(OFFLINE_MESSAGE)
+    }
+    if (form.getAttribute("action") === "/logout") forgetSavedPages()
+    if (form.dataset.confirm && !window.confirm(form.dataset.confirm)) {
+      e.preventDefault()
+      e.stopImmediatePropagation()
+      return
+    }
+    const busy = e.submitter?.dataset.busy && e.submitter
+    if (busy) {
+      setTimeout(() => { busy.disabled = true; busy.textContent = busy.dataset.busy }, 0)
+    }
+  }, true)
+
+  const OFFLINE_MESSAGE = "You're offline. Changes need a connection."
+  function errorToast(message) {
+    const toasts = $("#toasts")
+    if (!toasts) return
+    const div = document.createElement("div")
+    div.className = "toast error"
+    div.dataset.toast = "6000"
+    const p = document.createElement("p")
+    p.textContent = message
+    div.appendChild(p)
+    toasts.appendChild(div)
+    armToasts()
+  }
+
+  // ---- Home screen app ----------------------------------------------------------
+  // The service worker (sw.js) keeps app files and recently opened pages on this device.
+  const standalone = window.matchMedia("(display-mode: standalone)").matches || navigator.standalone === true
+  if ("serviceWorker" in navigator) {
+    window.addEventListener("load", () => navigator.serviceWorker.register("/sw.js").catch(() => {}))
+  }
+  function forgetSavedPages() {
+    navigator.serviceWorker?.controller?.postMessage("clear-pages")
+  }
+  // A saved page shown offline reloads itself once the connection is back.
+  window.addEventListener("online", () => {
+    if (document.body.classList.contains("is-offline")) window.location.reload()
+  })
+
+  document.addEventListener("DOMContentLoaded", () => {
+    armToasts()
+    // On the sign-in page: the home screen app is on your own phone, so suggest staying signed in.
+    const remember = $("[data-passkey-remember]")
+    if (remember && standalone) remember.checked = true
+    const oauth = $("[data-plaid][data-oauth]")
+    if (oauth) {
+      let token = null
+      try { token = sessionStorage.getItem("plaidLinkToken") } catch (_) {}
+      if (!token) { const e = $("[data-plaid-error]", oauth); if (e) e.textContent = "Start again from Connections." }
+      else startPlaid(oauth, token, window.location.href).catch((err) => { const e = $("[data-plaid-error]", oauth); if (e) e.textContent = err.message })
+    }
+  })
+})()

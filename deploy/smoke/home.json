@@ -1,0 +1,29 @@
+{
+  "version": "2.0",
+  "routeKey": "$default",
+  "rawPath": "/",
+  "rawQueryString": "",
+  "headers": {
+    "accept": "text/html",
+    "host": "smoke.lambda-url.us-east-1.on.aws"
+  },
+  "requestContext": {
+    "accountId": "anonymous",
+    "apiId": "smoke",
+    "domainName": "smoke.lambda-url.us-east-1.on.aws",
+    "domainPrefix": "smoke",
+    "http": {
+      "method": "GET",
+      "path": "/",
+      "protocol": "HTTP/1.1",
+      "sourceIp": "192.0.2.1",
+      "userAgent": "deploy-smoke-test"
+    },
+    "requestId": "smoke",
+    "routeKey": "$default",
+    "stage": "$default",
+    "time": "01/Jan/2026:00:00:00 +0000",
+    "timeEpoch": 1767225600000
+  },
+  "isBase64Encoded": false
+}

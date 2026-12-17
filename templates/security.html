@@ -1,0 +1,65 @@
+{% extends "layout.html" %}
+{% block content %}
+<header class="page-head"><div><p class="muted"><a href="/settings">‹ More</a></p><h1>Security</h1></div></header>
+
+{% if let Some(codes) = new_codes %}
+  <section class="card">
+    <h2>Your new recovery codes</h2>
+    <p class="muted">The old ones no longer work. Save these in your password manager; they won't be shown again.</p>
+    <ul class="codes">{% for c in codes %}<li>{{ c }}</li>{% endfor %}</ul>
+    <div><button class="btn" data-copy="{{ codes.join("\n") }}">Copy codes</button></div>
+  </section>
+{% endif %}
+
+<section class="card">
+  <div class="card-head"><h2>Passkeys</h2><span class="muted">Keep at least two</span></div>
+  <ul class="list">
+    {% for pk in passkeys %}
+      <li class="item" style="padding-left:0;padding-right:0;flex-wrap:wrap">
+        <form method="post" action="/settings/security/passkeys/{{ pk.id }}" class="row" style="flex:1;min-width:200px">
+          <input type="text" name="device_label" value="{{ pk.label }}" maxlength="60" aria-label="Passkey name">
+          <button class="btn small">Rename</button>
+        </form>
+        <span class="item-sub">{{ pk.sub }}</span>
+        <form method="post" action="/settings/security/passkeys/{{ pk.id }}/remove" class="inline" data-confirm="Remove the passkey &quot;{{ pk.label }}&quot;?">
+          <button class="btn small danger"{% if passkeys.len() <= 1 %} disabled{% endif %}>Remove</button>
+        </form>
+      </li>
+    {% endfor %}
+  </ul>
+  <div class="stack" data-passkey data-mode="create" data-options-url="/settings/security/passkeys/options" data-verify-url="/settings/security/passkeys">
+    <div class="row">
+      <input type="text" maxlength="60" placeholder="Name, e.g. MacBook" data-passkey-label aria-label="New passkey name">
+      <button class="btn primary" data-passkey-run>Add a passkey</button>
+    </div>
+    <p class="danger" data-passkey-error role="alert"></p>
+  </div>
+</section>
+
+<section class="card">
+  <h2>Add your phone or another device</h2>
+  <p class="muted">Makes a one-time link and QR code (10 minutes, single use). Scan it with the other device's camera, then create a passkey there. Use this when your passkey doesn't sync to that device.</p>
+  <form method="post" action="/settings/security/enroll_link"><button class="btn">Show a one-time link</button></form>
+</section>
+
+<section class="card">
+  <div class="card-head"><h2>Signed-in devices</h2>
+    {% if sessions.len() > 1 %}<form method="post" action="/settings/security/sessions/revoke_others" class="inline"><button class="btn small">Sign out others</button></form>{% endif %}
+  </div>
+  <ul class="list">
+    {% for s in sessions %}
+      <li class="item" style="padding-left:0;padding-right:0">
+        <div class="item-main"><strong>{{ s.description }}</strong><span class="item-sub">{{ s.sub }}</span></div>
+        {% if s.current %}<span class="badge">This device</span>
+        {% else %}<form method="post" action="/settings/security/sessions/{{ s.id }}/revoke" class="inline"><button class="btn small">Sign out</button></form>{% endif %}
+      </li>
+    {% endfor %}
+  </ul>
+</section>
+
+<section class="card">
+  <h2>Recovery codes</h2>
+  <p class="muted">{{ crate::ui::plural(codes_left, "unused code") }} left. Making new codes replaces all the old ones.</p>
+  <form method="post" action="/settings/security/recovery_codes" data-confirm="Replace all your recovery codes?"><button class="btn">Make new recovery codes</button></form>
+</section>
+{% endblock %}

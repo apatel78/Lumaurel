@@ -1,0 +1,16 @@
+{% extends "auth_layout.html" %}
+{% block content %}
+<div class="card">
+  <h1>Add this device</h1>
+  {% if let Some(e) = error %}
+    <p class="danger">{{ e }}</p>
+    <p class="muted"><a href="/login">Back to sign in</a></p>
+  {% else %}
+    <p class="muted">You opened a one-time link from your signed-in device. Continue to create a passkey here.</p>
+    <form method="post" action="/enroll" class="form-grid">
+      <input type="hidden" name="token" value="{{ token }}">
+      <button class="btn primary block">Continue</button>
+    </form>
+  {% endif %}
+</div>
+{% endblock %}

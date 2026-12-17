@@ -1,0 +1,59 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: ['**']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: lumaurel
+          POSTGRES_PASSWORD: lumaurel
+          POSTGRES_DB: lumaurel
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U lumaurel"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      # Each test creates its own temporary database on this server.
+      DATABASE_URL: postgres://lumaurel:lumaurel@localhost:5432/lumaurel
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Tests
+        run: cargo test --locked
+      - name: Lint
+        run: cargo clippy --locked --all-targets -- -D clippy::correctness
+      - name: React app (type check and build)
+        working-directory: web
+        run: npm ci && npm test && npm run build
+
+  lambda:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the Lambda package
+        run: docker build --target package --output target/lambda .

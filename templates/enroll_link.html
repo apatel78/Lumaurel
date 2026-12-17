@@ -1,0 +1,11 @@
+{% extends "layout.html" %}
+{% block content %}
+<header class="page-head"><div><p class="muted"><a href="/settings/security">‹ Security</a></p><h1>Add another device</h1></div></header>
+<section class="card">
+  <p>Scan this with your iPhone's camera (or open the link on the other device). It works once and expires at <strong>{{ expires }}</strong>.</p>
+  <div class="qr">{{ qr|safe }}</div>
+  <p class="muted" style="word-break:break-all;font-size:12px">{{ url }}</p>
+  <div><button class="btn" data-copy="{{ url }}">Copy link</button></div>
+  <p class="muted">Then on that device: tap <strong>Continue</strong>, name it, and create the passkey with Face ID. Don't share this link with anyone.</p>
+</section>
+{% endblock %}

@@ -1,0 +1,19 @@
+# Local PostgreSQL for development:  docker compose up -d
+# Then DATABASE_URL=postgres://lumaurel:lumaurel@localhost:5432/lumaurel
+# (Port taken? DB_PORT=5433 docker compose up -d, and use :5433 in DATABASE_URL.)
+name: lumaurel   # fixed, so renaming the project folder keeps the same database
+services:
+  db:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: lumaurel
+      POSTGRES_PASSWORD: lumaurel
+      POSTGRES_DB: lumaurel
+    ports: ["127.0.0.1:${DB_PORT:-5432}:5432"]  # this computer only
+    volumes: ["pgdata:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "lumaurel"]
+      interval: 5s
+      retries: 10
+volumes:
+  pgdata:

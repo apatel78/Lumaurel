@@ -1,0 +1,40 @@
+# Build output
+/target
+
+# Local settings and secrets (never commit these)
+.env
+.env.*
+!.env.example
+
+# Editors and OS
+.idea/
+.vscode/
+.DS_Store
+
+
+# Production settings for deploy/deploy.sh (never commit)
+deploy/production.env
+deploy/*.env
+
+# React app (web/): dependencies and the build that lands in static/app
+web/node_modules/
+static/app/
+web/*.tsbuildinfo
+
+# Your own financial data: bank exports, backups, database dumps
+*.csv
+!tests/fixtures/**/*.csv
+*.age
+*.dump
+*.sql.gz
+lumaurel-backups/
+
+# Tool output
+static/splash-links.html
+web/test-results/
+web/playwright-report/
+.claude/settings.local.json
+
+# Notes stay local: the README is the only Markdown file in the repo
+*.md
+!/README.md

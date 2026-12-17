@@ -1,0 +1,75 @@
+{% extends "layout.html" %}
+{% block content %}
+<header class="page-head">
+  <div><p class="muted"><a href="/settings">‹ More</a></p><h1>Connections</h1></div>
+  {% include "sync_button.html" %}
+</header>
+<p><a class="btn" href="/settings/coverage">Check coverage: did every institution come through?</a></p>
+
+{% for c in connections %}
+  <section class="card">
+    <div class="spread">
+      <div><h2>{{ c.label }}</h2><p class="muted">{{ c.sub }}</p></div>
+      <form method="post" action="/settings/connections/{{ c.id }}/remove" class="inline" data-confirm="Remove {{ c.label }}? Its accounts and history are kept; syncing stops.">
+        <button class="btn small danger">Remove</button>
+      </form>
+    </div>
+    {% for (error, m) in c.messages %}<p class="{% if *error %}danger{% else %}warn{% endif %}" style="font-size:14px">{{ m }}</p>{% endfor %}
+    {% if let Some(p) = c.paused %}<p class="warn">Scheduled syncs paused until {{ p }} (rate limit).</p>{% endif %}
+    {% if let Some(h) = c.history %}
+      <p class="muted">{{ h }}</p>
+      {% if c.history_running %}<form method="post" action="/settings/connections/{{ c.id }}/backfill" class="inline"><button class="btn small" data-busy="Downloading…">Fetch more history now</button></form>{% endif %}
+    {% endif %}
+    {% if c.plaid %}
+      <div data-plaid data-token-url="/settings/connections/plaid_link_token" data-done-url="/settings/connections/{{ c.id }}/reconnected" data-connection="{{ c.id }}">
+        <button class="btn small" data-plaid-open>Reconnect</button>
+        <p class="danger" data-plaid-error></p>
+      </div>
+    {% endif %}
+    {% if !c.accounts.is_empty() %}<p class="muted" style="font-size:13px">{{ c.accounts }}</p>{% endif %}
+  </section>
+{% endfor %}
+
+<section class="card">
+  <h2>{% if has_simplefin %}Reconnect SimpleFIN{% else %}Connect SimpleFIN{% endif %}</h2>
+  <p class="muted">In SimpleFIN Bridge, go to My Account → Apps → New Connection, create a setup token and paste it here. It works once.</p>
+  <form method="post" action="/settings/connections" class="stack">
+    <textarea name="setup_token" rows="3" placeholder="aHR0cHM6Ly9..." required autocomplete="off" aria-label="SimpleFIN setup token"></textarea>
+    <div><button class="btn primary" data-busy="Connecting…">Connect SimpleFIN</button></div>
+  </form>
+</section>
+
+<section class="card">
+  <h2>Add an institution with Plaid</h2>
+  {% if plaid %}
+    <p class="muted">For institutions SimpleFIN can't reach. Plaid {{ plaid_env }}. Pick what you're linking: Plaid only lists institutions that support it.</p>
+    <div data-plaid data-token-url="/settings/connections/plaid_link_token" data-done-url="/settings/connections/plaid_exchange">
+      <div class="row" style="flex-wrap:wrap;gap:8px">
+        <button class="btn" data-plaid-open data-purpose="loans">Student loan</button>
+        <button class="btn" data-plaid-open data-purpose="investments">HSA or investments</button>
+        <button class="btn" data-plaid-open data-purpose="bank">Bank or card</button>
+      </div>
+      <p class="danger" data-plaid-error></p>
+    </div>
+  {% else %}
+    <p class="muted">Plaid isn't set up. Add PLAID_CLIENT_ID and PLAID_SECRET to the app's settings (see .env.example), or use a manual account with CSV import.</p>
+  {% endif %}
+</section>
+
+<section class="card">
+  <h2>Recent syncs</h2>
+  {% if runs.is_empty() %}<p class="muted">None yet.</p>{% endif %}
+  <div class="scroll-x"><table class="plain">
+    <thead><tr><th>When</th><th>How</th><th>Result</th><th class="r">New</th></tr></thead>
+    <tbody>
+      {% for r in runs %}
+        <tr>
+          <td>{{ r.when }}</td><td>{{ r.trigger }}</td>
+          <td>{{ r.status }}{% if !r.detail.is_empty() %}<br><small>{{ r.detail }}</small>{% endif %}</td>
+          <td class="r num">{{ r.added }}</td>
+        </tr>
+      {% endfor %}
+    </tbody>
+  </table></div>
+</section>
+{% endblock %}

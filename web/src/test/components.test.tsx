@@ -1,0 +1,80 @@
+// @vitest-environment jsdom
+import { act } from "react"
+import { createRoot, type Root } from "react-dom/client"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import type { Txn } from "../api"
+import { MonthBars, MonthSwitch } from "../components/Bits"
+import { CategoryPill } from "../components/Transactions"
+import { setDemo } from "../format"
+
+;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+let el: HTMLDivElement
+let root: Root
+const render = (node: React.ReactNode) => act(() => root.render(node))
+beforeEach(() => {
+  el = document.createElement("div")
+  document.body.append(el)
+  root = createRoot(el)
+})
+afterEach(() => {
+  act(() => root.unmount())
+  el.remove()
+  setDemo(false)
+})
+
+const txn = (over: Partial<Txn>): Txn => ({
+  id: "t", date: "2026-12-01", title: "Rent", description: "RENT", account: "Checking", amount_cents: -100, pending: false, kind: "expense",
+  category_id: null, needs_review: true, split_count: 0, merchant: "Rent", display_name: null, alias: null, trip_id: null, trip_name: null,
+  category_locked: false, note: null, ...over,
+})
+
+describe("MonthBars", () => {
+  const points: [string, number][] = [["2026-10-01", 1000], ["2026-11-01", 3000], ["2026-12-01", 2000]]
+  it("highlights the chosen month and reports clicks", () => {
+    const pick = vi.fn()
+    render(<MonthBars points={points} selected="2026-11" onPick={pick} label="Spending" />)
+    const bars = el.querySelectorAll(".mbar")
+    expect(bars).toHaveLength(3)
+    expect(bars[1].classList.contains("on")).toBe(true)
+    expect(el.querySelector(".mbar.on .tip")?.textContent).toBe("$30")
+    act(() => (bars[2] as HTMLButtonElement).click())
+    expect(pick).toHaveBeenCalledWith("2026-12")
+  })
+  it("scales bar heights to the biggest month", () => {
+    render(<MonthBars points={points} label="Spending" />)
+    const heights = [...el.querySelectorAll<HTMLElement>(".mbar .col")].map((c) => c.style.height)
+    expect(heights.map((h) => Math.round(parseFloat(h)))).toEqual([33, 100, 67])
+  })
+  it("describes itself for screen readers, hidden in demo mode", () => {
+    render(<MonthBars points={points} label="Spending" />)
+    expect(el.querySelector(".mbars")?.getAttribute("aria-label")).toContain("Nov $30")
+    setDemo(true)
+    render(<MonthBars points={[...points]} label="Spending" />)
+    expect(el.querySelector(".mbars")?.getAttribute("aria-label")).not.toMatch(/\$\d/)
+  })
+})
+
+describe("MonthSwitch", () => {
+  it("can't go past the current month", () => {
+    const change = vi.fn()
+    render(<MonthSwitch monthKey="2026-12" label="December 2026" current onChange={change} />)
+    const [prev, next] = el.querySelectorAll("button")
+    expect(next.disabled).toBe(true)
+    act(() => prev.click())
+    expect(change).toHaveBeenCalledWith("2026-11")
+  })
+})
+
+describe("CategoryPill", () => {
+  const cats = [{ id: 1, key: "housing", name: "Housing", kind: "expense" as const, color: "#8b5cf6" }]
+  it("asks for a category when one is needed", () => {
+    render(<CategoryPill t={txn({})} cats={cats} />)
+    expect(el.textContent).toBe("Choose category")
+  })
+  it("shows the category, or the split", () => {
+    render(<CategoryPill t={txn({ category_id: 1, needs_review: false })} cats={cats} />)
+    expect(el.textContent).toBe("Housing")
+    render(<CategoryPill t={txn({ split_count: 3 })} cats={cats} />)
+    expect(el.textContent).toBe("Split · 3")
+  })
+})

@@ -1,0 +1,379 @@
+//! Pure classification: transfer matching, then categorization (your rules,
+//! merchant memory, confirmed income sources, built-in keywords), then the
+//! transaction kind. No database access, so it is unit tested directly.
+
+use chrono::NaiveDate;
+use regex::{Regex, RegexBuilder};
+use std::collections::{HashMap, HashSet};
+use uuid::Uuid;
+
+use super::defaults;
+
+pub const TRANSFER_WINDOW_DAYS: i64 = 4;
+pub const CASH: [&str; 2] = ["checking", "savings"];
+pub const LIABILITY: [&str; 2] = ["credit_card", "loan"];
+pub const INVEST: [&str; 3] = ["brokerage", "retirement", "hsa"];
+
+#[derive(Clone, Debug)]
+pub struct CategoryInfo {
+    pub id: i64,
+    pub key: Option<String>,
+    pub kind: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct Rule {
+    pub id: i64,
+    pub priority: i32,
+    pub field: String,
+    pub match_: String,
+    pub pattern: String,
+    pub account_id: Option<Uuid>,
+    pub amount_min_cents: Option<i64>,
+    pub amount_max_cents: Option<i64>,
+    pub set_category_id: i64,
+    pub enabled: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct Txn {
+    pub id: Uuid,
+    pub account_id: Uuid,
+    pub account_type: String,
+    pub amount_cents: i64,
+    pub posted_date: NaiveDate,
+    pub description_raw: String,
+    pub payee_normalized: String,
+    pub memo: Option<String>,
+    pub category_id: Option<i64>,
+    pub category_locked: bool,
+    pub transfer_group_id: Option<Uuid>,
+    pub has_splits: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Classification {
+    pub category_id: Option<i64>,
+    pub kind: String,
+    pub transfer_group_id: Option<Uuid>,
+    pub via: &'static str,
+    pub rule_id: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Pick {
+    pub category_id: Option<i64>,
+    pub via: &'static str,
+    pub rule_id: Option<i64>,
+}
+
+/// memory: payee -> category you last chose by hand. income_sources: payee -> category for confirmed payers.
+#[derive(Default)]
+pub struct Context {
+    pub categories: HashMap<i64, CategoryInfo>,
+    pub category_id_by_key: HashMap<String, i64>,
+    /// Sorted by (priority, id).
+    pub rules: Vec<Rule>,
+    pub regexes: HashMap<i64, Option<Regex>>,
+    pub memory: HashMap<String, i64>,
+    pub income_sources: HashMap<String, i64>,
+}
+
+impl Context {
+    pub fn new(
+        categories: HashMap<i64, CategoryInfo>,
+        mut rules: Vec<Rule>,
+        memory: HashMap<String, i64>,
+        income_sources: HashMap<String, i64>,
+    ) -> Self {
+        let category_id_by_key = categories.values().filter_map(|c| c.key.clone().map(|k| (k, c.id))).collect();
+        rules.sort_by_key(|r| (r.priority, r.id));
+        let regexes = rules.iter().filter(|r| r.match_ == "regex").map(|r| (r.id, compile(&r.pattern))).collect();
+        Context { categories, category_id_by_key, rules, regexes, memory, income_sources }
+    }
+}
+
+fn is_in(list: &[&str], v: &str) -> bool {
+    list.contains(&v)
+}
+
+pub fn rule_text(t: &Txn, field: &str) -> String {
+    match field {
+        "payee" => t.payee_normalized.clone(),
+        "memo" => t.memo.clone().unwrap_or_default().to_uppercase(),
+        _ => t.description_raw.to_uppercase(),
+    }
+}
+
+/// Rust's regex engine runs in linear time, so a rule can never hang a sync.
+pub fn compile(pattern: &str) -> Option<Regex> {
+    if pattern.chars().count() > 200 {
+        return None;
+    }
+    RegexBuilder::new(pattern).case_insensitive(true).size_limit(1 << 20).build().ok()
+}
+
+/// None when the pattern is a valid regex, otherwise why not.
+pub fn validate_regex(pattern: &str) -> Option<String> {
+    if pattern.chars().count() > 200 {
+        return Some("Pattern is too long (200 characters max).".into());
+    }
+    match RegexBuilder::new(pattern).size_limit(1 << 20).build() {
+        Ok(_) => None,
+        Err(e) => Some(e.to_string().lines().last().unwrap_or("Invalid regex").trim().to_string()),
+    }
+}
+
+pub fn rule_matches(r: &Rule, t: &Txn, regexes: &HashMap<i64, Option<Regex>>) -> bool {
+    if !r.enabled {
+        return false;
+    }
+    if let Some(a) = r.account_id
+        && a != t.account_id {
+            return false;
+        }
+    let abs = t.amount_cents.abs();
+    if r.amount_min_cents.is_some_and(|m| abs < m) || r.amount_max_cents.is_some_and(|m| abs > m) {
+        return false;
+    }
+    let text = rule_text(t, &r.field);
+    let pattern = r.pattern.trim().to_uppercase();
+    match r.match_.as_str() {
+        "equals" => text == pattern,
+        "starts_with" => text.starts_with(&pattern),
+        "contains" => !pattern.is_empty() && text.contains(&pattern),
+        "regex" => match regexes.get(&r.id) {
+            Some(Some(re)) => re.is_match(&text),
+            Some(None) => false,
+            None => compile(&r.pattern).is_some_and(|re| re.is_match(&text)),
+        },
+        _ => false,
+    }
+}
+
+/// Pairs money moving between your own accounts: opposite amounts within 4
+/// days, plus a transfer word, a card/loan payment shape, or a contribution
+/// to an investment/HSA account. Closest dates pair first; each pairs once.
+pub fn find_transfer_pairs(txns: &[Txn], is_transfer_category: &dyn Fn(Option<i64>) -> bool) -> Vec<(Uuid, Uuid)> {
+    let eligible: Vec<&Txn> = txns
+        .iter()
+        .filter(|t| t.amount_cents != 0 && !t.has_splits && (!t.category_locked || is_transfer_category(t.category_id)))
+        .collect();
+    let mut ins: HashMap<i64, Vec<&Txn>> = HashMap::new();
+    for t in eligible.iter().filter(|t| t.amount_cents > 0) {
+        ins.entry(t.amount_cents).or_default().push(t);
+    }
+    let mut cands: Vec<(&Txn, &Txn, i64)> = vec![];
+    for a in eligible.iter().filter(|t| t.amount_cents < 0) {
+        let Some(list) = ins.get(&(-a.amount_cents)) else { continue };
+        for b in list {
+            if a.account_id == b.account_id {
+                continue;
+            }
+            let gap = (a.posted_date - b.posted_date).num_days().abs();
+            if gap > TRANSFER_WINDOW_DAYS {
+                continue;
+            }
+            let words = defaults::TRANSFER_WORDS.is_match(&a.description_raw.to_uppercase())
+                || defaults::TRANSFER_WORDS.is_match(&b.description_raw.to_uppercase());
+            let payment_shape = is_in(&CASH, &a.account_type) && is_in(&LIABILITY, &b.account_type);
+            let contribution = is_in(&INVEST, &a.account_type) || is_in(&INVEST, &b.account_type);
+            let both_locked = is_transfer_category(a.category_id) && is_transfer_category(b.category_id);
+            if words || payment_shape || contribution || both_locked {
+                cands.push((a, b, gap));
+            }
+        }
+    }
+    cands.sort_by_key(|x| (x.2, x.0.id.to_string()));
+    let mut used = HashSet::new();
+    let mut out = vec![];
+    for (a, b, _) in cands {
+        if used.contains(&a.id) || used.contains(&b.id) {
+            continue;
+        }
+        used.insert(a.id);
+        used.insert(b.id);
+        out.push((a.id, b.id));
+    }
+    out
+}
+
+pub fn derive_kind(cat: Option<&CategoryInfo>, amount_cents: i64, account_type: &str) -> String {
+    if let Some(c) = cat {
+        match c.kind.as_str() {
+            "transfer" => return "transfer".into(),
+            "income" => return if c.key.as_deref() == Some("interest") { "interest" } else { "income" }.into(),
+            "expense" => {
+                if amount_cents > 0 {
+                    return "refund".into();
+                }
+                return if c.key.as_deref() == Some("fees") { "fee" } else { "expense" }.into();
+            }
+            _ => {}
+        }
+    }
+    if is_in(&INVEST, account_type) && account_type != "hsa" {
+        return "investment".into();
+    }
+    if amount_cents > 0 { "income" } else { "expense" }.into()
+}
+
+/// The category for one transaction that is not a transfer and not locked.
+pub fn categorize(t: &Txn, ctx: &Context) -> Pick {
+    for r in &ctx.rules {
+        if rule_matches(r, t, &ctx.regexes) && ctx.categories.contains_key(&r.set_category_id) {
+            return Pick { category_id: Some(r.set_category_id), via: "rule", rule_id: Some(r.id) };
+        }
+    }
+    if let Some(&remembered) = ctx.memory.get(&t.payee_normalized)
+        && ctx.categories.contains_key(&remembered) {
+            return Pick { category_id: Some(remembered), via: "memory", rule_id: None };
+        }
+    if let Some(&source) = ctx.income_sources.get(&t.payee_normalized)
+        && t.amount_cents > 0 && is_in(&CASH, &t.account_type) && ctx.categories.contains_key(&source) {
+            return Pick { category_id: Some(source), via: "income", rule_id: None };
+        }
+    let text = format!("{} {}", t.payee_normalized, t.description_raw.to_uppercase());
+    let mut key: Option<&str> = None;
+    if t.amount_cents > 0 {
+        if defaults::DIVIDEND.is_match(&text) {
+            key = Some("dividends");
+        } else if defaults::INTEREST.is_match(&text) {
+            key = Some("interest");
+        } else if defaults::PAYROLL.is_match(&text) && is_in(&CASH, &t.account_type) {
+            key = Some("paycheck");
+        }
+    }
+    // Card refunds keep the merchant's expense category.
+    let key = key.or_else(|| defaults::keyword_category(&text));
+    match key.and_then(|k| ctx.category_id_by_key.get(k)) {
+        Some(&id) => Pick { category_id: Some(id), via: "default", rule_id: None },
+        None => Pick { category_id: None, via: "none", rule_id: None },
+    }
+}
+
+/// Classifies a batch (a sync window plus a few days around it, so both sides of a transfer are present).
+pub fn classify_batch(txns: &[Txn], ctx: &Context, new_group_id: &mut dyn FnMut() -> Uuid) -> HashMap<Uuid, Classification> {
+    let transfer_cat = ctx.category_id_by_key.get("transfer").copied();
+    let is_transfer = |id: Option<i64>| id.and_then(|i| ctx.categories.get(&i)).is_some_and(|c| c.kind == "transfer");
+    let mut out = HashMap::new();
+    let by_id: HashMap<Uuid, &Txn> = txns.iter().map(|t| (t.id, t)).collect();
+    for (a_id, b_id) in find_transfer_pairs(txns, &is_transfer) {
+        let (a, b) = (by_id[&a_id], by_id[&b_id]);
+        let group = match (a.transfer_group_id, b.transfer_group_id) {
+            (Some(x), Some(y)) if x == y => x,
+            _ => new_group_id(),
+        };
+        for t in [a, b] {
+            out.insert(
+                t.id,
+                Classification {
+                    category_id: if t.category_locked { t.category_id } else { transfer_cat },
+                    kind: "transfer".into(),
+                    transfer_group_id: Some(group),
+                    via: if t.category_locked { "locked" } else { "transfer" },
+                    rule_id: None,
+                },
+            );
+        }
+    }
+    for t in txns {
+        if out.contains_key(&t.id) {
+            continue;
+        }
+        if t.category_locked || t.has_splits {
+            let cat = t.category_id.and_then(|i| ctx.categories.get(&i));
+            let kind = if t.has_splits {
+                if t.amount_cents > 0 { "refund".into() } else { "expense".into() }
+            } else {
+                derive_kind(cat, t.amount_cents, &t.account_type)
+            };
+            let group = if cat.is_some_and(|c| c.kind == "transfer") { t.transfer_group_id } else { None };
+            out.insert(t.id, Classification { category_id: t.category_id, kind, transfer_group_id: group, via: "locked", rule_id: None });
+            continue;
+        }
+        let p = categorize(t, ctx);
+        let cat = p.category_id.and_then(|i| ctx.categories.get(&i));
+        out.insert(
+            t.id,
+            Classification {
+                category_id: p.category_id,
+                kind: derive_kind(cat, t.amount_cents, &t.account_type),
+                transfer_group_id: None,
+                via: p.via,
+                rule_id: p.rule_id,
+            },
+        );
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cats() -> HashMap<i64, CategoryInfo> {
+        [(1, "dining", "expense"), (2, "transfer", "transfer"), (3, "paycheck", "income"), (4, "shopping", "expense")]
+            .into_iter()
+            .map(|(id, key, kind)| (id, CategoryInfo { id, key: Some(key.into()), kind: kind.into() }))
+            .collect()
+    }
+
+    fn txn(account: u128, kind: &str, cents: i64, day: u32, desc: &str) -> Txn {
+        Txn {
+            id: Uuid::new_v4(),
+            account_id: Uuid::from_u128(account),
+            account_type: kind.into(),
+            amount_cents: cents,
+            posted_date: NaiveDate::from_ymd_opt(2026, 10, day).unwrap(),
+            description_raw: desc.into(),
+            payee_normalized: super::super::payees::normalize(desc),
+            memo: None,
+            category_id: None,
+            category_locked: false,
+            transfer_group_id: None,
+            has_splits: false,
+        }
+    }
+
+    #[test]
+    fn pairs_card_payments_as_transfers_and_categorizes_the_rest() {
+        let ctx = Context::new(cats(), vec![], HashMap::new(), HashMap::new());
+        let pay = txn(1, "checking", -50_000, 20, "CHASE CREDIT CRD AUTOPAY");
+        let card = txn(2, "credit_card", 50_000, 21, "PAYMENT THANK YOU");
+        let coffee = txn(2, "credit_card", -650, 21, "STARBUCKS STORE 0421");
+        let wage = txn(1, "checking", 300_000, 15, "ACME CORP PAYROLL PPD");
+        let out = classify_batch(&[pay.clone(), card.clone(), coffee.clone(), wage.clone()], &ctx, &mut Uuid::new_v4);
+        assert_eq!(out[&pay.id].kind, "transfer");
+        assert_eq!(out[&card.id].kind, "transfer");
+        assert_eq!(out[&pay.id].transfer_group_id, out[&card.id].transfer_group_id);
+        assert_eq!(out[&coffee.id].category_id, Some(1));
+        assert_eq!(out[&coffee.id].kind, "expense");
+        assert_eq!(out[&wage.id].category_id, Some(3));
+        assert_eq!(out[&wage.id].kind, "income");
+    }
+
+    #[test]
+    fn your_rules_win_over_keywords_and_locked_categories_stay() {
+        let rule = Rule {
+            id: 9, priority: 100, field: "payee".into(), match_: "contains".into(), pattern: "STARBUCKS".into(), account_id: None,
+            amount_min_cents: None, amount_max_cents: None, set_category_id: 4, enabled: true,
+        };
+        let ctx = Context::new(cats(), vec![rule], HashMap::new(), HashMap::new());
+        let coffee = txn(2, "credit_card", -650, 21, "STARBUCKS STORE 0421");
+        let mut locked = txn(2, "credit_card", -650, 22, "STARBUCKS STORE 0421");
+        locked.category_id = Some(1);
+        locked.category_locked = true;
+        let out = classify_batch(&[coffee.clone(), locked.clone()], &ctx, &mut Uuid::new_v4);
+        assert_eq!(out[&coffee.id].category_id, Some(4));
+        assert_eq!(out[&coffee.id].rule_id, Some(9));
+        assert_eq!(out[&locked.id].category_id, Some(1));
+    }
+
+    #[test]
+    fn regex_rules_are_validated() {
+        assert!(validate_regex("^AMZN|AMAZON").is_none());
+        assert!(validate_regex("(unclosed").is_some());
+        assert!(validate_regex(&"a".repeat(201)).is_some());
+    }
+}

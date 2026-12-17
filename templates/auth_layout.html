@@ -1,0 +1,20 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <title>{{ l.title }} · Lumaurel</title>
+    <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+    <meta name="robots" content="noindex, nofollow">
+    {% include "pwa_head.html" %}
+    <link rel="stylesheet" href="/app.css">
+    <script src="/app.js" defer></script>
+  </head>
+  <body>
+    <main class="auth">
+      {% block content %}{% endblock %}
+    </main>
+    <div id="toasts" aria-live="polite">
+      {% if let Some(f) = l.flash %}{% include "toast_flash.html" %}{% endif %}
+    </div>
+  </body>
+</html>

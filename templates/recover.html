@@ -1,0 +1,15 @@
+{% extends "auth_layout.html" %}
+{% block content %}
+<div class="card">
+  <h1>Use a recovery code</h1>
+  <p class="muted">Enter one of the codes you saved at setup. You'll then add a new passkey.</p>
+  <form method="post" action="/recover" class="form-grid">
+    <label class="field"><span>Recovery code</span>
+      <input type="text" name="code" maxlength="64" placeholder="7KQ2M-XH9TC-4RZPB" autocomplete="one-time-code" autocapitalize="characters" required>
+    </label>
+    <button class="btn primary block">Continue</button>
+  </form>
+  {% if let Some(e) = error %}<p class="danger">{{ e }}</p>{% endif %}
+  <p class="muted"><a href="/login">Back to sign in</a></p>
+</div>
+{% endblock %}

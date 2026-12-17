@@ -1,0 +1,99 @@
+//! Turns card-statement noise into a stable merchant name, used for rules,
+//! merchant memory and display:
+//!   "SQ *BLUE BOTTLE COFFEE Oakland CA" -> "BLUE BOTTLE COFFEE"
+//!   "AMAZON MKTP US*2K4AB1C23"          -> "AMAZON MKTP US"
+
+use regex::Regex;
+use std::sync::LazyLock;
+
+const STATES: &str = "AL|AK|AZ|AR|CA|CO|CT|DE|DC|FL|GA|HI|ID|IL|IN|IA|KS|KY|LA|ME|MD|MA|MI|MN|MS|MO|MT|NE|NV|NH|NJ|NM|NY|NC|ND|OH|OK|OR|PA|RI|SC|SD|TN|TX|UT|VT|VA|WA|WV|WI|WY";
+
+fn re(s: &str) -> Regex {
+    Regex::new(s).unwrap()
+}
+
+static PREFIXES: LazyLock<Vec<Regex>> = LazyLock::new(|| {
+    [
+        r"\ASQ\s*\*\s*", r"\ATST\s*\*\s*", r"\APAYPAL\s*\*\s*", r"\APP\s*\*\s*", r"\ASP\s*\*?\s+", r"\ADD\s*\*\s*",
+        r"\APY\s*\*\s*", r"\AIC\s*\*\s*", r"\ACKE\s*\*\s*", r"\AGOOGLE\s*\*\s*", r"\AAPPLE\.COM/BILL\s*",
+        r"\APOS\s+(DEBIT|PURCHASE)\s+", r"\A(DEBIT|CHECK)\s?CARD\s+(PURCHASE\s+)?",
+        r"\APURCHASE\s+(AUTHORIZED\s+ON\s+\d{1,2}/\d{1,2}\s+)?", r"\ARECURRING\s+(PAYMENT\s+)?",
+    ]
+    .iter()
+    .map(|p| re(p))
+    .collect()
+});
+static STORE_LOCATION: LazyLock<Regex> = LazyLock::new(|| re(&format!(r"\s+\d{{3,}}\s+[A-Z.' ]{{2,30}}\s+({STATES})\z")));
+static CITY_STATE: LazyLock<Regex> = LazyLock::new(|| re(&format!(r"\s+[A-Z.']{{2,20}}\s+({STATES})\z")));
+static STATE: LazyLock<Regex> = LazyLock::new(|| re(&format!(r"\s+({STATES})\z")));
+static SPACES: LazyLock<Regex> = LazyLock::new(|| re(r"\s+"));
+static STAR_CODE: LazyLock<Regex> = LazyLock::new(|| re(r"\*[A-Z0-9]{4,}\b"));
+static STORE_NUM: LazyLock<Regex> = LazyLock::new(|| re(r"\s*#\s*\d+"));
+static STORE_WORD: LazyLock<Regex> = LazyLock::new(|| re(r"\bSTORE\s+\d+\b"));
+static LONG_NUM: LazyLock<Regex> = LazyLock::new(|| re(r"\b\d{4,}\b"));
+static SHORT_DATE: LazyLock<Regex> = LazyLock::new(|| re(r"\b\d{1,2}/\d{1,2}(/\d{2,4})?\b"));
+static MASKED: LazyLock<Regex> = LazyLock::new(|| re(r"\bX{2,}\d*\b"));
+static STARS: LazyLock<Regex> = LazyLock::new(|| re(r"\*+"));
+static TRAILING: LazyLock<Regex> = LazyLock::new(|| re(r"[\s.,\-/]+\z"));
+static WORD_START: LazyLock<Regex> = LazyLock::new(|| re(r"(^|[^a-z0-9'.])([a-z])"));
+static ACRONYMS: LazyLock<Regex> = LazyLock::new(|| re(r"\b(Usa|Us|Llc|Inc|Atm|Ach|Ira|Hsa)\b"));
+
+pub fn normalize(raw: &str) -> String {
+    let mut s = SPACES.replace_all(&raw.to_uppercase(), " ").trim().to_string();
+    loop {
+        let mut changed = false;
+        for p in PREFIXES.iter() {
+            let next = p.replace(&s, "").to_string();
+            if next != s {
+                s = next.trim().to_string();
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    s = STAR_CODE.replace_all(&s, " ").to_string();
+    s = STORE_LOCATION.replace(&s, "").to_string();
+    s = CITY_STATE.replace(&s, "").to_string();
+    s = STATE.replace(&s, "").to_string();
+    s = STORE_NUM.replace_all(&s, " ").to_string();
+    s = STORE_WORD.replace_all(&s, " ").to_string();
+    s = LONG_NUM.replace_all(&s, " ").to_string();
+    s = SHORT_DATE.replace_all(&s, " ").to_string();
+    s = MASKED.replace_all(&s, " ").to_string();
+    s = STARS.replace_all(&s, " ").to_string();
+    s = SPACES.replace_all(&s, " ").trim().to_string();
+    s = TRAILING.replace(&s, "").to_string();
+    if s.is_empty() { raw.to_uppercase().trim().to_string() } else { s }
+}
+
+/// "BLUE BOTTLE COFFEE" -> "Blue Bottle Coffee".
+pub fn display(normalized: &str) -> String {
+    let lower = normalized.to_lowercase();
+    let s = WORD_START.replace_all(&lower, |c: &regex::Captures| format!("{}{}", &c[1], c[2].to_uppercase()));
+    ACRONYMS.replace_all(&s, |c: &regex::Captures| c[0].to_uppercase()).to_string()
+}
+
+pub fn for_txn(payee: Option<&str>, description: &str) -> String {
+    match payee {
+        Some(p) if !p.trim().is_empty() => normalize(p),
+        _ => normalize(description),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalizes_payees_from_messy_bank_descriptions() {
+        assert_eq!(normalize("TST* BLUE BOTTLE COFFEE 0423 SAN FRANCISCO CA"), "BLUE BOTTLE COFFEE");
+        assert_eq!(normalize("SQ *JOES PIZZA #12"), "JOES PIZZA");
+        assert_eq!(normalize("AMAZON MKTP US*2K4AB1C23"), "AMAZON MKTP US");
+        assert_eq!(normalize("STARBUCKS STORE 0421"), "STARBUCKS");
+        assert_eq!(display("BLUE BOTTLE COFFEE"), "Blue Bottle Coffee");
+        assert_eq!(display("ACME CORP PAYROLL PPD ID"), "Acme Corp Payroll Ppd Id");
+        assert_eq!(display("AMAZON MKTP US"), "Amazon Mktp US");
+    }
+}

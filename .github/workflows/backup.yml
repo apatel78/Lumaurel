@@ -1,0 +1,169 @@
+name: Backup
+
+# Daily encrypted database backup.
+# - Dumps the database with pg_dump and encrypts it with age to your public key
+#   (AGE_RECIPIENT). Only the matching private key, which you keep offline,
+#   can read it. Nothing unencrypted is uploaded or printed.
+# - Keeps each day's file as a workflow artifact for 30 days.
+# - On the 1st of each month, also copies it to a PRIVATE repo (BACKUP_REPO),
+#   if set, and tests that it restores into a fresh Postgres (needs AGE_IDENTITY).
+# Secrets: BACKUP_DATABASE_URL, AGE_RECIPIENT, and optionally AGE_IDENTITY,
+# BACKUP_REPO, BACKUP_REPO_TOKEN.
+# Only runs in a PRIVATE copy of this repo: anyone signed in to GitHub can download a
+# public repo's artifacts. With a public repo, use deploy/backup.sh on your computer.
+on:
+  schedule:
+    - cron: "41 9 * * *"
+  workflow_dispatch:
+    inputs:
+      monthly:
+        description: "Also do the monthly copy and restore test"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: backup
+  cancel-in-progress: false
+
+env:
+  PG_IMAGE: postgres:17-alpine
+
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      ran: ${{ steps.dump.outputs.ran }}
+      file: ${{ steps.dump.outputs.file }}
+      monthly: ${{ steps.when.outputs.monthly }}
+    steps:
+      - id: when
+        run: |
+          if [ "$(date -u +%d)" = "01" ] || [ "${{ inputs.monthly }}" = "true" ]; then
+            echo "monthly=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "monthly=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Dump and encrypt
+        id: dump
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BACKUP_DATABASE_URL: ${{ secrets.BACKUP_DATABASE_URL }}
+          AGE_RECIPIENT: ${{ secrets.AGE_RECIPIENT }}
+        run: |
+          set -euo pipefail
+          if [ "$(gh api "repos/$GITHUB_REPOSITORY" --jq .private)" != "true" ]; then
+            echo "::notice::This repo is public, so its artifacts would be too; skipping."
+            echo "ran=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ -z "$BACKUP_DATABASE_URL" ] || [ -z "$AGE_RECIPIENT" ]; then
+            echo "::notice::BACKUP_DATABASE_URL and AGE_RECIPIENT are not set yet; skipping."
+            echo "ran=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          sudo apt-get update -qq && sudo apt-get install -y -qq age >/dev/null
+          file="lumaurel-$(date -u +%Y-%m-%d).dump.age"
+          # pg_dump runs in a container so its version matches or exceeds the server's.
+          # Its output goes straight into age; no plaintext dump touches the disk.
+          docker run --rm -e PGURL="$BACKUP_DATABASE_URL" "$PG_IMAGE" \
+            sh -c 'pg_dump --format=custom --no-owner --no-privileges "$PGURL"' \
+            | age --recipient "$AGE_RECIPIENT" --output "$file"
+          size=$(stat -c %s "$file")
+          if [ "$size" -lt 1000 ]; then
+            echo "::error::Backup is suspiciously small ($size bytes)"
+            exit 1
+          fi
+          echo "Encrypted backup: $file ($size bytes)"
+          echo "ran=true" >> "$GITHUB_OUTPUT"
+          echo "file=$file" >> "$GITHUB_OUTPUT"
+
+      - if: steps.dump.outputs.ran == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: db-backup
+          path: ${{ steps.dump.outputs.file }}
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Monthly copy to the private backup repo
+        if: steps.dump.outputs.ran == 'true' && steps.when.outputs.monthly == 'true'
+        env:
+          BACKUP_REPO: ${{ secrets.BACKUP_REPO }}
+          GH_TOKEN: ${{ secrets.BACKUP_REPO_TOKEN }}
+          FILE: ${{ steps.dump.outputs.file }}
+        run: |
+          set -euo pipefail
+          if [ -z "$BACKUP_REPO" ] || [ -z "$GH_TOKEN" ]; then
+            echo "::notice::BACKUP_REPO is not set; keeping the 30-day artifact only."
+            exit 0
+          fi
+          # Never push backups to a public repo, even encrypted ones.
+          private=$(gh api "repos/$BACKUP_REPO" --jq .private)
+          if [ "$private" != "true" ]; then
+            echo "::error::$BACKUP_REPO is not private; refusing to copy the backup there"
+            exit 1
+          fi
+          git clone --depth 1 "https://x-access-token:${GH_TOKEN}@github.com/${BACKUP_REPO}.git" backup-repo
+          mkdir -p "backup-repo/$(date -u +%Y)"
+          cp "$FILE" "backup-repo/$(date -u +%Y)/"
+          cd backup-repo
+          git config user.name "lumaurel-backup"
+          git config user.email "lumaurel-backup@users.noreply.github.com"
+          git add .
+          git commit -m "Backup $(date -u +%Y-%m-%d)"
+          git push
+
+  restore-test:
+    needs: backup
+    if: needs.backup.outputs.ran == 'true' && needs.backup.outputs.monthly == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: restore
+          POSTGRES_PASSWORD: restore
+          POSTGRES_DB: restore
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U restore" --health-interval 5s --health-retries 10
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: db-backup
+      - name: Decrypt, restore and check
+        env:
+          AGE_IDENTITY: ${{ secrets.AGE_IDENTITY }}
+          FILE: ${{ needs.backup.outputs.file }}
+        run: |
+          set -euo pipefail
+          if [ -z "$AGE_IDENTITY" ]; then
+            echo "::notice::AGE_IDENTITY is not set; skipping the restore test."
+            exit 0
+          fi
+          sudo apt-get update -qq && sudo apt-get install -y -qq age >/dev/null
+          umask 077
+          printf '%s\n' "$AGE_IDENTITY" > identity.txt
+          age --decrypt --identity identity.txt --output restore.dump "$FILE"
+          rm -f identity.txt
+          url="postgres://restore:restore@localhost:5432/restore"
+          docker run --rm --network host -v "$PWD:/w" -e PGURL="$url" "$PG_IMAGE" \
+            sh -c 'pg_restore --no-owner --no-privileges --exit-on-error --dbname "$PGURL" /w/restore.dump'
+          rm -f restore.dump
+          # Counts only; no account data is printed.
+          docker run --rm --network host -e PGURL="$url" "$PG_IMAGE" psql "$url" -v ON_ERROR_STOP=1 -At -c "
+            select 'accounts', count(*) from accounts
+            union all select 'transactions', count(*) from transactions
+            union all select 'balance_snapshots', count(*) from balance_snapshots" | tee counts.txt
+          accounts=$(grep '^accounts|' counts.txt | cut -d'|' -f2)
+          if [ "${accounts:-0}" -lt 1 ]; then
+            echo "::error::Restored database has no accounts"
+            exit 1
+          fi
+          echo "Restore test passed."

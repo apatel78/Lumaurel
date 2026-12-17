@@ -1,0 +1,1 @@
+<select name="mapping[{{ key }}]"><option value="">—</option>{% for h in info.header %}<option value="{{ h }}"{% if self.sel(key, h) %} selected{% endif %}>{{ h }}</option>{% endfor %}</select>

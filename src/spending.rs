@@ -1,0 +1,124 @@
+//! Spending = purchases and fees minus refunds, from accounts that count toward
+//! spending and are not hidden, by posted date. Split transactions count each
+//! split toward its own category. Transfers, income, interest and investment
+//! activity are never spending. Shown as positive numbers.
+//! Also the monthly limits you set (soft: going over is fine and nothing alerts you).
+
+use std::collections::HashMap;
+
+use chrono::NaiveDate;
+use sqlx::PgConnection;
+
+use crate::categorize::payees;
+use crate::util::{add_months, month_end, month_key};
+
+const LINES: &str = "SELECT coalesce(s.category_id, t.category_id) AS category_id,
+         coalesce(s.amount_cents, t.amount_cents) AS amount_cents,
+         t.posted_date, t.payee_normalized, t.id AS transaction_id
+  FROM transactions t
+  JOIN accounts a ON a.id = t.account_id
+  LEFT JOIN transaction_splits s ON s.transaction_id = t.id
+  WHERE a.include_in_spending AND NOT a.hidden
+    AND t.kind IN ('expense', 'fee', 'refund')
+    AND t.posted_date BETWEEN $1 AND $2";
+
+#[derive(Clone, Debug)]
+pub struct CategorySpend {
+    pub category_id: Option<i64>,
+    pub spent_cents: i64,
+    pub count: i64,
+}
+
+#[derive(Clone, Debug)]
+pub struct Merchant {
+    pub payee: String,
+    pub name: String,
+    pub spent_cents: i64,
+    pub count: i64,
+}
+
+/// Which spending monthly_totals adds up.
+#[derive(Clone, Copy, Debug)]
+pub enum Filter {
+    All,
+    Uncategorized,
+    Category(i64),
+}
+
+/// month is the first day of a month.
+pub async fn by_category(db: &mut PgConnection, month: NaiveDate) -> sqlx::Result<Vec<CategorySpend>> {
+    let rows: Vec<(Option<i64>, i64, i64)> = sqlx::query_as(&format!(
+        "SELECT category_id, (-sum(amount_cents))::bigint, count(DISTINCT transaction_id) FROM ({LINES}) l
+         GROUP BY category_id ORDER BY -sum(amount_cents) DESC"
+    ))
+    .bind(month)
+    .bind(month_end(month))
+    .fetch_all(db)
+    .await?;
+    Ok(rows.into_iter().map(|(category_id, spent_cents, count)| CategorySpend { category_id, spent_cents, count }).collect())
+}
+
+/// Total spending for each of the n months ending at end_month (oldest first).
+pub async fn monthly_totals(db: &mut PgConnection, end_month: NaiveDate, n: i32, filter: Filter) -> sqlx::Result<Vec<(NaiveDate, i64)>> {
+    let start = add_months(end_month, -(n - 1));
+    let clause = match filter {
+        Filter::All => "",
+        Filter::Uncategorized => " WHERE category_id IS NULL",
+        Filter::Category(_) => " WHERE category_id = $3",
+    };
+    let sql = format!("SELECT to_char(posted_date, 'YYYY-MM'), (-sum(amount_cents))::bigint FROM ({LINES}) l{clause} GROUP BY 1");
+    let mut q = sqlx::query_as::<_, (String, i64)>(&sql).bind(start).bind(month_end(end_month));
+    if let Filter::Category(id) = filter {
+        q = q.bind(id);
+    }
+    let by: HashMap<String, i64> = q.fetch_all(db).await?.into_iter().collect();
+    Ok((0..n)
+        .map(|i| {
+            let m = add_months(start, i);
+            (m, by.get(&month_key(m)).copied().unwrap_or(0))
+        })
+        .collect())
+}
+
+/// Where the money in one category went: totals by merchant.
+pub async fn merchants(db: &mut PgConnection, category_id: i64, month: NaiveDate) -> sqlx::Result<Vec<Merchant>> {
+    let rows: Vec<(String, i64, i64)> = sqlx::query_as(&format!(
+        "SELECT payee_normalized, (-sum(amount_cents))::bigint, count(DISTINCT transaction_id) FROM ({LINES}) l
+         WHERE category_id = $3 GROUP BY payee_normalized ORDER BY -sum(amount_cents) DESC LIMIT 50"
+    ))
+    .bind(month)
+    .bind(month_end(month))
+    .bind(category_id)
+    .fetch_all(db)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(payee, spent_cents, count)| Merchant { name: payees::display(&payee), payee, spent_cents, count })
+        .collect())
+}
+
+/// The limit in force for each category in a month (newest row on or before it).
+pub async fn limits_for(db: &mut PgConnection, month: NaiveDate) -> sqlx::Result<HashMap<i64, i64>> {
+    let rows: Vec<(i64, Option<i64>)> = sqlx::query_as(
+        "SELECT DISTINCT ON (category_id) category_id, monthly_limit_cents FROM budgets
+         WHERE effective_from <= $1 ORDER BY category_id, effective_from DESC",
+    )
+    .bind(month)
+    .fetch_all(db)
+    .await?;
+    Ok(rows.into_iter().filter_map(|(id, c)| c.map(|c| (id, c))).collect())
+}
+
+/// Sets a category's limit from a month on (None removes it from then on).
+pub async fn set_limit(db: &mut PgConnection, category_id: i64, month: NaiveDate, cents: Option<i64>) -> sqlx::Result<()> {
+    sqlx::query(
+        "INSERT INTO budgets (category_id, effective_from, monthly_limit_cents, created_at) VALUES ($1, $2, $3, now())
+         ON CONFLICT (category_id, effective_from) DO UPDATE SET monthly_limit_cents = excluded.monthly_limit_cents",
+    )
+    .bind(category_id)
+    .bind(month)
+    .bind(cents)
+    .execute(db)
+    .await?;
+    Ok(())
+}

@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="#0e1a2c"/><defs>
+  <radialGradient id="lm-bt" cx=".35" cy=".25" r=".9"><stop offset="0" stop-color="#fff2c4"/><stop offset=".45" stop-color="#e6b54a"/><stop offset="1" stop-color="#8a6418"/></radialGradient>
+  <radialGradient id="lm-bb" cx=".35" cy="0" r="1"><stop offset="0" stop-color="#c7e8ae"/><stop offset=".5" stop-color="#85bb65"/><stop offset="1" stop-color="#2b5521"/></radialGradient>
+  </defs>
+  <ellipse cx="32" cy="49" rx="23" ry="5" fill="none" stroke="#4d6d96" stroke-width="1.5" opacity=".7"/>
+  <ellipse cx="32" cy="49" rx="14" ry="3" fill="none" stroke="#4d6d96" stroke-width="1.5"/>
+  <path d="M32 4 V16" stroke="#e8eaee" stroke-width="2.4" stroke-linecap="round"/>
+  <path d="M17 31 A15 15 0 0 1 47 31 Z" fill="url(#lm-bt)"/>
+  <path d="M17 31 A15 15 0 0 0 47 31 Z" fill="url(#lm-bb)"/>
+  <rect x="16.5" y="29.5" width="31" height="3" fill="#f4f4f4"/>
+  <path d="M34.00 20.75 C33.50 19.50 29.75 19.50 29.75 21.50 C29.75 23.25 34.00 23.00 34.00 25.25 C34.00 27.50 30.25 27.50 29.50 26.25" fill="none" stroke="#6e4f12" stroke-width="2" stroke-linecap="round"/><path d="M32.00 18.50 V28.50" stroke="#6e4f12" stroke-width="2" stroke-linecap="round"/>
+  <ellipse cx="24.5" cy="21.5" rx="4" ry="2.2" fill="#fff" opacity=".6" transform="rotate(-35 24.5 21.5)"/></svg>

@@ -1,0 +1,169 @@
+//! Regular payers: detected as suggestions, then confirmed or dismissed by you.
+
+use std::collections::BTreeMap;
+
+use chrono::{Duration, NaiveDate};
+use sqlx::PgConnection;
+
+use super::detect::{self, Deposit};
+use crate::categorize::{classifier, payees};
+use crate::util::{add_months, month_end, month_key};
+
+pub const BUCKETS: [&str; 4] = ["paychecks", "interest", "dividends", "other"];
+
+pub fn bucket_label(b: &str) -> &'static str {
+    match b {
+        "paychecks" => "Paychecks",
+        "interest" => "Interest",
+        "dividends" => "Dividends",
+        _ => "Other",
+    }
+}
+
+/// Looks at ~13 months of deposits into checking and savings (not
+/// transfers, refunds, interest or dividends) and records regular payers.
+/// Confirmed or dismissed sources keep their status; stats are refreshed.
+pub async fn refresh(db: &mut PgConnection, today: NaiveDate) -> sqlx::Result<i64> {
+    let rows: Vec<(String, NaiveDate, i64, String)> = sqlx::query_as(
+        "SELECT t.payee_normalized, t.posted_date, t.amount_cents, t.description_raw
+         FROM transactions t
+         JOIN accounts a ON a.id = t.account_id
+         LEFT JOIN categories c ON c.id = t.category_id
+         WHERE t.amount_cents > 0 AND t.posted_date >= $1 AND NOT t.pending
+           AND a.account_type IN ('checking', 'savings')
+           AND t.kind NOT IN ('transfer', 'refund', 'interest')
+           AND coalesce(c.key, '') NOT IN ('interest', 'dividends', 'transfer')
+           AND (c.kind IS NULL OR c.kind = 'income')
+           AND t.payee_normalized <> ''
+         ORDER BY t.payee_normalized, t.posted_date",
+    )
+    .bind(today - Duration::days(400))
+    .fetch_all(&mut *db)
+    .await?;
+    let mut by_payee: BTreeMap<String, Vec<Deposit>> = BTreeMap::new();
+    for (payee, d, c, desc) in rows {
+        by_payee.entry(payee).or_default().push(Deposit { posted_date: d, amount_cents: c, description: desc });
+    }
+    let paycheck: Option<i64> = sqlx::query_scalar("SELECT id FROM categories WHERE key = 'paycheck'").fetch_optional(&mut *db).await?;
+    let mut found = 0;
+    for (payee, deposits) in by_payee {
+        let Some(s) = detect::suggest(&deposits) else { continue };
+        found += 1;
+        sqlx::query(
+            "INSERT INTO income_sources (payee_normalized, name, category_id, cadence, typical_amount_cents, deposit_count, last_seen)
+             VALUES ($1, $2, $3, $4, $5, $6, $7)
+             ON CONFLICT (payee_normalized) DO UPDATE SET cadence = excluded.cadence, typical_amount_cents = excluded.typical_amount_cents,
+               deposit_count = excluded.deposit_count, last_seen = excluded.last_seen",
+        )
+        .bind(&payee)
+        .bind(payees::display(&payee))
+        .bind(paycheck)
+        .bind(s.cadence)
+        .bind(s.typical_amount_cents)
+        .bind(s.deposit_count as i32)
+        .bind(s.last_seen)
+        .execute(&mut *db)
+        .await?;
+    }
+    Ok(found)
+}
+
+/// From now on this source's deposits are tagged with the category. Call inside a transaction.
+pub async fn confirm(db: &mut PgConnection, source_id: i64, category_id: Option<i64>) -> Result<(), String> {
+    let kind: Option<String> = match category_id {
+        Some(id) => sqlx::query_scalar("SELECT kind FROM categories WHERE id = $1").bind(id).fetch_optional(&mut *db).await.map_err(|e| e.to_string())?,
+        None => None,
+    };
+    if kind.as_deref() != Some("income") {
+        return Err("Pick an income category".into());
+    }
+    sqlx::query("UPDATE income_sources SET status = 'confirmed', category_id = $2, decided_at = now() WHERE id = $1")
+        .bind(source_id)
+        .bind(category_id)
+        .execute(&mut *db)
+        .await
+        .map_err(|e| e.to_string())?;
+    classifier::classify_range(db, None, None).await.map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// Dismisses a suggestion, or stops tagging a confirmed source. Call inside a transaction.
+pub async fn dismiss(db: &mut PgConnection, source_id: i64) -> sqlx::Result<()> {
+    sqlx::query("UPDATE income_sources SET status = 'dismissed', decided_at = now() WHERE id = $1").bind(source_id).execute(&mut *db).await?;
+    classifier::classify_range(db, None, None).await?;
+    Ok(())
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct MonthIncome {
+    pub month: NaiveDate,
+    pub total: i64,
+    pub paychecks: i64,
+    pub interest: i64,
+    pub dividends: i64,
+    pub other: i64,
+}
+
+impl MonthIncome {
+    pub fn bucket(&self, b: &str) -> i64 {
+        match b {
+            "paychecks" => self.paychecks,
+            "interest" => self.interest,
+            "dividends" => self.dividends,
+            _ => self.other,
+        }
+    }
+}
+
+/// Income per month, split into paychecks, interest, dividends and other.
+/// Counts income and interest from accounts you have not hidden. Refunds
+/// and transfers are never income. A split counts each line's category.
+pub async fn monthly(db: &mut PgConnection, end_month: NaiveDate, n: i32) -> sqlx::Result<Vec<MonthIncome>> {
+    let start = add_months(end_month, -(n - 1));
+    let mut out: BTreeMap<String, MonthIncome> = (0..n)
+        .map(|i| {
+            let m = add_months(start, i);
+            (month_key(m), MonthIncome { month: m, ..Default::default() })
+        })
+        .collect();
+    let rows: Vec<(String, String, i64)> = sqlx::query_as(
+        "SELECT to_char(t.posted_date, 'YYYY-MM') AS month,
+           CASE
+             WHEN t.kind = 'interest' OR c.key = 'interest' THEN 'interest'
+             WHEN c.key = 'dividends' THEN 'dividends'
+             WHEN c.key = 'paycheck' OR EXISTS (
+               SELECT 1 FROM income_sources i WHERE i.status = 'confirmed' AND i.category_id = c.id AND c.key IS NULL
+             ) THEN 'paychecks'
+             ELSE 'other'
+           END AS bucket,
+           sum(coalesce(s.amount_cents, t.amount_cents))::bigint AS cents
+         FROM transactions t
+         JOIN accounts a ON a.id = t.account_id
+         LEFT JOIN transaction_splits s ON s.transaction_id = t.id
+         LEFT JOIN categories c ON c.id = coalesce(s.category_id, t.category_id)
+         WHERE NOT a.hidden AND t.kind IN ('income', 'interest') AND coalesce(c.kind, 'income') = 'income'
+           AND t.posted_date BETWEEN $1 AND $2
+         GROUP BY 1, 2",
+    )
+    .bind(start)
+    .bind(month_end(end_month))
+    .fetch_all(db)
+    .await?;
+    for (month, bucket, cents) in rows {
+        let Some(m) = out.get_mut(&month) else { continue };
+        match bucket.as_str() {
+            "paychecks" => m.paychecks += cents,
+            "interest" => m.interest += cents,
+            "dividends" => m.dividends += cents,
+            _ => m.other += cents,
+        }
+        m.total += cents;
+    }
+    Ok(out.into_values().collect())
+}
+
+/// Average of complete months that have any income, so a new app is not dragged down by empty months.
+pub fn average_monthly(months: &[MonthIncome], current_month: NaiveDate) -> i64 {
+    let complete: Vec<&MonthIncome> = months.iter().filter(|m| m.month < current_month && m.total > 0).collect();
+    if complete.is_empty() { 0 } else { complete.iter().map(|m| m.total).sum::<i64>() / complete.len() as i64 }
+}

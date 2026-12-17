@@ -1,0 +1,25 @@
+import { describe, expect, it } from "vitest"
+import { lineCents, splitStatus } from "../components/SplitEditor"
+
+describe("split lines", () => {
+  it("reads dollars the way people type them", () => {
+    expect(lineCents("12.50")).toBe(1250)
+    expect(lineCents("$1,200")).toBe(120000)
+    expect(lineCents(" ")).toBe(0)
+    expect(lineCents("-4.10")).toBe(410)
+    expect(lineCents("abc")).toBeNaN()
+  })
+
+  it("is ready only when two or more lines add up exactly", () => {
+    expect(splitStatus(5000, [{ category_id: 1, amount: "50" }, { category_id: "", amount: "" }])).toEqual({ left: 0, bad: false, few: true, ready: false })
+    expect(splitStatus(5000, [{ category_id: 1, amount: "30" }, { category_id: 2, amount: "20.00" }]).ready).toBe(true)
+    expect(splitStatus(5000, [{ category_id: 1, amount: "30" }, { category_id: 2, amount: "10" }]).left).toBe(1000)
+    expect(splitStatus(5000, [{ category_id: 1, amount: "30" }, { category_id: 2, amount: "30" }]).left).toBe(-1000)
+  })
+
+  it("flags a line with an amount but no category, or a bad amount", () => {
+    expect(splitStatus(5000, [{ category_id: 1, amount: "30" }, { category_id: "", amount: "20" }]).bad).toBe(true)
+    expect(splitStatus(5000, [{ category_id: 1, amount: "30" }, { category_id: 2, amount: "2o" }]).bad).toBe(true)
+    expect(splitStatus(5000, [{ category_id: 1, amount: "50" }, { category_id: 2, amount: "0" }]).bad).toBe(true)
+  })
+})

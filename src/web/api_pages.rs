@@ -1,0 +1,377 @@
+//! JSON for the React app's Spending, Income, Investments, HSA, Loans,
+//! Accounts and Categories pages. Writes go through the existing form
+//! endpoints, which answer in JSON when asked.
+
+use std::collections::{HashMap, HashSet};
+
+use axum::extract::{Path, Query, State};
+use axum::response::IntoResponse;
+use axum::Json;
+use chrono::{Datelike, Duration, NaiveDate};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use uuid::Uuid;
+
+use super::api_v1::txn_json;
+use super::core::*;
+use crate::income::{detect, sources};
+use crate::investments::performance::{self, Perf, Series};
+use crate::investments::report::{self, Holding};
+use crate::ledger::search::{Params, Search};
+use crate::models::{self, display_balance, last_sync_success, Account, Category, ACCOUNT_TYPES, GROUP_ORDER};
+use crate::state::AppState;
+use crate::util::{add_months, month_end, month_key, month_start, parse_month};
+use crate::{spending, ui};
+
+#[derive(Deserialize, Default)]
+pub struct MonthQuery {
+    month: Option<String>,
+}
+
+fn month_of(q: &MonthQuery, today: NaiveDate) -> NaiveDate {
+    let current = month_start(today);
+    q.month.as_deref().and_then(parse_month).map(month_start).filter(|m| *m <= current).unwrap_or(current)
+}
+
+fn series(s: &[(NaiveDate, i64)]) -> Vec<Value> {
+    s.iter().map(|(d, c)| json!([d, c])).collect()
+}
+
+fn month_json(month: NaiveDate, today: NaiveDate) -> Value {
+    let current = month_start(today);
+    json!({ "start": month, "key": month_key(month), "label": ui::month_label(month), "current": month == current,
+            "day": if month == current { today.day() } else { month_end(month).day() }, "days_in_month": month_end(month).day() })
+}
+
+// ---- Spending ------------------------------------------------------------------
+
+/// GET /api/v1/spending?month=YYYY-MM
+pub async fn spending(State(st): State<AppState>, ctx: Ctx, Query(q): Query<MonthQuery>) -> Res {
+    let mut conn = st.db.acquire().await?;
+    let month = month_of(&q, ctx.today);
+    let rows = spending::by_category(&mut conn, month).await?;
+    let limits = spending::limits_for(&mut conn, month).await?;
+    let trend = spending::monthly_totals(&mut conn, month, 12, spending::Filter::All).await?;
+    let cats = Category::all(&mut conn).await?;
+    let income: HashSet<i64> = cats.iter().filter(|c| c.kind == "income").map(|c| c.id).collect();
+    let mut out: Vec<Value> = rows
+        .iter()
+        .filter(|r| r.category_id.is_none_or(|id| !income.contains(&id)))
+        .map(|r| json!({ "category_id": r.category_id, "spent_cents": r.spent_cents, "count": r.count, "limit_cents": r.category_id.and_then(|i| limits.get(&i)) }))
+        .collect();
+    // Limits with nothing spent yet still show.
+    for (id, l) in &limits {
+        if !rows.iter().any(|r| r.category_id == Some(*id)) {
+            out.push(json!({ "category_id": id, "spent_cents": 0, "count": 0, "limit_cents": l }));
+        }
+    }
+    let total: i64 = rows.iter().map(|r| r.spent_cents).sum();
+    let previous = if trend.len() >= 2 { trend[trend.len() - 2].1 } else { 0 };
+    Ok(Json(json!({
+        "month": month_json(month, ctx.today),
+        "total_cents": total,
+        "previous_cents": previous,
+        "budgeted_cents": limits.values().sum::<i64>(),
+        "trend": series(&trend),
+        "rows": out,
+    }))
+    .into_response())
+}
+
+/// GET /api/v1/spending/{category_id}?month=YYYY-MM
+pub async fn spending_category(State(st): State<AppState>, ctx: Ctx, Path(id): Path<i64>, Query(q): Query<MonthQuery>) -> Res {
+    let mut conn = st.db.acquire().await?;
+    let month = month_of(&q, ctx.today);
+    let c = Category::find(&mut conn, id).await?.or_404()?;
+    let trend = spending::monthly_totals(&mut conn, month, 12, spending::Filter::Category(c.id)).await?;
+    let limit = spending::limits_for(&mut conn, month).await?.get(&c.id).copied();
+    let merchants = spending::merchants(&mut conn, c.id, month).await?;
+    let params = Params { category: Some(c.id.to_string()), from: Some(month.to_string()), to: Some(month_end(month).to_string()), ..Default::default() };
+    let (rows, more) = Search::new(&params).rows(&mut conn).await?;
+    Ok(Json(json!({
+        "category": { "id": c.id, "key": c.key, "name": c.name, "kind": c.kind, "color": c.color },
+        "month": month_json(month, ctx.today),
+        "spent_cents": trend.last().map(|t| t.1).unwrap_or(0),
+        "limit_cents": limit,
+        "trend": series(&trend),
+        "merchants": merchants.iter().map(|m| json!({ "payee": m.payee, "name": m.name, "spent_cents": m.spent_cents, "count": m.count })).collect::<Vec<_>>(),
+        "rows": rows.iter().map(txn_json).collect::<Vec<_>>(),
+        "more": more,
+    }))
+    .into_response())
+}
+
+// ---- Income --------------------------------------------------------------------
+
+/// GET /api/v1/income?month=YYYY-MM
+pub async fn income(State(st): State<AppState>, ctx: Ctx, Query(q): Query<MonthQuery>) -> Res {
+    let mut conn = st.db.acquire().await?;
+    let month = month_of(&q, ctx.today);
+    let months = sources::monthly(&mut conn, month, 12).await?;
+    let average = sources::average_monthly(&months, month_start(ctx.today));
+    let rows: Vec<(i64, String, String, String, Option<i64>, i64, i32, NaiveDate)> = sqlx::query_as(
+        "SELECT id, name, cadence, status, category_id, typical_amount_cents, deposit_count, last_seen FROM income_sources ORDER BY status = 'suggested' DESC, last_seen DESC",
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    Ok(Json(json!({
+        "month": month_json(month, ctx.today),
+        "average_cents": average,
+        "months": months.iter().map(|m| json!({ "month": m.month, "total_cents": m.total, "paychecks": m.paychecks, "interest": m.interest, "dividends": m.dividends, "other": m.other })).collect::<Vec<_>>(),
+        "buckets": sources::BUCKETS.iter().map(|b| json!({ "key": b, "label": sources::bucket_label(b) })).collect::<Vec<_>>(),
+        "sources": rows.into_iter().map(|r| json!({
+            "id": r.0, "name": r.1, "cadence": r.2, "cadence_label": detect::cadence_label(&r.2), "status": r.3, "category_id": r.4,
+            "typical_cents": r.5, "deposit_count": r.6, "last_seen": r.7,
+        })).collect::<Vec<_>>(),
+    }))
+    .into_response())
+}
+
+// ---- Investments, HSA, Loans ---------------------------------------------------------
+
+#[derive(Deserialize, Default)]
+pub struct InvestQuery {
+    p: Option<String>,
+    from: Option<String>,
+    to: Option<String>,
+    account: Option<String>,
+}
+
+fn perf_json(p: &Perf) -> Value {
+    json!({ "start": p.start, "finish": p.finish, "start_value_cents": p.start_value, "end_value_cents": p.end_value, "change_cents": p.change,
+            "contributions_cents": p.contributions, "gain_cents": p.gain, "return_rate": p.return_rate })
+}
+
+fn holding_json(h: &Holding) -> Value {
+    json!({ "id": h.security_id, "symbol": h.symbol, "name": h.name, "type": h.security_type, "quantity": h.quantity, "price_cents": h.price_cents,
+            "value_cents": h.value_cents, "cost_basis_cents": h.cost_basis_cents, "gain_cents": h.gain_cents(), "period_change_cents": h.period_change_cents(),
+            "accounts": h.accounts, "as_of": h.as_of_date })
+}
+
+/// GET /api/v1/investments?p=1Y&account=… — kind "hsa" (path /api/v1/hsa) shows the HSA.
+async fn invest_page(st: &AppState, ctx: &Ctx, q: &InvestQuery, hsa: bool) -> Res {
+    let mut conn = st.db.acquire().await?;
+    let today = ctx.today;
+    let period = report::period(&mut conn, q.p.as_deref(), q.from.as_deref(), q.to.as_deref()).await?;
+    let types: &[&str] = if hsa { &["hsa"] } else { &models::INVESTMENT_TYPES };
+    let accounts = report::accounts(&mut conn, types).await?;
+    let period_json = json!({ "key": period.key, "from": period.from, "to": period.to });
+    if accounts.is_empty() {
+        return Ok(Json(json!({ "empty": true, "period": period_json, "accounts": [], "holdings": [], "chart": [] })).into_response());
+    }
+    let selected = q.account.as_deref().and_then(|a| Uuid::parse_str(a).ok()).filter(|id| accounts.iter().any(|a| a.id == *id));
+    let ids: Vec<Uuid> = accounts.iter().filter(|a| selected.is_none_or(|s| s == a.id)).map(|a| a.id).collect();
+    let group = report::performance(&mut conn, &ids, &period, today).await?;
+    let all_group = if selected.is_some() { report::performance(&mut conn, &accounts.iter().map(|a| a.id).collect::<Vec<_>>(), &period, today).await? } else { group_clone(&group) };
+    let holdings = report::holdings(&mut conn, &ids, if hsa { today } else { group.perf.start }).await?;
+    let held: HashSet<&String> = holdings.iter().flat_map(|h| h.accounts.iter()).collect();
+    let mut body = json!({
+        "empty": false,
+        "period": period_json,
+        "selected": selected,
+        "perf": perf_json(&group.perf),
+        "chart": series(&group.chart),
+        "accounts": accounts.iter().map(|a| {
+            let p = all_group.per_account.get(&a.id);
+            json!({ "id": a.id, "name": a.name(), "institution": a.institution, "type_label": a.type_label(),
+                    "value_cents": p.map(|p| p.end_value), "gain_cents": p.map(|p| p.gain), "return_rate": p.and_then(|p| p.return_rate) })
+        }).collect::<Vec<_>>(),
+        "holdings": holdings.iter().map(holding_json).collect::<Vec<_>>(),
+        "without_holdings": accounts.iter().filter(|a| ids.contains(&a.id) && !held.contains(&a.name())).map(|a| a.name()).collect::<Vec<_>>(),
+    });
+    if hsa {
+        let series_by = report::value_series(&mut conn, &ids).await?;
+        let total: i64 = series_by.values().map(|s| performance::value_on(s, today).unwrap_or(0)).sum();
+        let invested: i64 = holdings.iter().filter(|h| h.security_type != "cash").map(|h| h.value_cents).sum();
+        let jan1 = NaiveDate::from_ymd_opt(today.year(), 1, 1).unwrap_or(today);
+        let ytd: Vec<i64> = group.flows.iter().filter(|(d, _)| *d >= jan1).map(|(_, c)| *c).collect();
+        body["hsa"] = json!({ "total_cents": total, "invested_cents": invested, "cash_cents": total - invested, "year": today.year(),
+                              "deposits_ytd_cents": ytd.iter().filter(|c| **c > 0).sum::<i64>(), "withdrawals_ytd_cents": -ytd.iter().filter(|c| **c < 0).sum::<i64>() });
+    }
+    Ok(Json(body).into_response())
+}
+
+fn group_clone(g: &report::Group) -> report::Group {
+    report::Group { perf: g.perf.clone(), per_account: g.per_account.clone(), chart: g.chart.clone(), flows: g.flows.clone() }
+}
+
+pub async fn investments(State(st): State<AppState>, ctx: Ctx, Query(q): Query<InvestQuery>) -> Res {
+    invest_page(&st, &ctx, &q, false).await
+}
+
+pub async fn hsa(State(st): State<AppState>, ctx: Ctx, Query(q): Query<InvestQuery>) -> Res {
+    invest_page(&st, &ctx, &q, true).await
+}
+
+/// GET /api/v1/loans — what's owed and what you've paid each month.
+pub async fn loans(State(st): State<AppState>, ctx: Ctx) -> Res {
+    let mut conn = st.db.acquire().await?;
+    let month = month_start(ctx.today);
+    let loans: Vec<Account> = Account::visible(&mut conn).await?.into_iter().filter(|a| a.account_type == "loan").collect();
+    if loans.is_empty() {
+        return Ok(Json(json!({ "loans": [], "owed_cents": 0, "paid_12_cents": 0, "paid_total_cents": 0, "owed_series": [], "payments": [], "source": "none" })).into_response());
+    }
+    let ids: Vec<Uuid> = loans.iter().map(|a| a.id).collect();
+    let by_account = report::value_series(&mut conn, &ids).await?;
+    let lists: Vec<&Series> = by_account.values().collect();
+    let owed_series: Series = performance::combine(&lists).into_iter().map(|(d, c)| (d, -c)).collect();
+    let mut by: HashMap<String, i64> = sqlx::query_as::<_, (String, i64)>(
+        "SELECT to_char(posted_date, 'YYYY-MM'), sum(amount_cents)::bigint FROM transactions
+         WHERE account_id = ANY($1) AND amount_cents > 0 AND NOT pending GROUP BY 1",
+    )
+    .bind(&ids)
+    .fetch_all(&mut *conn)
+    .await?
+    .into_iter()
+    .collect();
+    let mut source = if by.is_empty() { "none" } else { "loan" };
+    if by.is_empty() {
+        by = sqlx::query_as::<_, (String, i64)>(
+            "SELECT to_char(t.posted_date, 'YYYY-MM'), (-sum(coalesce(s.amount_cents, t.amount_cents)))::bigint
+             FROM transactions t LEFT JOIN transaction_splits s ON s.transaction_id = t.id
+             JOIN categories c ON c.id = coalesce(s.category_id, t.category_id)
+             WHERE c.key = 'loan_payment' AND NOT t.pending GROUP BY 1",
+        )
+        .fetch_all(&mut *conn)
+        .await?
+        .into_iter()
+        .collect();
+        if !by.is_empty() {
+            source = "category";
+        }
+    }
+    let start = add_months(month, -11);
+    let payments: Vec<(NaiveDate, i64)> = (0..12).map(|i| add_months(start, i)).map(|m| (m, by.get(&month_key(m)).copied().unwrap_or(0))).collect();
+    Ok(Json(json!({
+        "loans": loans.iter().map(|a| json!({ "id": a.id, "name": a.name(), "institution": a.institution, "balance_cents": a.display_cents(), "balance_date": a.balance_date })).collect::<Vec<_>>(),
+        "owed_cents": loans.iter().map(|l| l.display_cents().unwrap_or(0)).sum::<i64>(),
+        "paid_12_cents": payments.iter().map(|p| p.1).sum::<i64>(),
+        "paid_total_cents": by.values().sum::<i64>(),
+        "owed_series": series(&owed_series),
+        "payments": series(&payments),
+        "source": source,
+    }))
+    .into_response())
+}
+
+// ---- Accounts ------------------------------------------------------------------
+
+fn account_json(a: &Account, now: chrono::DateTime<chrono::Utc>) -> Value {
+    json!({
+        "id": a.id, "name": a.name(), "source_name": a.source_name, "institution": a.institution, "account_type": a.account_type,
+        "type_label": a.type_label(), "group": a.group(), "group_label": models::group_label(a.group()), "balance_cents": a.display_cents(),
+        "balance_date": a.balance_date, "is_manual": a.is_manual, "hidden": a.hidden, "include_in_spending": a.include_in_spending,
+        "stale": a.stale(now), "last_new_data_at": a.last_new_data_at,
+    })
+}
+
+fn types_json() -> Vec<Value> {
+    ACCOUNT_TYPES.iter().map(|t| json!({ "key": t, "label": models::type_label(t) })).collect()
+}
+
+/// GET /api/v1/accounts — grouped, with 30 days of balances for sparklines.
+pub async fn accounts(State(st): State<AppState>, ctx: Ctx) -> Res {
+    let mut conn = st.db.acquire().await?;
+    let now = chrono::Utc::now();
+    let all = Account::all(&mut conn).await?;
+    let ids: Vec<Uuid> = all.iter().map(|a| a.id).collect();
+    let hist: Vec<(Uuid, NaiveDate, i64)> = sqlx::query_as(
+        "SELECT account_id, as_of_date, balance_cents FROM balance_snapshots WHERE account_id = ANY($1) AND as_of_date >= $2 ORDER BY as_of_date",
+    )
+    .bind(&ids)
+    .bind(ctx.today - Duration::days(30))
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut spark: HashMap<Uuid, Vec<i64>> = HashMap::new();
+    let types: HashMap<Uuid, &str> = all.iter().map(|a| (a.id, a.account_type.as_str())).collect();
+    for (id, _, c) in hist {
+        spark.entry(id).or_default().push(display_balance(types[&id], c));
+    }
+    let with_spark = |a: &Account| {
+        let mut v = account_json(a, now);
+        v["sparkline"] = json!(spark.get(&a.id).cloned().unwrap_or_default());
+        v
+    };
+    let groups: Vec<Value> = GROUP_ORDER
+        .iter()
+        .filter_map(|g| {
+            let list: Vec<&Account> = all.iter().filter(|a| !a.hidden && a.group() == *g).collect();
+            (!list.is_empty()).then(|| {
+                json!({ "key": g, "label": models::group_label(g), "total_cents": list.iter().filter_map(|a| a.display_cents()).sum::<i64>(),
+                        "accounts": list.iter().map(|a| with_spark(a)).collect::<Vec<_>>() })
+            })
+        })
+        .collect();
+    let last_sync = last_sync_success(&mut conn).await?;
+    Ok(Json(json!({
+        "groups": groups,
+        "hidden": all.iter().filter(|a| a.hidden).map(|a| account_json(a, now)).collect::<Vec<_>>(),
+        "types": types_json(),
+        "last_sync_label": ui::time_label(last_sync, ctx.tz),
+        "today": ctx.today,
+    }))
+    .into_response())
+}
+
+/// GET /api/v1/accounts/{id}
+pub async fn account(State(st): State<AppState>, ctx: Ctx, Path(id): Path<Uuid>) -> Res {
+    let mut conn = st.db.acquire().await?;
+    let a = Account::find(&mut conn, id).await?.or_404()?;
+    let rows: Vec<(NaiveDate, i64)> = sqlx::query_as(
+        "SELECT as_of_date, balance_cents FROM balance_snapshots WHERE account_id = $1 AND as_of_date >= $2 ORDER BY as_of_date",
+    )
+    .bind(id)
+    .bind(ctx.today - Duration::days(365))
+    .fetch_all(&mut *conn)
+    .await?;
+    let history: Vec<(NaiveDate, i64)> = rows.into_iter().map(|(d, c)| (d, display_balance(&a.account_type, c))).collect();
+    let (txn_count, oldest): (i64, Option<NaiveDate>) =
+        sqlx::query_as("SELECT count(*), min(posted_date) FROM transactions WHERE account_id = $1").bind(id).fetch_one(&mut *conn).await?;
+    let params = Params { account: Some(id.to_string()), ..Default::default() };
+    let (recent, _) = Search::new(&params).rows(&mut conn).await?;
+    Ok(Json(json!({
+        "account": account_json(&a, chrono::Utc::now()),
+        "history": series(&history),
+        "txn_count": txn_count,
+        "oldest": oldest,
+        "recent": recent.iter().take(20).map(txn_json).collect::<Vec<_>>(),
+        "types": types_json(),
+        "today": ctx.today,
+    }))
+    .into_response())
+}
+
+// ---- Categories ----------------------------------------------------------------
+
+/// GET /api/v1/categories — every category, archived too, with how much uses it.
+pub async fn categories(State(st): State<AppState>) -> Res {
+    let mut conn = st.db.acquire().await?;
+    let cats = Category::all(&mut conn).await?;
+    let counts: HashMap<i64, i64> =
+        sqlx::query_as::<_, (i64, i64)>("SELECT category_id, count(*) FROM transactions WHERE category_id IS NOT NULL GROUP BY 1").fetch_all(&mut *conn).await?.into_iter().collect();
+    let rules: HashMap<i64, i64> =
+        sqlx::query_as::<_, (i64, i64)>("SELECT set_category_id, count(*) FROM category_rules GROUP BY 1").fetch_all(&mut *conn).await?.into_iter().collect();
+    Ok(Json(json!({
+        "categories": cats.iter().map(|c| json!({ "id": c.id, "key": c.key, "name": c.name, "kind": c.kind, "color": c.color, "archived": c.archived,
+            "txn_count": counts.get(&c.id).copied().unwrap_or(0), "rule_count": rules.get(&c.id).copied().unwrap_or(0) })).collect::<Vec<_>>(),
+    }))
+    .into_response())
+}
+
+/// GET /api/v1/settings — the bits the Settings hub shows.
+pub async fn settings(State(st): State<AppState>, ctx: Ctx) -> Res {
+    let mut conn = st.db.acquire().await?;
+    let (connections, passkeys, rules, categories): (i64, i64, i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM connections), (SELECT count(*) FROM passkeys), (SELECT count(*) FROM category_rules),
+                (SELECT count(*) FROM categories WHERE NOT archived)",
+    )
+    .fetch_one(&mut *conn)
+    .await?;
+    let last_sync = last_sync_success(&mut conn).await?;
+    Ok(Json(json!({
+        "connections": connections, "passkeys": passkeys, "rules": rules, "categories": categories,
+        "last_sync_label": ui::time_label(last_sync, ctx.tz),
+        "dev_auth_bypass": st.cfg.dev_auth_bypass,
+    }))
+    .into_response())
+}

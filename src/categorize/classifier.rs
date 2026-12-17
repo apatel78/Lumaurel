@@ -1,0 +1,174 @@
+//! Runs the Engine over stored transactions and writes back only what changed.
+
+use std::collections::HashMap;
+
+use chrono::{Duration, NaiveDate};
+use sqlx::PgConnection;
+use uuid::Uuid;
+
+use super::engine::{self, CategoryInfo, Context, Rule, Txn};
+
+pub async fn load_context(db: &mut PgConnection) -> sqlx::Result<Context> {
+    let cats: Vec<(i64, Option<String>, String, bool)> =
+        sqlx::query_as("SELECT id, key, kind, archived FROM categories").fetch_all(&mut *db).await?;
+    let archived: HashMap<i64, bool> = cats.iter().map(|c| (c.0, c.3)).collect();
+    let categories = cats.into_iter().map(|(id, key, kind, _)| (id, CategoryInfo { id, key, kind })).collect();
+    #[derive(sqlx::FromRow)]
+    struct RuleRow {
+        id: i64,
+        priority: i32,
+        field: String,
+        r#match: String,
+        pattern: String,
+        account_id: Option<Uuid>,
+        amount_min_cents: Option<i64>,
+        amount_max_cents: Option<i64>,
+        set_category_id: i64,
+        enabled: bool,
+    }
+    let rules: Vec<RuleRow> = sqlx::query_as(
+        "SELECT id, priority, field, match, pattern, account_id, amount_min_cents, amount_max_cents, set_category_id, enabled FROM category_rules",
+    )
+    .fetch_all(&mut *db)
+    .await?;
+    // A rule that points at an archived category stops applying.
+    let rules = rules
+        .into_iter()
+        .filter(|r| !archived.get(&r.set_category_id).copied().unwrap_or(false))
+        .map(|r| Rule {
+            id: r.id,
+            priority: r.priority,
+            field: r.field,
+            match_: r.r#match,
+            pattern: r.pattern,
+            account_id: r.account_id,
+            amount_min_cents: r.amount_min_cents,
+            amount_max_cents: r.amount_max_cents,
+            set_category_id: r.set_category_id,
+            enabled: r.enabled,
+        })
+        .collect();
+    let memory: Vec<(String, i64)> = sqlx::query_as(
+        "SELECT DISTINCT ON (t.payee_normalized) t.payee_normalized, t.category_id
+         FROM transactions t
+         WHERE t.category_locked AND t.category_id IS NOT NULL AND t.payee_normalized <> ''
+           AND NOT EXISTS (SELECT 1 FROM transaction_splits s WHERE s.transaction_id = t.id)
+         ORDER BY t.payee_normalized, t.updated_at DESC",
+    )
+    .fetch_all(&mut *db)
+    .await?;
+    let sources: Vec<(String, i64)> =
+        sqlx::query_as("SELECT payee_normalized, category_id FROM income_sources WHERE status = 'confirmed' AND category_id IS NOT NULL")
+            .fetch_all(&mut *db)
+            .await?;
+    Ok(Context::new(categories, rules, memory.into_iter().collect(), sources.into_iter().collect()))
+}
+
+#[derive(Debug, Default)]
+pub struct Stats {
+    pub examined: usize,
+    pub changed: usize,
+    pub by_rule: HashMap<i64, i64>,
+}
+
+/// Re-runs transfer matching, categorization and kind tagging for
+/// transactions in [from, to] (None = all history). Locked categories and
+/// splits are respected. Call inside the caller's database transaction.
+pub async fn classify_range(db: &mut PgConnection, from: Option<NaiveDate>, to: Option<NaiveDate>) -> sqlx::Result<Stats> {
+    let ctx = load_context(&mut *db).await?;
+    let f = from.map(|d| d - Duration::days(engine::TRANSFER_WINDOW_DAYS));
+    let t = to.map(|d| d + Duration::days(engine::TRANSFER_WINDOW_DAYS));
+    #[derive(sqlx::FromRow)]
+    struct Row {
+        id: Uuid,
+        account_id: Uuid,
+        account_type: String,
+        amount_cents: i64,
+        posted_date: NaiveDate,
+        description_raw: String,
+        payee_normalized: String,
+        memo: Option<String>,
+        category_id: Option<i64>,
+        category_locked: bool,
+        transfer_group_id: Option<Uuid>,
+        kind: String,
+        has_splits: bool,
+    }
+    let rows: Vec<Row> = sqlx::query_as(
+        "SELECT t.id, t.account_id, a.account_type, t.amount_cents, t.posted_date, t.description_raw, t.payee_normalized, t.memo,
+                t.category_id, t.category_locked, t.transfer_group_id, t.kind,
+                EXISTS (SELECT 1 FROM transaction_splits s WHERE s.transaction_id = t.id) AS has_splits
+         FROM transactions t JOIN accounts a ON a.id = t.account_id
+         WHERE ($1::date IS NULL OR t.posted_date >= $1) AND ($2::date IS NULL OR t.posted_date <= $2)",
+    )
+    .bind(f)
+    .bind(t)
+    .fetch_all(&mut *db)
+    .await?;
+    let kinds: HashMap<Uuid, String> = rows.iter().map(|r| (r.id, r.kind.clone())).collect();
+    let txns: Vec<Txn> = rows
+        .into_iter()
+        .map(|r| Txn {
+            id: r.id,
+            account_id: r.account_id,
+            account_type: r.account_type,
+            amount_cents: r.amount_cents,
+            posted_date: r.posted_date,
+            description_raw: r.description_raw,
+            payee_normalized: r.payee_normalized,
+            memo: r.memo,
+            category_id: r.category_id,
+            category_locked: r.category_locked,
+            transfer_group_id: r.transfer_group_id,
+            has_splits: r.has_splits,
+        })
+        .collect();
+    let result = engine::classify_batch(&txns, &ctx, &mut Uuid::new_v4);
+    let mut stats = Stats { examined: txns.len(), ..Default::default() };
+    let (mut ids, mut cats, mut ks, mut groups) = (vec![], vec![], vec![], vec![]);
+    for txn in &txns {
+        let Some(c) = result.get(&txn.id) else { continue };
+        if let Some(rid) = c.rule_id {
+            *stats.by_rule.entry(rid).or_insert(0) += 1;
+        }
+        if c.category_id != txn.category_id || Some(&c.kind) != kinds.get(&txn.id) || c.transfer_group_id != txn.transfer_group_id {
+            ids.push(txn.id);
+            cats.push(c.category_id);
+            ks.push(c.kind.clone());
+            groups.push(c.transfer_group_id);
+        }
+    }
+    stats.changed = ids.len();
+    for chunk in (0..ids.len()).collect::<Vec<_>>().chunks(1000) {
+        let (a, b) = (chunk[0], chunk[chunk.len() - 1] + 1);
+        sqlx::query(
+            "UPDATE transactions t SET category_id = v.cat, kind = v.kind, transfer_group_id = v.grp, updated_at = now()
+             FROM UNNEST($1::uuid[], $2::bigint[], $3::text[], $4::uuid[]) AS v(id, cat, kind, grp) WHERE t.id = v.id",
+        )
+        .bind(&ids[a..b])
+        .bind(&cats[a..b])
+        .bind(&ks[a..b])
+        .bind(&groups[a..b])
+        .execute(&mut *db)
+        .await?;
+    }
+    if from.is_none() && to.is_none() {
+        // Full runs refresh each rule's match count.
+        sqlx::query("UPDATE category_rules SET match_count = 0").execute(&mut *db).await?;
+        for (id, n) in &stats.by_rule {
+            sqlx::query("UPDATE category_rules SET match_count = $2 WHERE id = $1").bind(id).bind(*n as i32).execute(&mut *db).await?;
+        }
+    }
+    Ok(stats)
+}
+
+/// Transactions not yet categorized that count toward spending.
+pub async fn uncategorized_count(db: &mut PgConnection) -> sqlx::Result<i64> {
+    sqlx::query_scalar(
+        "SELECT count(*) FROM transactions t JOIN accounts a ON a.id = t.account_id
+         WHERE t.category_id IS NULL AND t.kind IN ('expense','refund','income') AND a.include_in_spending AND NOT a.hidden
+           AND NOT EXISTS (SELECT 1 FROM transaction_splits s WHERE s.transaction_id = t.id)",
+    )
+    .fetch_one(db)
+    .await
+}

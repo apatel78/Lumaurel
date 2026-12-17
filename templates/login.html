@@ -1,0 +1,14 @@
+{% extends "auth_layout.html" %}
+{% block content %}
+<div class="card" data-passkey data-mode="get" data-options-url="/login/options" data-verify-url="/login">
+  <div class="stack">
+    <h1>Lumaurel</h1>
+    <p class="muted">Sign in with the passkey on this device (Face ID, Touch ID or your phone).</p>
+  </div>
+  <label class="check"><input type="checkbox" data-passkey-remember> Keep me signed in on this device</label>
+  <button class="btn primary block" data-passkey-run>Sign in with passkey</button>
+  <p class="muted">Only on your own phone or computer. You stay signed in for up to 90 days, unless you don't open the app for a month.</p>
+  <p class="danger" data-passkey-error role="alert"></p>
+  <p class="muted">Lost your passkeys? <a href="/recover">Use a recovery code</a>.</p>
+</div>
+{% endblock %}

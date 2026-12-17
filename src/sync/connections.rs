@@ -1,0 +1,137 @@
+//! Adding and removing data sources: SimpleFIN (setup token) and Plaid (Link).
+
+use serde_json::{Value, json};
+use sqlx::PgPool;
+use uuid::Uuid;
+
+use crate::config::Config;
+use crate::providers::http::Http;
+use crate::providers::plaid::{self, Item, PostError};
+use crate::providers::{ProviderError, secret_box, simplefin};
+
+/// Claims a SimpleFIN setup token and stores the access URL encrypted.
+/// Reconnecting replaces the stored access on the existing connection, so
+/// accounts and history stay linked.
+pub async fn connect_simplefin(db: &PgPool, cfg: &Config, http: &dyn Http, setup_token: &str) -> Result<Uuid, String> {
+    let access = simplefin::claim_setup_token(setup_token, http).await.map_err(|e: ProviderError| e.message)?;
+    let enc = secret_box::encrypt(cfg.encryption_key.as_deref(), &access, secret_box::AAD_SIMPLEFIN)?;
+    let mut tx = db.begin().await.map_err(|e| e.to_string())?;
+    let existing: Option<Uuid> =
+        sqlx::query_scalar("SELECT id FROM connections WHERE provider = 'simplefin'").fetch_optional(&mut *tx).await.map_err(|e| e.to_string())?;
+    let id = if let Some(id) = existing {
+        sqlx::query("UPDATE connections SET secret_encrypted = $2, last_messages = '[]', backoff_until = NULL WHERE id = $1")
+            .bind(id)
+            .bind(&enc)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| e.to_string())?;
+        id
+    } else {
+        let id: Uuid = sqlx::query_scalar("INSERT INTO connections (provider, label, secret_encrypted) VALUES ('simplefin', 'SimpleFIN Bridge', $1) RETURNING id")
+            .bind(&enc)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|e| e.to_string())?;
+        // Re-attach SimpleFIN accounts left behind by a removed connection.
+        sqlx::query(
+            "UPDATE accounts SET connection_id = $1
+             WHERE connection_id IS NULL AND NOT is_manual AND coalesce((extra ->> 'plaid')::boolean, false) = false",
+        )
+        .bind(id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?;
+        id
+    };
+    tx.commit().await.map_err(|e| e.to_string())?;
+    Ok(id)
+}
+
+/// Deletes the stored credentials. Accounts and their history are kept.
+pub async fn remove(db: &PgPool, cfg: &Config, http: &dyn Http, id: Uuid) -> Result<(), String> {
+    let row: Option<(String, String)> = sqlx::query_as("SELECT provider, secret_encrypted FROM connections WHERE id = $1")
+        .bind(id)
+        .fetch_optional(db)
+        .await
+        .map_err(|e| e.to_string())?;
+    let Some((provider, secret)) = row else { return Err("Connection not found".into()) };
+    if provider == "plaid" {
+        // Tells Plaid to forget the item (frees the Trial slot). Best effort.
+        if let Ok(item) = read_item(cfg, &secret)
+            && let Err(PostError::Api(e)) = plaid::post(cfg, http, "/item/remove", json!({ "access_token": item.access_token })).await {
+                tracing::warn!("Plaid item/remove failed: {}", e.message);
+            }
+    }
+    sqlx::query("DELETE FROM connections WHERE id = $1").bind(id).execute(db).await.map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+pub fn read_item(cfg: &Config, secret_encrypted: &str) -> Result<Item, String> {
+    let plain = secret_box::decrypt(cfg.encryption_key.as_deref(), secret_encrypted, secret_box::AAD_PLAID)?;
+    serde_json::from_str(&plain).map_err(|_| "Stored Plaid access is unreadable".to_string())
+}
+
+fn require_plaid(cfg: &Config) -> Result<(), String> {
+    if cfg.plaid_configured() {
+        Ok(())
+    } else {
+        Err("Plaid is not set up. Add PLAID_CLIENT_ID and PLAID_SECRET to the app's environment variables.".into())
+    }
+}
+
+fn wrap(r: Result<Value, PostError>) -> Result<Value, String> {
+    r.map_err(|e| match e {
+        PostError::Api(a) => a.message,
+        PostError::Network(m) => m,
+    })
+}
+
+/// A Link token for adding an institution, or with a connection for update mode (sign in again).
+pub async fn create_link_token(db: &PgPool, cfg: &Config, http: &dyn Http, connection_id: Option<Uuid>, purpose: &str) -> Result<String, String> {
+    require_plaid(cfg)?;
+    let mut body = json!({ "client_name": "Lumaurel", "language": "en", "country_codes": ["US"], "user": { "client_user_id": "owner" } });
+    if let Some(uri) = &cfg.plaid_redirect_uri {
+        body["redirect_uri"] = json!(uri);
+    }
+    if let Some(id) = connection_id {
+        let secret: String = sqlx::query_scalar("SELECT secret_encrypted FROM connections WHERE id = $1 AND provider = 'plaid'")
+            .bind(id)
+            .fetch_optional(db)
+            .await
+            .map_err(|e| e.to_string())?
+            .ok_or("Connection not found")?;
+        body["access_token"] = json!(read_item(cfg, &secret)?.access_token);
+    } else {
+        let (required, optional) = plaid::link_products(purpose);
+        body["products"] = json!(required);
+        body["optional_products"] = json!(optional);
+        body["transactions"] = json!({ "days_requested": 730 });
+    }
+    let r = wrap(plaid::post(cfg, http, "/link/token/create", body).await)?;
+    r["link_token"].as_str().map(str::to_string).ok_or_else(|| "Plaid did not return a link token".into())
+}
+
+/// Exchanges Link's public token and stores the access token encrypted.
+pub async fn connect_plaid(db: &PgPool, cfg: &Config, http: &dyn Http, public_token: &str, institution: &str, purpose: &str) -> Result<Uuid, String> {
+    require_plaid(cfg)?;
+    let r = wrap(plaid::post(cfg, http, "/item/public_token/exchange", json!({ "public_token": public_token })).await)?;
+    let item = Item {
+        access_token: r["access_token"].as_str().unwrap_or("").to_string(),
+        item_id: r["item_id"].as_str().unwrap_or("").to_string(),
+        institution: institution.to_string(),
+        purpose: purpose.to_string(),
+    };
+    let enc = secret_box::encrypt(cfg.encryption_key.as_deref(), &serde_json::to_string(&item).unwrap(), secret_box::AAD_PLAID)?;
+    sqlx::query_scalar("INSERT INTO connections (provider, label, secret_encrypted) VALUES ('plaid', $1, $2) RETURNING id")
+        .bind(format!("{institution} (Plaid)"))
+        .bind(enc)
+        .fetch_one(db)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// After update mode: clear the sign-in warning so the next sync tries again.
+pub async fn mark_reconnected(db: &PgPool, id: Uuid) -> sqlx::Result<()> {
+    sqlx::query("UPDATE connections SET last_messages = '[]', backoff_until = NULL WHERE id = $1 AND provider = 'plaid'").bind(id).execute(db).await?;
+    Ok(())
+}
