@@ -1,16 +1,18 @@
 //! Coverage: one screen to verify that every institution came through after
-//! linking. For each institution you expect (and any others that showed up) it
-//! lists the accounts found, where they came from, the last sync, and whether
-//! balances, transactions and holdings are actually present.
+//! linking. Every institution with accounts is listed automatically, with the
+//! accounts found, where they came from, the last sync, and whether balances,
+//! transactions and holdings are actually present. Institutions you add to the
+//! watch list also show up as "Not linked" until they arrive.
 
 use askama::Template;
-use axum::extract::State;
+use axum::extract::{Path, State};
+use axum::Form;
+use serde::Deserialize;
 use chrono::{DateTime, NaiveDate, Utc};
 use serde_json::Value;
 use uuid::Uuid;
 
 use super::core::*;
-use crate::config::ExpectedInstitution;
 use crate::state::AppState;
 use crate::ui;
 
@@ -100,12 +102,33 @@ impl Status {
     }
 }
 
+/// An institution on the watch list: matched by name, ignoring case, spaces
+/// and punctuation ("Capital One" matches "CAPITALONE"), on whole words only
+/// ("Chase" doesn't match "Purchase").
+#[derive(Clone, Debug)]
+pub struct Watched {
+    pub id: i64,
+    pub name: String,
+    pattern: regex::Regex,
+}
+
+impl Watched {
+    pub fn new(id: i64, name: &str) -> Self {
+        let words: Vec<String> = name
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .map(regex::escape)
+            .collect();
+        let pattern = regex::Regex::new(&format!(r"(?i)\b{}\b", words.join(r"\W*"))).expect("escaped words always compile");
+        Watched { id, name: name.trim().to_string(), pattern }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct InstitutionCoverage {
     pub name: String,
-    pub purpose: String,
-    pub likely_source: String,
-    pub expected: bool,
+    /// Set when it's on the watch list (so it can be removed).
+    pub watched_id: Option<i64>,
     pub status: Status,
     pub accounts: Vec<AccountCoverage>,
 }
@@ -153,52 +176,50 @@ fn status_of(accounts: &[AccountCoverage]) -> Status {
     }
 }
 
-/// Which expected institution an account belongs to (first match wins).
-pub fn match_expected(list: &[ExpectedInstitution], institution: &str, name: &str) -> Option<usize> {
+/// Which watched institution an account belongs to (first match wins).
+pub fn match_watched(list: &[Watched], institution: &str, name: &str) -> Option<usize> {
     let hay = format!("{institution} {name}");
-    list.iter().position(|e| e.pattern.is_match(&hay))
+    list.iter().position(|w| w.pattern.is_match(&hay))
 }
 
-/// Groups accounts under the expected institutions, then lists any others by their own name.
-pub fn evaluate(list: &[ExpectedInstitution], facts: Vec<AccountFacts>, today: NaiveDate) -> Vec<InstitutionCoverage> {
-    let mut expected: Vec<InstitutionCoverage> = list
+/// Groups accounts under the watched institutions, then lists the rest by their own institution.
+pub fn evaluate(list: &[Watched], facts: Vec<AccountFacts>, today: NaiveDate) -> Vec<InstitutionCoverage> {
+    let mut watched: Vec<InstitutionCoverage> = list
         .iter()
-        .map(|e| InstitutionCoverage {
-            name: e.name.clone(),
-            purpose: e.purpose.clone(),
-            likely_source: e.likely_source.clone(),
-            expected: true,
-            status: Status::NotLinked,
-            accounts: vec![],
-        })
+        .map(|w| InstitutionCoverage { name: w.name.clone(), watched_id: Some(w.id), status: Status::NotLinked, accounts: vec![] })
         .collect();
     let mut others: Vec<InstitutionCoverage> = vec![];
     for f in facts.into_iter().filter(|f| !f.hidden) {
         let cov = evaluate_account(f, today);
-        match match_expected(list, &cov.facts.institution, &cov.facts.name) {
-            Some(i) => expected[i].accounts.push(cov),
+        match match_watched(list, &cov.facts.institution, &cov.facts.name) {
+            Some(i) => watched[i].accounts.push(cov),
             None => {
                 let inst = cov.facts.institution.clone();
                 match others.iter_mut().find(|o| o.name == inst) {
                     Some(o) => o.accounts.push(cov),
-                    None => others.push(InstitutionCoverage {
-                        name: inst,
-                        purpose: String::new(),
-                        likely_source: String::new(),
-                        expected: false,
-                        status: Status::NotLinked,
-                        accounts: vec![cov],
-                    }),
+                    None => others.push(InstitutionCoverage { name: inst, watched_id: None, status: Status::NotLinked, accounts: vec![cov] }),
                 }
             }
         }
     }
-    let mut all = expected;
+    let mut all = watched;
     all.extend(others);
     for i in &mut all {
         i.status = status_of(&i.accounts);
     }
+    // Problems first, so nothing that needs attention is buried below the fine ones.
+    all.sort_by_key(|i| match i.status {
+        Status::NotLinked => 0,
+        Status::Partial => 1,
+        Status::Stale => 2,
+        Status::Verified => 3,
+    });
     all
+}
+
+pub async fn load_watched(db: &mut sqlx::PgConnection) -> sqlx::Result<Vec<Watched>> {
+    let rows: Vec<(i64, String)> = sqlx::query_as("SELECT id, name FROM watched_institutions ORDER BY created_at, id").fetch_all(db).await?;
+    Ok(rows.iter().map(|(id, name)| Watched::new(*id, name)).collect())
 }
 
 const FACTS_SQL: &str = "SELECT a.id, a.institution, coalesce(nullif(a.display_name, ''), a.source_name) AS name, a.account_type, a.hidden,
@@ -235,7 +256,6 @@ struct CoveragePage {
     institutions: Vec<InstitutionCoverage>,
     connections: Vec<ConnectionLine>,
     verified: usize,
-    expected: usize,
 }
 
 impl CoveragePage {
@@ -246,7 +266,8 @@ impl CoveragePage {
 
 pub async fn show(State(st): State<AppState>, ctx: Ctx) -> Res {
     let mut conn = st.db.acquire().await?;
-    let institutions = evaluate(&st.cfg.institutions, load(&mut conn).await?, ctx.today);
+    let watched = load_watched(&mut conn).await?;
+    let institutions = evaluate(&watched, load(&mut conn).await?, ctx.today);
     let rows: Vec<(String, String, Option<DateTime<Utc>>, Option<DateTime<Utc>>, Value)> =
         sqlx::query_as("SELECT label, provider, last_sync_at, last_success_at, last_messages FROM connections ORDER BY created_at")
             .fetch_all(&mut *conn)
@@ -271,9 +292,34 @@ pub async fn show(State(st): State<AppState>, ctx: Ctx) -> Res {
                 .unwrap_or_default(),
         })
         .collect();
-    let expected = institutions.iter().filter(|i| i.expected).count();
-    let verified = institutions.iter().filter(|i| i.expected && i.status == Status::Verified).count();
-    render(CoveragePage { l: ctx.layout("Coverage"), institutions, connections, verified, expected })
+    let verified = institutions.iter().filter(|i| i.status == Status::Verified).count();
+    render(CoveragePage { l: ctx.layout("Coverage"), institutions, connections, verified })
+}
+
+#[derive(Deserialize)]
+pub struct WatchForm {
+    name: String,
+}
+
+/// Adds an institution you're waiting on.
+pub async fn watch(State(st): State<AppState>, ctx: Ctx, Form(f): Form<WatchForm>) -> Res {
+    let name = f.name.trim();
+    if name.is_empty() || name.chars().count() > 100 || !name.chars().any(char::is_alphanumeric) {
+        return Ok(ctx.redirect_alert("/settings/coverage", "Type the institution's name (up to 100 characters)."));
+    }
+    let added = sqlx::query("INSERT INTO watched_institutions (name) VALUES ($1) ON CONFLICT DO NOTHING")
+        .bind(name)
+        .execute(&st.db)
+        .await?
+        .rows_affected();
+    let msg = if added == 0 { format!("{name} is already on the list.") } else { format!("Watching for {name}.") };
+    Ok(ctx.redirect_notice("/settings/coverage", &msg))
+}
+
+/// Takes an institution off the watch list (its accounts, if any, still show).
+pub async fn unwatch(State(st): State<AppState>, ctx: Ctx, Path(id): Path<i64>) -> Res {
+    sqlx::query("DELETE FROM watched_institutions WHERE id = $1").bind(id).execute(&st.db).await?;
+    Ok(ctx.redirect_notice("/settings/coverage", "Removed from the watch list."))
 }
 
 #[cfg(test)]
@@ -300,23 +346,25 @@ mod tests {
         }
     }
 
-    fn list() -> Vec<ExpectedInstitution> {
-        crate::config::parse_institutions(
-            "Big Broker | broker; Card Co | \\bcard ?co\\b, cardco; Sky Bank | | Savings; Loans | student loan, nelnet; Rival | rival",
-        )
-        .unwrap()
+    fn list() -> Vec<Watched> {
+        ["Big Broker", "Card Co", "Sky Bank", "Nelnet", "Rival", "Chase"].iter().enumerate().map(|(i, n)| Watched::new(i as i64, n)).collect()
     }
 
     #[test]
     fn matches_institutions_by_name() {
         let l = list();
-        let found = |inst: &str, name: &str| match_expected(&l, inst, name).map(|i| l[i].name.as_str());
+        let found = |inst: &str, name: &str| match_watched(&l, inst, name).map(|i| l[i].name.as_str());
         assert_eq!(found("Big Broker LLC", "Individual"), Some("Big Broker"));
-        assert_eq!(found("CardCo", "Rewards"), Some("Card Co"));
-        assert_eq!(found("SKY BANK", "High Yield Savings"), Some("Sky Bank"));
-        assert_eq!(found("Manual", "Nelnet Direct Loan"), Some("Loans"), "a manual account named for it counts");
+        assert_eq!(found("CardCo", "Rewards"), Some("Card Co"), "spaces don't matter");
+        assert_eq!(found("Card-Co.", "Rewards"), Some("Card Co"), "nor punctuation");
+        assert_eq!(found("SKY BANK", "High Yield Savings"), Some("Sky Bank"), "nor case");
+        assert_eq!(found("Manual", "Nelnet Direct Loan"), Some("Nelnet"), "a manual account named for it counts");
         assert_eq!(found("Other Bank", "Savings"), None);
-        assert_eq!(found("Card Coalition", "x"), None, "patterns can use word boundaries");
+        assert_eq!(found("Card Coalition", "x"), None, "whole words only");
+        assert_eq!(found("Purchase Bank", "x"), None, "Chase doesn't match inside Purchase");
+        assert_eq!(Watched::new(1, "  A.B Bank  ").name, "A.B Bank", "names are trimmed");
+        assert!(match_watched(&[Watched::new(1, "A.B")], "AxB Bank", "").is_none(), "a dot is punctuation, not a wildcard");
+        assert!(match_watched(&[Watched::new(1, "A.B")], "A B Bank", "").is_some());
     }
 
     #[test]
@@ -330,7 +378,7 @@ mod tests {
         hysa.txn_count = 0;
         let mut old = facts("Town Credit Union", "Checking", "checking");
         old.balance_date = Some(NaiveDate::from_ymd_opt(2026, 11, 1).unwrap());
-        let mut loan = facts("Loan Servicer", "Student Loan", "loan");
+        let mut loan = facts("Nelnet", "Student Loan", "loan");
         loan.txn_count = 0;
         let mut ira = facts("Big Broker", "Roth IRA", "retirement");
         ira.holdings = 4;
@@ -339,12 +387,13 @@ mod tests {
         assert_eq!(get("Card Co").status, Status::Partial, "card without transactions");
         assert_eq!(get("Town Credit Union").status, Status::Stale);
         assert_eq!(get("Sky Bank").status, Status::Verified, "a HYSA needs only a balance");
-        assert_eq!(get("Loans").status, Status::Verified, "loans need only a balance");
+        assert_eq!(get("Nelnet").status, Status::Verified, "loans need only a balance");
         assert_eq!(get("Big Broker").status, Status::Verified);
         assert_eq!(get("Rival").status, Status::NotLinked);
         let other = get("Other Bank");
-        assert!(!other.expected);
+        assert!(other.watched_id.is_none(), "unwatched institutions are listed too");
         assert_eq!(other.status, Status::Verified);
+        assert_eq!(out[0].status, Status::NotLinked, "problems come first");
         let out = evaluate(&list(), vec![brokerage], today);
         assert_eq!(out.iter().find(|i| i.name == "Big Broker").unwrap().status, Status::Partial, "brokerage without holdings");
     }

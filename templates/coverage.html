@@ -6,10 +6,10 @@
 </header>
 
 <section class="card">
-  {% if expected > 0 %}
-  <p><strong>{{ verified }} of {{ expected }}</strong> expected institutions verified.</p>
+  {% if institutions.is_empty() %}
+  <p>Nothing linked yet. Every institution shows up here on its own once it syncs.</p>
   {% else %}
-  <p>No expected institutions set. List yours in <code>EXPECTED_INSTITUTIONS</code> (in <code>.env</code>, or <code>deploy/production.env</code> on AWS) so any that never came through show up here as <em>Not linked</em>.</p>
+  <p><strong>{{ verified }} of {{ institutions.len() }}</strong> institutions verified.</p>
   {% endif %}
   <p class="muted">Check this right after linking. <em>Verified</em> means every account has a balance from the last {{ crate::web::coverage::STALE_DAYS }} days, card and bank accounts have transactions, and brokerage accounts have holdings. Hidden accounts are left out.</p>
 </section>
@@ -28,9 +28,12 @@
   <div class="spread">
     <div>
       <h2>{{ i.name }}</h2>
-      {% if i.expected %}{% if !i.purpose.is_empty() || !i.likely_source.is_empty() %}<p class="muted">{{ i.purpose }}{% if !i.purpose.is_empty() && !i.likely_source.is_empty() %} · {% endif %}{% if !i.likely_source.is_empty() %}usually via {{ i.likely_source }}{% endif %}</p>{% endif %}{% else %}<p class="muted">Not on your list, but it came through</p>{% endif %}
+      {% if i.watched_id.is_some() %}<p class="muted">On your watch list</p>{% endif %}
     </div>
-    <span class="pill {{ i.status.css() }}">{{ i.status.label() }}</span>
+    <div>
+      <span class="pill {{ i.status.css() }}">{{ i.status.label() }}</span>
+      {% if let Some(id) = i.watched_id %}<form method="post" action="/settings/coverage/watch/{{ id }}/remove" class="inline"><button class="btn small">Stop watching</button></form>{% endif %}
+    </div>
   </div>
   {% if i.accounts.is_empty() %}
     <p class="muted">No accounts yet. Link it in SimpleFIN Bridge (then Sync), add it with Plaid on <a href="/settings/connections">Connections</a>, or create a manual account and <a href="/settings/import">import a CSV</a>.</p>
@@ -59,4 +62,13 @@
   {% endif %}
 </section>
 {% endfor %}
+
+<section class="card">
+  <h2>Watch for an institution</h2>
+  <p class="muted">Institutions show up above on their own once they sync. Add one here only if you're still waiting on it, so it shows as <em>Not linked</em> until it arrives. Capitals, spaces and punctuation don't matter.</p>
+  <form method="post" action="/settings/coverage/watch" class="stack">
+    <input name="name" required maxlength="100" placeholder="e.g. Capital One" autocomplete="off" aria-label="Institution name">
+    <div><button class="btn primary">Watch</button></div>
+  </form>
+</section>
 {% endblock %}

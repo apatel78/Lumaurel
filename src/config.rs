@@ -22,42 +22,6 @@ pub struct Config {
     /// Local development only: DEV_AUTH_BYPASS=1 opens every page without a passkey.
     /// `check` refuses it in production or on any address other than localhost.
     pub dev_auth_bypass: bool,
-    /// EXPECTED_INSTITUTIONS: the institutions you use, so Coverage can show any that haven't come through.
-    pub institutions: Vec<ExpectedInstitution>,
-}
-
-/// One institution you expect to link, and what it should provide.
-#[derive(Clone, Debug)]
-pub struct ExpectedInstitution {
-    pub name: String,
-    /// Matched case-insensitively against each account's institution and name.
-    pub pattern: regex::Regex,
-    pub purpose: String,
-    pub likely_source: String,
-}
-
-/// Reads EXPECTED_INSTITUTIONS: entries separated by `;`, each `Name | match | what it provides | usual source`.
-/// Only the name is required. `match` is a comma-separated list of patterns (any one matching is enough);
-/// without it the name itself is matched (spaces optional).
-pub fn parse_institutions(s: &str) -> Result<Vec<ExpectedInstitution>, String> {
-    let mut out = vec![];
-    for entry in s.split(';').map(str::trim).filter(|e| !e.is_empty()) {
-        let mut f = entry.split('|').map(str::trim);
-        let name = f.next().unwrap_or_default().to_string();
-        if name.is_empty() {
-            return Err(format!("EXPECTED_INSTITUTIONS: \"{entry}\" has no name before the first |"));
-        }
-        let pattern = match f.next().filter(|p| !p.is_empty()) {
-            Some(p) => p.split(',').map(str::trim).filter(|p| !p.is_empty()).collect::<Vec<_>>().join("|"),
-            None => regex::escape(&name).replace(' ', " ?"),
-        };
-        let pattern = regex::Regex::new(&format!("(?i){pattern}"))
-            .map_err(|_| format!("EXPECTED_INSTITUTIONS: the pattern \"{pattern}\" for {name} is not a valid regular expression"))?;
-        let purpose = f.next().unwrap_or_default().to_string();
-        let likely_source = f.next().unwrap_or_default().to_string();
-        out.push(ExpectedInstitution { name, pattern, purpose, likely_source });
-    }
-    Ok(out)
 }
 
 /// Prints settings without their secret values, so a stray `{:?}` can't leak them.
@@ -76,7 +40,6 @@ impl std::fmt::Debug for Config {
             .field("plaid_env", &self.plaid_env)
             .field("plaid_redirect_uri", &self.plaid_redirect_uri)
             .field("dev_auth_bypass", &self.dev_auth_bypass)
-            .field("institutions", &self.institutions.len())
             .finish()
     }
 }
@@ -102,7 +65,6 @@ impl Config {
             plaid_env: env("PLAID_ENV").unwrap_or_else(|| "sandbox".into()),
             plaid_redirect_uri: env("PLAID_REDIRECT_URI"),
             dev_auth_bypass: env("DEV_AUTH_BYPASS").is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true")),
-            institutions: parse_institutions(&env("EXPECTED_INSTITUTIONS").unwrap_or_default())?,
         };
         Ok(cfg)
     }
@@ -154,13 +116,6 @@ impl Config {
             plaid_env: "sandbox".into(),
             plaid_redirect_uri: None,
             dev_auth_bypass: false,
-            // Matches some of the demo bank's institutions, plus one that never links.
-            institutions: parse_institutions(
-                "Chase | chase | Checking and paychecks | SimpleFIN; Marcus | | Savings balance; \
-                 Discover | discover | Credit card spending | SimpleFIN or Plaid; \
-                 Student loans | nelnet, student loan | Student loan balance | SimpleFIN",
-            )
-            .unwrap(),
         }
     }
 
@@ -191,21 +146,7 @@ impl Config {
 
 #[cfg(test)]
 mod tests {
-    use super::{Config, parse_institutions};
-
-    #[test]
-    fn expected_institutions_are_read_from_one_line() {
-        let list = parse_institutions(" Capital One ; Big Card Co | big ?card, bcc | Card spending | Plaid ;; ").unwrap();
-        assert_eq!(list.len(), 2);
-        assert_eq!(list[0].name, "Capital One");
-        assert!(list[0].pattern.is_match("CAPITALONE savings"), "without a pattern the name matches, spaces optional");
-        assert!(list[1].pattern.is_match("BigCard Co"));
-        assert!(list[1].pattern.is_match("BCC rewards"), "any pattern in the comma list matches");
-        assert_eq!((list[1].purpose.as_str(), list[1].likely_source.as_str()), ("Card spending", "Plaid"));
-        assert!(parse_institutions("").unwrap().is_empty());
-        assert!(parse_institutions("| nope").is_err(), "a name is required");
-        assert!(parse_institutions("Bad | (unclosed").is_err(), "a broken pattern stops startup with a message");
-    }
+    use super::Config;
 
     #[test]
     fn sign_in_bypass_is_refused_outside_local_development() {

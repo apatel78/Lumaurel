@@ -1036,21 +1036,38 @@ async fn a_vanished_pending_charge_is_archived_not_lost(db: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn coverage_lists_every_expected_institution_and_what_arrived(db: PgPool) {
+async fn coverage_lists_what_arrived_and_watched_institutions(db: PgPool) {
     let a = signed_in_with_bank(db).await;
+    // With nothing watched, every institution that synced is listed on its own.
     let r = a.get("/settings/coverage").await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
-    // The expected list comes from EXPECTED_INSTITUTIONS (Config::for_tests).
-    for name in ["Chase", "Marcus", "Discover", "Student loans"] {
-        assert!(r.body.contains(name), "coverage mentions {name}");
-    }
-    assert!(r.body.contains("expected institutions verified"));
-    assert!(r.body.contains("Not linked"), "the student loans never linked");
-    assert!(r.body.contains("Verified"));
-    // Each account the fake bank produced appears with its source.
+    assert!(r.body.contains("Wealthfront"), "synced institutions show without being listed");
+    assert!(r.body.contains("institutions verified"));
+    const NOT_LINKED: &str = r#"pill danger">Not linked"#;
+    assert!(!r.body.contains(NOT_LINKED));
     let accounts: i64 = a.scalar("SELECT count(*) FROM accounts WHERE NOT hidden").await;
     assert!(accounts > 0);
-    assert!(r.body.matches("simplefin").count() >= accounts as usize);
+    assert!(r.body.matches("simplefin").count() >= accounts as usize, "each account appears with its source");
+
+    // Watching one that never linked shows it as missing; duplicates are ignored.
+    let r = a.post_form("/settings/coverage/watch", &[("name", "Nelnet Student Loans".to_string())]).await;
+    assert_eq!(r.location(), "/settings/coverage");
+    a.post_form("/settings/coverage/watch", &[("name", " nelnet student loans ".to_string())]).await;
+    assert_eq!(a.scalar::<i64>("SELECT count(*) FROM watched_institutions").await, 1);
+    let r = a.post_form("/settings/coverage/watch", &[("name", "  ".to_string())]).await;
+    assert_eq!(r.location(), "/settings/coverage");
+    assert_eq!(a.scalar::<i64>("SELECT count(*) FROM watched_institutions").await, 1, "a blank name is refused");
+    let body = a.get("/settings/coverage").await.body;
+    assert!(body.contains("Nelnet Student Loans") && body.contains(NOT_LINKED));
+
+    // Watching one that did sync groups its accounts under the watched name.
+    a.post_form("/settings/coverage/watch", &[("name", "wealth front".to_string())]).await;
+    let body = a.get("/settings/coverage").await.body;
+    assert!(body.contains("On your watch list"));
+
+    let id: i64 = a.scalar("SELECT id FROM watched_institutions WHERE name = 'Nelnet Student Loans'").await;
+    a.post_form(&format!("/settings/coverage/watch/{id}/remove"), &[]).await;
+    assert!(!a.get("/settings/coverage").await.body.contains(NOT_LINKED), "removed from the list");
 }
 
 #[sqlx::test(migrations = "./migrations")]
