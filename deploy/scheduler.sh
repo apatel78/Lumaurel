@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Creates (or updates) the EventBridge schedule that syncs once a day.
 #
-#   deploy/scheduler.sh                                  # daily at 07:15 in APP_TIMEZONE
-#   SCHEDULE="cron(15 7,19 * * ? *)" deploy/scheduler.sh   # twice a day instead
+#   deploy/scheduler.sh                                  # daily at 03:00 in APP_TIMEZONE
+#   SCHEDULE="cron(0 3,15 * * ? *)" deploy/scheduler.sh    # twice a day instead
 #   deploy/scheduler.sh --run                            # sync now (to test)
 #
 # The schedule calls the function directly with {"task":"sync"}. AWS IAM decides who
@@ -31,7 +31,7 @@ fi
 [ -f "$LOCAL_ENV" ] || die "$LOCAL_ENV not found"
 TZ_NAME="$({ grep -E '^APP_TIMEZONE=' "$LOCAL_ENV" || true; } | tail -n1 | cut -d= -f2-)"
 TZ_NAME="${TZ_NAME:-America/New_York}"
-SCHEDULE="${SCHEDULE:-cron(15 7 * * ? *)}"
+SCHEDULE="${SCHEDULE:-cron(0 3 * * ? *)}"
 ARN="$(aws lambda get-alias --function-name "$NAME" --name live --query AliasArn --output text)" || die "deploy the app first: deploy/deploy.sh"
 ACCOUNT="$(aws sts get-caller-identity --query Account --output text)"
 
