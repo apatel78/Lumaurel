@@ -30,11 +30,14 @@ WebAuthn passkeys · AWS Lambda, EventBridge Scheduler, SSM Parameter Store
 Fork the repo, then install Rust, Node 22+, Docker and OpenSSL
 (`brew install openssl@3 pkg-config`).
 
-**Run it locally:**
+**Run it locally.** First create your `.env` file from the example and fill it
+in. Each setting has a one-line comment saying what to put. At minimum, set
+`SECRET_KEY_BASE`, `ENCRYPTION_KEY` and `SETUP_TOKEN` by running the `openssl`
+command shown next to each one and pasting its output after the `=`.
 
 ```bash
+cp .env.example .env                       # then open .env and fill it in
 docker compose up -d                       # Postgres on localhost:5432
-cp .env.example .env                       # fill in the keys; each line explains itself
 (cd web && npm ci && npm run build)
 cargo run -- demo-data                     # optional: a year of fake accounts
 cargo run                                  # http://localhost:3000
@@ -44,10 +47,14 @@ Open `http://localhost:3000/setup?token=YOUR_SETUP_TOKEN` to create your
 passkey.
 
 **Deploy to AWS.** This needs the AWS CLI v2 (signed in), jq, and a Postgres
-database such as Neon's free plan.
+database such as Neon's free plan. Production uses its own settings file:
+create `deploy/production.env` from its example and fill it in the same way.
+It needs your database's connection string and new random values (don't reuse
+your local ones). Leave `APP_URL` blank, since the first deploy fills it in.
+Both `.env` and `deploy/production.env` are gitignored; never commit them.
 
 ```bash
-cp deploy/production.env.example deploy/production.env   # fill in; leave APP_URL blank
+cp deploy/production.env.example deploy/production.env   # then open it and fill it in
 deploy/deploy.sh                                         # prints your app's URL
 deploy/scheduler.sh                                      # turns on the daily sync
 ```
