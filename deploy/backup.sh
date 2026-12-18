@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Encrypted database backup to your Mac (complements the GitHub Actions backup).
 #   deploy/backup.sh                 # writes ~/lumaurel-backups/lumaurel-YYYY-MM-DD.dump.age
-# Needs: brew install postgresql@17 age, and an age key (age-keygen -o ~/lumaurel-backup-key.txt).
+# Needs: brew install postgresql@18 age (and put its bin on PATH), and an age key (age-keygen -o ~/lumaurel-backup-key.txt).
 # Reads DATABASE_URL from deploy/production.env and AGE_RECIPIENT from the environment
 # (or derives it from ~/lumaurel-backup-key.txt).
 set -euo pipefail

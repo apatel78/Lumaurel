@@ -38,3 +38,5 @@ web/playwright-report/
 # Notes stay local: the README is the only Markdown file in the repo
 *.md
 !/README.md
+.neon
+node_modules/

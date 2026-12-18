@@ -29,7 +29,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  PG_IMAGE: postgres:17-alpine
+  PG_IMAGE: postgres:18-alpine
 
 jobs:
   backup:
@@ -125,7 +125,7 @@ jobs:
     timeout-minutes: 20
     services:
       postgres:
-        image: postgres:17-alpine
+        image: postgres:18-alpine
         env:
           POSTGRES_USER: restore
           POSTGRES_PASSWORD: restore
