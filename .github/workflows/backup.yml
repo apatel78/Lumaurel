@@ -70,7 +70,8 @@ jobs:
           file="lumaurel-$(date -u +%Y-%m-%d).dump.age"
           # pg_dump runs in a container so its version matches or exceeds the server's.
           # Its output goes straight into age; no plaintext dump touches the disk.
-          docker run --rm -e PGURL="$BACKUP_DATABASE_URL" "$PG_IMAGE" \
+          # PGSSLROOTCERT=system: sslmode=verify-full checks the server against the image's trusted roots.
+          docker run --rm -e PGURL="$BACKUP_DATABASE_URL" -e PGSSLROOTCERT=system "$PG_IMAGE" \
             sh -c 'pg_dump --format=custom --no-owner --no-privileges "$PGURL"' \
             | age --recipient "$AGE_RECIPIENT" --output "$file"
           size=$(stat -c %s "$file")
