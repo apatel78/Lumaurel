@@ -53,6 +53,9 @@ ACCOUNT="$(aws sts get-caller-identity --query Account --output text)" || die "n
 echo "==> AWS account $ACCOUNT, region $AWS_REGION, function $NAME"
 
 if aws lambda get-function --function-name "$NAME" >/dev/null 2>&1; then EXISTS=1; else EXISTS=; fi
+if [ -n "$EXISTS" ] && [ "$(aws lambda get-function-concurrency --function-name "$NAME" --query ReservedConcurrentExecutions --output text 2>/dev/null)" = "0" ]; then
+  die "the app is turned off (spending kill switch or --stop). Check deploy/killswitch.sh --status, then deploy/killswitch.sh --restore"
+fi
 if [ "$MODE" = "--env-only" ]; then
   [ -n "$EXISTS" ] || die "nothing is deployed yet. Run deploy/deploy.sh first"
 else
