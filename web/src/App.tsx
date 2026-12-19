@@ -283,7 +283,7 @@ export default function App() {
         {body}
       </main>
       {toast && (
-        <div className="toast" role="status">
+        <div className="app-toast" role="status">
           {toast}
         </div>
       )}
