@@ -87,7 +87,7 @@ fn wrap(r: Result<Value, PostError>) -> Result<Value, String> {
 }
 
 /// A Link token for adding an institution, or with a connection for update mode (sign in again).
-pub async fn create_link_token(db: &PgPool, cfg: &Config, http: &dyn Http, connection_id: Option<Uuid>, purpose: &str) -> Result<String, String> {
+pub async fn create_link_token(db: &PgPool, cfg: &Config, http: &dyn Http, connection_id: Option<Uuid>) -> Result<String, String> {
     require_plaid(cfg)?;
     let mut body = json!({ "client_name": "Lumaurel", "language": "en", "country_codes": ["US"], "user": { "client_user_id": "owner" } });
     if let Some(uri) = &cfg.plaid_redirect_uri {
@@ -101,10 +101,12 @@ pub async fn create_link_token(db: &PgPool, cfg: &Config, http: &dyn Http, conne
             .map_err(|e| e.to_string())?
             .ok_or("Connection not found")?;
         body["access_token"] = json!(read_item(cfg, &secret)?.access_token);
+        // Update mode with account selection: pick more accounts at the institution (and sign in
+        // again if Plaid needs it).
+        body["update"] = json!({ "account_selection_enabled": true });
     } else {
-        let (required, optional) = plaid::link_products(purpose);
-        body["products"] = json!(required);
-        body["optional_products"] = json!(optional);
+        body["products"] = json!(plaid::LINK_REQUIRED);
+        body["optional_products"] = json!(plaid::LINK_OPTIONAL);
         body["transactions"] = json!({ "days_requested": 730 });
     }
     let r = wrap(plaid::post(cfg, http, "/link/token/create", body).await)?;
@@ -112,14 +114,13 @@ pub async fn create_link_token(db: &PgPool, cfg: &Config, http: &dyn Http, conne
 }
 
 /// Exchanges Link's public token and stores the access token encrypted.
-pub async fn connect_plaid(db: &PgPool, cfg: &Config, http: &dyn Http, public_token: &str, institution: &str, purpose: &str) -> Result<Uuid, String> {
+pub async fn connect_plaid(db: &PgPool, cfg: &Config, http: &dyn Http, public_token: &str, institution: &str) -> Result<Uuid, String> {
     require_plaid(cfg)?;
     let r = wrap(plaid::post(cfg, http, "/item/public_token/exchange", json!({ "public_token": public_token })).await)?;
     let item = Item {
         access_token: r["access_token"].as_str().unwrap_or("").to_string(),
         item_id: r["item_id"].as_str().unwrap_or("").to_string(),
         institution: institution.to_string(),
-        purpose: purpose.to_string(),
     };
     let enc = secret_box::encrypt(cfg.encryption_key.as_deref(), &serde_json::to_string(&item).unwrap(), secret_box::AAD_PLAID)?;
     sqlx::query_scalar("INSERT INTO connections (provider, label, secret_encrypted) VALUES ('plaid', $1, $2) RETURNING id")

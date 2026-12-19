@@ -22,7 +22,7 @@
     {% endif %}
     {% if c.plaid %}
       <div data-plaid data-token-url="/settings/connections/plaid_link_token" data-done-url="/settings/connections/{{ c.id }}/reconnected" data-connection="{{ c.id }}">
-        <button class="btn small" data-plaid-open>Reconnect</button>
+        <button class="btn small" data-plaid-open>Add more accounts</button>
         <p class="danger" data-plaid-error></p>
       </div>
     {% endif %}
@@ -42,12 +42,10 @@
 <section class="card">
   <h2>Add an institution with Plaid</h2>
   {% if plaid %}
-    <p class="muted">For institutions SimpleFIN can't reach. Plaid {{ plaid_env }}. Pick what you're linking: Plaid only lists institutions that support it.</p>
+    <p class="muted">For institutions SimpleFIN can't reach: banks, cards, brokerages, HSAs and student loans. Plaid {{ plaid_env }}. Holdings and loan details come along wherever the institution offers them.</p>
     <div data-plaid data-token-url="/settings/connections/plaid_link_token" data-done-url="/settings/connections/plaid_exchange">
-      <div class="row" style="flex-wrap:wrap;gap:8px">
-        <button class="btn" data-plaid-open data-purpose="loans">Student loan</button>
-        <button class="btn" data-plaid-open data-purpose="investments">HSA or investments</button>
-        <button class="btn" data-plaid-open data-purpose="bank">Bank or card</button>
+      <div class="row">
+        <button class="btn" data-plaid-open>Connect with Plaid</button>
       </div>
       <p class="danger" data-plaid-error></p>
     </div>
