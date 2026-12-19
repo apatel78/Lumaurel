@@ -45,7 +45,11 @@ if ! aws iam get-open-id-connect-provider --open-id-connect-provider-arn "$PROVI
 fi
 
 # ---- AWS: the role, usable only by this repo's production environment ----
-TRUST="$(jq -nc --arg p "$PROVIDER" --arg sub "repo:$REPO:environment:$ENVIRONMENT" '{Version:"2012-10-17",Statement:[{
+# GitHub names the repo in its sign-in token either by name ("repo:owner/name") or, for repos
+# using immutable subjects, by name and permanent IDs ("repo:owner@id/name@id"). Ask which.
+PREFIX="$(gh api "repos/$REPO/actions/oidc/customization/sub" -q '.sub_claim_prefix // empty' 2>/dev/null || true)"
+PREFIX="${PREFIX:-repo:$REPO}"
+TRUST="$(jq -nc --arg p "$PROVIDER" --arg sub "$PREFIX:environment:$ENVIRONMENT" '{Version:"2012-10-17",Statement:[{
   Effect:"Allow",Principal:{Federated:$p},Action:"sts:AssumeRoleWithWebIdentity",
   Condition:{StringEquals:{"token.actions.githubusercontent.com:aud":"sts.amazonaws.com","token.actions.githubusercontent.com:sub":$sub}}}]}')"
 if aws iam get-role --role-name "$ROLE" >/dev/null 2>&1; then

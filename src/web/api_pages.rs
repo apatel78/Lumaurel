@@ -262,6 +262,8 @@ fn account_json(a: &Account, now: chrono::DateTime<chrono::Utc>) -> Value {
         "type_label": a.type_label(), "group": a.group(), "group_label": models::group_label(a.group()), "balance_cents": a.display_cents(),
         "balance_date": a.balance_date, "is_manual": a.is_manual, "hidden": a.hidden, "include_in_spending": a.include_in_spending,
         "stale": a.stale(now), "last_new_data_at": a.last_new_data_at,
+        "source": a.provider.as_deref().map(models::provider_label).unwrap_or(if a.is_manual { "Manual" } else { "Disconnected" }),
+        "duplicate_of": a.duplicate_of,
     })
 }
 
@@ -308,7 +310,14 @@ pub async fn accounts(State(st): State<AppState>, ctx: Ctx) -> Res {
     let last_sync = last_sync_success(&mut conn).await?;
     Ok(Json(json!({
         "groups": groups,
-        "hidden": all.iter().filter(|a| a.hidden).map(|a| account_json(a, now)).collect::<Vec<_>>(),
+        "hidden": all.iter().filter(|a| a.hidden && a.duplicate_of.is_none()).map(|a| account_json(a, now)).collect::<Vec<_>>(),
+        // Second copies of an account (the same account through two sources), each with the copy that counts.
+        "duplicates": all.iter().filter_map(|a| {
+            let kept = all.iter().find(|k| Some(k.id) == a.duplicate_of)?;
+            let mut v = account_json(a, now);
+            v["kept"] = account_json(kept, now);
+            Some(v)
+        }).collect::<Vec<_>>(),
         "types": types_json(),
         "last_sync_label": ui::time_label(last_sync, ctx.tz),
         "today": ctx.today,

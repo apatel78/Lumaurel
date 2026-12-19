@@ -235,6 +235,34 @@ export function AccountsPage({ version, run }: PageProps) {
           </section>
         ))}
       </div>
+      {!editing && d.duplicates.length > 0 && (
+        <section className="card">
+          <h2>Seen through two sources</h2>
+          <p className="hint" style={{ marginTop: -8 }}>
+            These accounts arrive through more than one source. Each is counted once, using the copy with more data; the other copy is left out of every total.
+          </p>
+          <ul className="rec-list">
+            {d.duplicates.map((x) => (
+              <li key={x.id} className="rec">
+                <div className="grow">
+                  <div className="t">{x.kept.name}</div>
+                  <div className="s">
+                    Counting the {x.kept.source} copy. Also from {x.source} as “{x.name}”{x.balance_cents == null ? "" : ` (${money(x.balance_cents)})`}, not counted.
+                  </div>
+                </div>
+                <div className="btn-row">
+                  <button className="btn-ghost" onClick={() => run(api.useThisCopy(x.id))}>
+                    Count the {x.source} copy instead
+                  </button>
+                  <button className="btn-ghost" onClick={() => run(api.notADuplicate(x.id))}>
+                    Not a duplicate
+                  </button>
+                </div>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
       {!editing && d.hidden.length > 0 && (
         <section className="card">
           <button className="link-btn" onClick={() => setShowHidden((s) => !s)}>
@@ -318,10 +346,14 @@ export function AccountPage({ id, o, version, run }: PageProps & { id: string })
               <input type="checkbox" checked={f.include_in_spending} onChange={(e) => setF({ ...f, include_in_spending: e.target.checked })} />
               Count its purchases as spending
             </label>
-            <label className="check">
-              <input type="checkbox" checked={f.hidden} onChange={(e) => setF({ ...f, hidden: e.target.checked })} />
-              Hide it (leaves totals and lists)
-            </label>
+            {a.duplicate_of ? (
+              <p className="hint">This is a second copy of another account (it arrives through two sources), so it stays hidden and isn't counted. Change that on the Accounts page.</p>
+            ) : (
+              <label className="check">
+                <input type="checkbox" checked={f.hidden} onChange={(e) => setF({ ...f, hidden: e.target.checked })} />
+                Hide it (leaves totals and lists)
+              </label>
+            )}
             <div className="btn-row">
               <button className="btn-accent">Save</button>
             </div>

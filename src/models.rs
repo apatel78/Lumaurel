@@ -38,6 +38,15 @@ pub fn group_of(t: &str) -> &'static str {
     }
 }
 
+/// How a data source is shown: "simplefin" -> "SimpleFIN".
+pub fn provider_label(p: &str) -> &'static str {
+    match p {
+        "simplefin" => "SimpleFIN",
+        "plaid" => "Plaid",
+        _ => "Other",
+    }
+}
+
 pub fn group_label(g: &str) -> &'static str {
     match g {
         "cash" => "Cash",
@@ -116,12 +125,17 @@ pub struct Account {
     pub balance_cents: Option<i64>,
     pub balance_date: Option<NaiveDate>,
     pub extra: Option<serde_json::Value>,
+    /// Set when this is a second copy of another account (see sync::dedupe); always hidden.
+    pub duplicate_of: Option<Uuid>,
+    /// "simplefin", "plaid", or None for manual accounts.
+    pub provider: Option<String>,
 }
 
 const ACCOUNT_SELECT: &str = "SELECT a.id, a.connection_id, a.institution, a.source_name, a.display_name, a.account_type, a.type_locked,
     a.is_manual, a.hidden, a.include_in_spending, a.display_order, a.last_new_data_at, l.balance_cents, l.as_of_date AS balance_date,
-    a.extra
+    a.extra, a.duplicate_of, c.provider
   FROM accounts a
+  LEFT JOIN connections c ON c.id = a.connection_id
   LEFT JOIN LATERAL (SELECT balance_cents, as_of_date FROM balance_snapshots b WHERE b.account_id = a.id
     ORDER BY as_of_date DESC LIMIT 1) l ON true";
 

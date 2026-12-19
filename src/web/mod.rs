@@ -39,6 +39,8 @@ pub fn router(st: AppState, static_dir: &str) -> Router {
         .route("/accounts", get(to_app("accounts")).post(accounts::create))
         .route("/accounts/{id}", get(to_app_id("accounts")).post(accounts::update))
         .route("/accounts/{id}/balances", post(accounts::balances))
+        .route("/accounts/{id}/duplicate/swap", post(accounts::use_this_copy))
+        .route("/accounts/{id}/duplicate/separate", post(accounts::not_a_duplicate))
         .route("/investments", get(to_app("investments")))
         .route("/hsa", get(to_app("hsa")))
         .route("/loans", get(to_app("loans")))

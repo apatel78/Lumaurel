@@ -95,6 +95,10 @@ pub async fn update(State(st): State<AppState>, ctx: Ctx, Path(id): Path<Uuid>, 
         return Ok(ctx.redirect_alert(&to, "Unknown account type"));
     }
     let display = if name.is_empty() || name == a.source_name { None } else { Some(name) };
+    let hidden = f.hidden.as_deref() == Some("1");
+    if a.duplicate_of.is_some() && !hidden {
+        return Ok(ctx.redirect_alert(&to, "This is a second copy of another account, so it stays hidden to avoid counting it twice. Use \"Count this copy instead\" or \"Not a duplicate\" on the Accounts page."));
+    }
     sqlx::query(
         "UPDATE accounts SET display_name = $2, account_type = $3, type_locked = type_locked OR $3 <> account_type, hidden = $4, include_in_spending = $5
          WHERE id = $1",
@@ -102,7 +106,7 @@ pub async fn update(State(st): State<AppState>, ctx: Ctx, Path(id): Path<Uuid>, 
     .bind(id)
     .bind(display)
     .bind(&t)
-    .bind(f.hidden.as_deref() == Some("1"))
+    .bind(hidden)
     .bind(f.include_in_spending.as_deref() == Some("1"))
     .execute(&mut *conn)
     .await?;
@@ -170,6 +174,21 @@ pub async fn arrange(State(st): State<AppState>, ctx: Ctx, axum::Json(b): axum::
     .await?;
     tx.commit().await?;
     Ok(ctx.redirect_notice("/accounts", "Accounts saved."))
+}
+
+/// POST /accounts/{id}/duplicate/swap: count this copy instead of the one it duplicates.
+pub async fn use_this_copy(State(st): State<AppState>, ctx: Ctx, Path(id): Path<Uuid>) -> Res {
+    let mut tx = st.db.begin().await?;
+    let ok = crate::sync::dedupe::swap(&mut tx, id).await?;
+    tx.commit().await?;
+    Ok(if ok { ctx.redirect_notice("/accounts", "Now counting this copy; the other one is hidden.") } else { ctx.redirect_alert("/accounts", "That account isn't a duplicate.") })
+}
+
+/// POST /accounts/{id}/duplicate/separate: they're different accounts after all.
+pub async fn not_a_duplicate(State(st): State<AppState>, ctx: Ctx, Path(id): Path<Uuid>) -> Res {
+    let mut conn = st.db.acquire().await?;
+    let ok = crate::sync::dedupe::separate(&mut conn, id).await?;
+    Ok(if ok { ctx.redirect_notice("/accounts", "Shown as its own account, and it won't be matched again.") } else { ctx.redirect_alert("/accounts", "That account isn't a duplicate.") })
 }
 
 #[derive(Deserialize)]
