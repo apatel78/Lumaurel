@@ -663,9 +663,6 @@ async fn categories_can_be_added_renamed_and_archived_from_the_app(db: PgPool) {
     a.post_api(&format!("/settings/categories/{pets}/archive"), &[("archived", "0".into())]).await;
     assert!(a.get_api("/api/v1/overview").await["categories"].as_array().unwrap().iter().any(|c| c["id"] == pets));
 
-    let transfer = a.category_id("Transfer").await;
-    let r = a.post_api(&format!("/settings/categories/{transfer}/archive"), &[("archived", "1".into())]).await;
-    assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY);
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -1412,4 +1409,96 @@ async fn settings_pages_use_the_apps_sidebar_and_a_back_arrow(db: PgPool) {
     assert_eq!(side["accounts"], o["accounts"]);
     assert_eq!(side["uncategorized"], o["uncategorized"]);
     assert_eq!(side["last_sync_label"], o["last_sync_label"]);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn archived_categories_can_be_deleted_and_transfer_is_built_in(db: PgPool) {
+    let a = signed_in_with_bank(db).await;
+    let cat = |key: &'static str| {
+        let db = a.state.db.clone();
+        async move { sqlx::query_scalar::<_, i64>("SELECT id FROM categories WHERE key = $1").bind(key).fetch_one(&db).await.unwrap() }
+    };
+    let (dining, gifts, transfer) = (cat("dining").await, cat("gifts").await, cat("transfer").await);
+    // Re-runs categorization (archiving and restoring another category does that).
+    let reclassify = || async {
+        a.post_api(&format!("/settings/categories/{gifts}/archive"), &[("archived", "1".into())]).await;
+        a.post_api(&format!("/settings/categories/{gifts}/archive"), &[("archived", "0".into())]).await;
+    };
+    let txn_cat = |id: Uuid| {
+        let db = a.state.db.clone();
+        async move { sqlx::query_as::<_, (Option<i64>, String)>("SELECT category_id, kind FROM transactions WHERE id = $1").bind(id).fetch_one(&db).await.unwrap() }
+    };
+    let coffee: Uuid =
+        sqlx::query_scalar("SELECT id FROM transactions WHERE category_id = $1 AND NOT category_locked LIMIT 1").bind(dining).fetch_one(&a.state.db).await.unwrap();
+    let (pay, card): (Uuid, Uuid) = sqlx::query_as(
+        "SELECT x.id, y.id FROM transactions x JOIN transactions y ON y.transfer_group_id = x.transfer_group_id AND y.id <> x.id
+         WHERE x.category_id = $1 AND NOT x.category_locked AND NOT y.category_locked LIMIT 1",
+    )
+    .bind(transfer)
+    .fetch_one(&a.state.db)
+    .await
+    .unwrap();
+
+    // Only archived categories can be deleted.
+    assert_eq!(a.post_api(&format!("/settings/categories/{dining}/delete"), &[]).await.status, StatusCode::UNPROCESSABLE_ENTITY);
+
+    // Archived: past transactions keep it, new ones don't get it.
+    a.post_api(&format!("/settings/categories/{dining}/archive"), &[("archived", "1".into())]).await;
+    assert_eq!(txn_cat(coffee).await.0, Some(dining), "past transactions keep an archived category");
+    sqlx::query("UPDATE transactions SET category_id = NULL WHERE id = $1").bind(coffee).execute(&a.state.db).await.unwrap();
+    reclassify().await;
+    assert_ne!(txn_cat(coffee).await.0, Some(dining), "a new transaction isn't filed into an archived category");
+
+    // Deleting it: gone, its transactions re-filed.
+    sqlx::query("UPDATE transactions SET category_id = $2, category_locked = true WHERE id = $1").bind(coffee).bind(dining).execute(&a.state.db).await.unwrap();
+    let r = a.post_api(&format!("/settings/categories/{dining}/delete"), &[]).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert!(sqlx::query("SELECT 1 FROM categories WHERE id = $1").bind(dining).fetch_optional(&a.state.db).await.unwrap().is_none());
+    let unlocked: bool = sqlx::query_scalar("SELECT NOT category_locked FROM transactions WHERE id = $1").bind(coffee).fetch_one(&a.state.db).await.unwrap();
+    assert!(unlocked && txn_cat(coffee).await.0 != Some(dining));
+
+    // Transfer is built in: it can't be archived or deleted, and categories can't be transfers.
+    for path in [format!("/settings/categories/{transfer}/archive"), format!("/settings/categories/{transfer}/delete")] {
+        assert_eq!(a.post_api(&path, &[("archived", "1".into())]).await.status, StatusCode::UNPROCESSABLE_ENTITY, "{path}");
+    }
+    assert_eq!(txn_cat(pay).await, (Some(transfer), "transfer".into()));
+    let r = a.post_api("/settings/categories", &[("name", "Moves".into()), ("kind", "transfer".into()), ("color", "#94a3b8".into())]).await;
+    assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY);
+    // Transfers are still found automatically.
+    sqlx::query("UPDATE transactions SET category_id = NULL, kind = 'expense', transfer_group_id = NULL WHERE id = ANY($1)").bind(vec![pay, card]).execute(&a.state.db).await.unwrap();
+    reclassify().await;
+    assert_eq!(txn_cat(pay).await, (Some(transfer), "transfer".into()));
+    assert_eq!(txn_cat(card).await, (Some(transfer), "transfer".into()));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn categories_can_have_an_emoji(db: PgPool) {
+    let a = signed_in_with_bank(db).await;
+    let r = a.post_api("/settings/categories", &[("name", "Pets".into()), ("kind", "expense".into()), ("color", "#22aa66".into()), ("icon", " 🐶 ".into())]).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let pets = a.category_id("Pets").await;
+    let icon = |a: &App| {
+        let db = a.state.db.clone();
+        async move { sqlx::query_scalar::<_, Option<String>>("SELECT icon FROM categories WHERE id = $1").bind(pets).fetch_one(&db).await.unwrap() }
+    };
+    assert_eq!(icon(&a).await.as_deref(), Some("🐶"), "trimmed and saved");
+    let o = a.get_api("/api/v1/overview").await;
+    assert_eq!(o["categories"].as_array().unwrap().iter().find(|c| c["id"] == pets).unwrap()["icon"], "🐶", "sent to the app");
+
+    // Joined emoji (family, flags) fit; words and long text don't.
+    let save = |icon: &'static str| {
+        let a = &a;
+        async move { a.post_api(&format!("/settings/categories/{pets}"), &[("name", "Pets".into()), ("color", "#22aa66".into()), ("icon", icon.into())]).await }
+    };
+    assert_eq!(save("👨‍👩‍👧").await.status, StatusCode::OK);
+    assert_eq!(icon(&a).await.as_deref(), Some("👨‍👩‍👧"));
+    assert_eq!(save("my dog").await.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(save("abcdefghijklmnop").await.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(icon(&a).await.as_deref(), Some("👨‍👩‍👧"), "a bad icon changes nothing");
+    // Blank clears it; leaving the field out keeps it.
+    save("🐱").await;
+    a.post_api(&format!("/settings/categories/{pets}"), &[("name", "Pets".into()), ("color", "#22aa66".into())]).await;
+    assert_eq!(icon(&a).await.as_deref(), Some("🐱"));
+    save("").await;
+    assert_eq!(icon(&a).await, None);
 }

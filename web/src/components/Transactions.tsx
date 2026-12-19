@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react"
+import { CategoryMark, categoryLabel } from "./CategoryMark"
 import { api, type Account, type Category, type Trip, type Txn, type TxnPage } from "../api"
-import { categoryColor, money, shortDate, signed } from "../format"
+import { money, shortDate, signed } from "../format"
 import { TxnPanel } from "./TxnPanel"
 
 type Show = "all" | "review" | "pending"
@@ -23,7 +24,7 @@ export function CategoryPill({ t, cats }: { t: Txn; cats: Category[] }) {
   if (!cat) return <span className="pill-empty">{t.needs_review ? "Choose category" : "No category"}</span>
   return (
     <span className="pill">
-      <span className="dot" style={{ background: categoryColor(cat) }} />
+      <CategoryMark c={cat} />
       {cat.name}
     </span>
   )
@@ -41,7 +42,7 @@ export function CategorySelect({ cats, value, onChange, label, placeholder = "Ch
             .filter((c) => c.kind === kind)
             .map((c) => (
               <option key={c.id} value={c.id}>
-                {c.name}
+                {categoryLabel(c)}
               </option>
             ))}
         </optgroup>

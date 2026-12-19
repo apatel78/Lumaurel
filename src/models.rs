@@ -208,6 +208,8 @@ pub struct Category {
     pub name: String,
     pub kind: String,
     pub color: String,
+    /// An emoji or symbol shown in place of the color dot.
+    pub icon: Option<String>,
     pub archived: bool,
     pub sort_order: i32,
 }
@@ -215,7 +217,7 @@ pub struct Category {
 impl Category {
     pub async fn all(db: &mut PgConnection) -> sqlx::Result<Vec<Category>> {
         sqlx::query_as(
-            "SELECT id, key, name, kind, color, archived, sort_order FROM categories
+            "SELECT id, key, name, kind, color, icon, archived, sort_order FROM categories
              ORDER BY CASE kind WHEN 'expense' THEN 0 WHEN 'income' THEN 1 ELSE 2 END, sort_order, name",
         )
         .fetch_all(db)
@@ -227,7 +229,7 @@ impl Category {
     }
 
     pub async fn find(db: &mut PgConnection, id: i64) -> sqlx::Result<Option<Category>> {
-        sqlx::query_as("SELECT id, key, name, kind, color, archived, sort_order FROM categories WHERE id = $1").bind(id).fetch_optional(db).await
+        sqlx::query_as("SELECT id, key, name, kind, color, icon, archived, sort_order FROM categories WHERE id = $1").bind(id).fetch_optional(db).await
     }
 }
 

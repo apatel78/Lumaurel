@@ -162,7 +162,7 @@ pub async fn overview(State(st): State<AppState>, ctx: Ctx, Query(q): Query<Over
             id: a.id, name: a.name(), institution: Some(a.institution.clone()).filter(|s| !s.is_empty()), group: a.group(),
             group_label: crate::models::group_label(a.group()), type_label: a.type_label(), balance_cents: a.display_cents(), stale: a.stale(chrono::Utc::now()),
         }).collect::<Vec<_>>(),
-        "categories": cats.iter().filter(|c| !c.archived).map(|c| json!({ "id": c.id, "key": c.key, "name": c.name, "kind": c.kind, "color": c.color })).collect::<Vec<_>>(),
+        "categories": cats.iter().filter(|c| !c.archived).map(|c| json!({ "id": c.id, "key": c.key, "name": c.name, "kind": c.kind, "color": c.color, "icon": c.icon })).collect::<Vec<_>>(),
         "net_worth": net_worth.iter().map(|(d, c)| json!([d, c])).collect::<Vec<_>>(),
         "investments": investments,
         "upcoming": upcoming,

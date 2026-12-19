@@ -89,7 +89,7 @@ pub async fn spending_category(State(st): State<AppState>, ctx: Ctx, Path(id): P
     let params = Params { category: Some(c.id.to_string()), from: Some(month.to_string()), to: Some(month_end(month).to_string()), ..Default::default() };
     let (rows, more) = Search::new(&params).rows(&mut conn).await?;
     Ok(Json(json!({
-        "category": { "id": c.id, "key": c.key, "name": c.name, "kind": c.kind, "color": c.color },
+        "category": { "id": c.id, "key": c.key, "name": c.name, "kind": c.kind, "color": c.color, "icon": c.icon },
         "month": month_json(month, ctx.today),
         "spent_cents": trend.last().map(|t| t.1).unwrap_or(0),
         "limit_cents": limit,
@@ -365,7 +365,7 @@ pub async fn categories(State(st): State<AppState>) -> Res {
     let rules: HashMap<i64, i64> =
         sqlx::query_as::<_, (i64, i64)>("SELECT set_category_id, count(*) FROM category_rules GROUP BY 1").fetch_all(&mut *conn).await?.into_iter().collect();
     Ok(Json(json!({
-        "categories": cats.iter().map(|c| json!({ "id": c.id, "key": c.key, "name": c.name, "kind": c.kind, "color": c.color, "archived": c.archived,
+        "categories": cats.iter().map(|c| json!({ "id": c.id, "key": c.key, "name": c.name, "kind": c.kind, "color": c.color, "icon": c.icon, "archived": c.archived,
             "txn_count": counts.get(&c.id).copied().unwrap_or(0), "rule_count": rules.get(&c.id).copied().unwrap_or(0) })).collect::<Vec<_>>(),
     }))
     .into_response())

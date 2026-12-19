@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react"
+import { CategoryMark } from "./CategoryMark"
 import type { Category, Overview } from "../api"
 import { ALLOCATION_COLORS, categoryColor, compact, dollars, money, parseDate, pct, securityTypeLabel, signed } from "../format"
 import { AreaChart, Sparkline } from "./Charts"
@@ -139,7 +140,7 @@ export function MonthCard({ o }: { o: Overview }) {
             <a className="meter" key={c.category_id ?? "none"} href={href}>
               <div className="top">
                 <span>
-                  <span className="dot" style={{ background: cat ? categoryColor(cat) : "#5a5d66" }} />
+                  <CategoryMark c={cat} fallback="var(--dash)" />
                   {cat?.name ?? "Uncategorized"}
                 </span>
                 <span className="muted num">
@@ -149,7 +150,7 @@ export function MonthCard({ o }: { o: Overview }) {
                 </span>
               </div>
               <div className="bar">
-                <div style={{ width: `${Math.max(width, 1.5)}%`, background: over ? "#e76624" : limit ? "#c8f169" : cat ? categoryColor(cat) : "#5a5d66" }} />
+                <div style={{ width: `${Math.max(width, 1.5)}%`, background: over ? "#e76624" : limit ? "var(--chart-line)" : cat ? categoryColor(cat) : "#5a5d66" }} />
               </div>
             </a>
           )
@@ -201,7 +202,7 @@ export function InvestmentsCard({ o }: { o: Overview }) {
           <li key={p.type}>
             <span className="sw" style={{ background: p.color }} />
             <span className="grow">
-              {securityTypeLabel(p.type)} <span style={{ color: "#8b8f97" }}>{symbols(p.type)}</span>
+              {securityTypeLabel(p.type)} <span style={{ color: "var(--faint)" }}>{symbols(p.type)}</span>
             </span>
             <span className="num">{dollars(p.value_cents)}</span>
           </li>

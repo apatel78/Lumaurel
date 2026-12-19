@@ -1,5 +1,7 @@
 import type { Account } from "../api"
-import { IBank, IEye, IIncome, IList, IOverview, IPie, IPlane, ISettings, ISync, ITrend, Logo } from "./Icons"
+import { useState } from "react"
+import { getTheme, setTheme, type Theme } from "../theme"
+import { IBank, IEye, IIncome, IList, IOverview, IPie, IPlane, ISettings, ISync, ITrend, IMoon, ISun, Logo } from "./Icons"
 
 const NAV: { href: string; page: string; also?: string[]; label: string; icon: (p: { size?: number }) => React.ReactElement; badge?: boolean }[] = [
   { href: "#/", page: "", label: "Overview", icon: IOverview },
@@ -24,13 +26,27 @@ interface Props {
 }
 
 export function Sidebar({ page, accounts, uncategorized, lastSync, syncing, onSync, demo, onToggleDemo }: Props) {
+  const [theme, setThemeState] = useState<Theme>(getTheme)
+  const nextTheme: Theme = theme === "light" ? "dark" : "light"
   const stale = accounts.filter((a) => a.stale).length
   const institutions = new Set(accounts.map((a) => a.institution ?? a.name)).size
   return (
     <aside className="side">
       <div className="brand">
         <Logo />
-        Lumaurel
+        <span className="grow">Lumaurel</span>
+        <button
+          type="button"
+          className="theme-btn"
+          aria-label={`Switch to ${nextTheme} mode`}
+          title={`Switch to ${nextTheme} mode`}
+          onClick={() => {
+            setTheme(nextTheme)
+            setThemeState(nextTheme)
+          }}
+        >
+          {theme === "light" ? <IMoon /> : <ISun />}
+        </button>
       </div>
       <nav className="nav" aria-label="Main">
         {NAV.map(({ href, page: p, also, label, icon: Icon, badge }) => (

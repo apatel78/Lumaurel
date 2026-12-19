@@ -183,9 +183,21 @@
       forgetSavedPages()
       try { sessionStorage.clear() } catch {}
     }
-    if (form.dataset.confirm && !window.confirm(form.dataset.confirm)) {
+    // Ask first, in the app's own popup (web/src/confirm.ts, loaded by shell.js), then submit.
+    if (form.dataset.confirm && !form.dataset.confirmed) {
       e.preventDefault()
       e.stopImmediatePropagation()
+      const submitter = e.submitter
+      const label = (submitter && submitter.textContent.trim()) || "OK"
+      const ask = window.lumaurelConfirm
+        ? window.lumaurelConfirm(form.dataset.confirm, { confirm: label })
+        : Promise.resolve(window.confirm(form.dataset.confirm))
+      ask.then((yes) => {
+        if (!yes) return
+        form.dataset.confirmed = "1"
+        form.requestSubmit(submitter || undefined)
+        delete form.dataset.confirmed
+      })
       return
     }
     const busy = e.submitter?.dataset.busy && e.submitter

@@ -1,0 +1,40 @@
+// A confirmation popup that matches the app (light or dark), in place of the browser's
+// own window.confirm(). Used by the React app and, through shell.tsx, the server pages.
+export function confirmDialog(message: string, opts: { confirm?: string; danger?: boolean } = {}): Promise<boolean> {
+  return new Promise((resolve) => {
+    const d = document.createElement("dialog")
+    d.className = "confirm-dialog"
+    const p = document.createElement("p")
+    p.textContent = message
+    const row = document.createElement("div")
+    row.className = "confirm-actions"
+    const cancel = document.createElement("button")
+    cancel.type = "button"
+    cancel.className = "confirm-cancel"
+    cancel.textContent = "Cancel"
+    const ok = document.createElement("button")
+    ok.type = "button"
+    ok.className = opts.danger === false ? "confirm-ok" : "confirm-ok danger"
+    ok.textContent = opts.confirm ?? "OK"
+    row.append(cancel, ok)
+    d.append(p, row)
+    let answer = false
+    const close = (yes: boolean) => {
+      answer = yes
+      d.close()
+    }
+    cancel.onclick = () => close(false)
+    ok.onclick = () => close(true)
+    // A click on the dimmed backdrop (outside the box) cancels.
+    d.addEventListener("click", (e) => {
+      if (e.target === d) close(false)
+    })
+    d.addEventListener("close", () => {
+      d.remove()
+      resolve(answer)
+    })
+    document.body.append(d)
+    d.showModal()
+    cancel.focus()
+  })
+}

@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react"
+import { AppearancePicker, CategoryMark } from "../components/CategoryMark"
 import { api, tabCache, type CategoryFull, type SettingsInfo } from "../api"
-import { categoryColor } from "../format"
 import { Failed, Loading, PageHead } from "../components/Bits"
+import { confirmDialog } from "../confirm"
 import type { PageProps } from "./types"
 
 export function SettingsPage({ version }: PageProps) {
@@ -26,7 +27,7 @@ export function SettingsPage({ version }: PageProps) {
     <>
       <PageHead title="Settings" sub={`Last sync ${d.last_sync_label}`} />
       {d.dev_auth_bypass && (
-        <div className="demo-banner" style={{ background: "#2a1a10", borderColor: "#5a3418", color: "#f3c3a0" }}>
+        <div className="demo-banner warn-banner">
           Sign-in is turned off for local development (DEV_AUTH_BYPASS). This build refuses to start that way in production.
         </div>
       )}
@@ -48,13 +49,13 @@ export function SettingsPage({ version }: PageProps) {
 const KINDS = [
   ["expense", "Spending"],
   ["income", "Income"],
-  ["transfer", "Transfers"],
 ] as const
 
 function CategoryRow({ c, run }: { c: CategoryFull; run: PageProps["run"] }) {
   const [edit, setEdit] = useState(false)
   const [name, setName] = useState(c.name)
   const [color, setColor] = useState(c.color)
+  const [icon, setIcon] = useState(c.icon ?? "")
   if (edit)
     return (
       <li className="rec">
@@ -62,10 +63,16 @@ function CategoryRow({ c, run }: { c: CategoryFull; run: PageProps["run"] }) {
           className="inline-form grow"
           onSubmit={async (e) => {
             e.preventDefault()
-            if (await run(api.updateCategory(c.id, { name, color }))) setEdit(false)
+            if (await run(api.updateCategory(c.id, { name, color, icon }))) setEdit(false)
           }}
         >
-          <input type="color" className="swatch" aria-label="Color" value={color} onChange={(e) => setColor(e.target.value)} />
+          <AppearancePicker
+            value={{ color, icon }}
+            onChange={(v) => {
+              setColor(v.color)
+              setIcon(v.icon)
+            }}
+          />
           <input className="input" autoFocus required maxLength={40} aria-label="Name" value={name} onChange={(e) => setName(e.target.value)} />
           <button className="btn-accent">Save</button>
           <button type="button" className="btn-ghost" onClick={() => setEdit(false)}>
@@ -76,7 +83,7 @@ function CategoryRow({ c, run }: { c: CategoryFull; run: PageProps["run"] }) {
     )
   return (
     <li className={`rec ${c.archived ? "paused" : ""}`}>
-      <span className="dot" style={{ background: categoryColor(c) }} />
+      <CategoryMark c={c} />
       <div className="grow">
         <div className="t">{c.name}</div>
         <div className="s">
@@ -93,9 +100,18 @@ function CategoryRow({ c, run }: { c: CategoryFull; run: PageProps["run"] }) {
         <button className="btn-outline" onClick={() => setEdit(true)}>
           Edit
         </button>
-        {c.key !== "transfer" && (
-          <button className="btn-ghost" onClick={() => run(api.archiveCategory(c.id, !c.archived))}>
-            {c.archived ? "Restore" : "Archive"}
+        <button className="btn-ghost" onClick={() => run(api.archiveCategory(c.id, !c.archived))}>
+          {c.archived ? "Restore" : "Archive"}
+        </button>
+        {c.archived && (
+          <button
+            className="btn-ghost bad"
+            onClick={async () => {
+              const used = c.txn_count ? ` Its ${c.txn_count.toLocaleString()} transaction${c.txn_count === 1 ? "" : "s"} will be re-filed by your rules, or left uncategorized.` : ""
+              if (await confirmDialog(`Delete ${c.name} for good?${used} Its rules and limits are deleted too.`, { confirm: "Delete" })) run(api.deleteCategory(c.id))
+            }}
+          >
+            Delete
           </button>
         )}
       </div>
@@ -106,7 +122,7 @@ function CategoryRow({ c, run }: { c: CategoryFull; run: PageProps["run"] }) {
 export function CategoriesPage({ version, run }: PageProps) {
   const [cats, setCats] = useState<CategoryFull[] | null>(null)
   const [error, setError] = useState<string | null>(null)
-  const [f, setF] = useState({ name: "", kind: "expense", color: "#4f9cf0" })
+  const [f, setF] = useState({ name: "", kind: "expense", color: "#338ced", icon: "" })
   useEffect(() => {
     api.categories().then((r) => setCats(r.categories), (e: Error) => setError(e.message))
   }, [version])
@@ -114,17 +130,17 @@ export function CategoriesPage({ version, run }: PageProps) {
   if (!cats) return <Loading />
   return (
     <>
-      <PageHead title="Categories" back={{ href: "#/settings", label: "settings" }} sub="Archiving hides a category from pickers and turns off its rules. Past transactions keep it." />
+      <PageHead title="Categories" back={{ href: "#/settings", label: "settings" }} sub="Archiving hides a category from pickers and stops new transactions going into it; past ones keep it. Archived categories can be deleted. Transfers between your accounts are detected automatically." />
       <section className="card">
         <h2>New category</h2>
         <form
           className="inline-form"
           onSubmit={async (e) => {
             e.preventDefault()
-            if (await run(api.createCategory(f))) setF({ ...f, name: "" })
+            if (await run(api.createCategory(f))) setF({ ...f, name: "", icon: "" })
           }}
         >
-          <input type="color" className="swatch" aria-label="Color" value={f.color} onChange={(e) => setF({ ...f, color: e.target.value })} />
+          <AppearancePicker value={{ color: f.color, icon: f.icon }} onChange={(v) => setF({ ...f, ...v })} />
           <input className="input" required maxLength={40} placeholder="Pets" aria-label="Name" value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} />
           <select className="select" aria-label="Kind" value={f.kind} onChange={(e) => setF({ ...f, kind: e.target.value })}>
             {KINDS.map(([k, l]) => (

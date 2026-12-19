@@ -17,7 +17,7 @@ export function Sparkline({ points, width = 84, height = 28 }: { points: Point[]
   }, [points, width, height])
   return (
     <svg width={width} height={height} viewBox={`0 0 ${width} ${height}`} aria-hidden="true">
-      <path d={d} fill="none" stroke="#c8f169" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+      <path d={d} fill="none" style={{ stroke: "var(--chart-line)" }} strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
     </svg>
   )
 }
@@ -87,16 +87,16 @@ export function AreaChart({ points, label }: { points: Point[]; label: string })
     >
       <defs>
         <linearGradient id="nwfill" x1="0" x2="0" y1="0" y2="1">
-          <stop offset="0" stopColor="#c8f169" stopOpacity="0.22" />
-          <stop offset="1" stopColor="#c8f169" stopOpacity="0" />
+          <stop offset="0" style={{ stopColor: "var(--chart-line)" }} stopOpacity="0.22" />
+          <stop offset="1" style={{ stopColor: "var(--chart-line)" }} stopOpacity="0" />
         </linearGradient>
       </defs>
-      <g stroke="#26282e" strokeWidth="1">
+      <g style={{ stroke: "var(--grid)" }} strokeWidth="1">
         {g.ticks.map((t) => (
           <line key={t} x1={PAD.l} x2={W - PAD.r} y1={g.y(t)} y2={g.y(t)} />
         ))}
       </g>
-      <g fontSize="11" fill="#9b9ea6" textAnchor="end">
+      <g fontSize="11" style={{ fill: "var(--muted)" }} textAnchor="end">
         {g.ticks.map((t) => (
           <text key={t} x={PAD.l - 8} y={g.y(t) + 4}>
             {compact(t).replace("$", "")}
@@ -104,17 +104,17 @@ export function AreaChart({ points, label }: { points: Point[]; label: string })
         ))}
       </g>
       <path d={g.area} fill="url(#nwfill)" />
-      <path d={g.line} fill="none" stroke="#c8f169" strokeWidth="2" strokeLinejoin="round" strokeLinecap="round" />
-      <g fontSize="11" fill="#9b9ea6" textAnchor="middle">
+      <path d={g.line} fill="none" style={{ stroke: "var(--chart-line)" }} strokeWidth="2" strokeLinejoin="round" strokeLinecap="round" />
+      <g fontSize="11" style={{ fill: "var(--muted)" }} textAnchor="middle">
         {g.marks.map((m) => (
           <text key={m.i} x={g.x(m.i)} y={H - 8}>
             {m.text}
           </text>
         ))}
       </g>
-      <line x1={g.x(h)} x2={g.x(h)} y1={PAD.t} y2={H - PAD.b} stroke="#3a3d44" strokeDasharray="3 3" opacity={hover == null ? 0 : 1} />
-      <circle cx={g.x(h)} cy={g.y(hp[1])} r="4" fill="#c8f169" stroke="#15161a" strokeWidth="2" />
-      <text x={W - PAD.r} y={14} textAnchor="end" fontSize="12" fontWeight="600" fill="#ededef">
+      <line x1={g.x(h)} x2={g.x(h)} y1={PAD.t} y2={H - PAD.b} style={{ stroke: "var(--chart-cursor)" }} strokeDasharray="3 3" opacity={hover == null ? 0 : 1} />
+      <circle cx={g.x(h)} cy={g.y(hp[1])} r="4" style={{ fill: "var(--chart-line)", stroke: "var(--chart-dot-ring)" }} strokeWidth="2" />
+      <text x={W - PAD.r} y={14} textAnchor="end" fontSize="12" fontWeight="600" style={{ fill: "var(--text)" }}>
         {hover == null ? compact(last[1]) : `${parseDate(hp[0]).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })} · ${compact(hp[1])}`}
       </text>
     </svg>

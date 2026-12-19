@@ -50,28 +50,8 @@ export const addMonths = (key: string, n: number) => {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`
 }
 
-// Dark-mode category colors (checked for color-blind separation). The database keeps
-// the original light-mode colors; known keys map onto this palette, the rest keep theirs.
-const DARK: Record<string, string> = {
-  housing: "#338ced",
-  shopping: "#e76624",
-  groceries: "#00a888",
-  dining: "#d28e05",
-  gas: "#e24d8b",
-  transportation: "#e24d8b",
-  subscriptions: "#0aac23",
-  health: "#9887ef",
-  utilities: "#eb6263",
-  travel: "#16b8d6",
-  entertainment: "#c07be8",
-  other: "#8b8f97",
-  paycheck: "#8b8f97",
-  interest: "#8b8f97",
-  dividends: "#8b8f97",
-  other_income: "#8b8f97",
-  transfer: "#6b6f78",
-}
-export const categoryColor = (c: Category | undefined) => (c ? (c.key && DARK[c.key]) || c.color : "#8b8f97")
+/** A category's saved color (built-in ones were given the app palette by migration 0007). */
+export const categoryColor = (c: Category | Pick<Category, "key" | "color"> | undefined) => (c ? c.color : "#8b8f97")
 
 const TYPE_LABEL: Record<string, string> = {
   mutual_fund: "Mutual funds",

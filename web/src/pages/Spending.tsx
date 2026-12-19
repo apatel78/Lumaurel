@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react"
+import { CategoryMark, categoryLabel } from "../components/CategoryMark"
 import { api, type Category, type SpendingCategoryPage, type SpendingPage as Data } from "../api"
 import { categoryColor, dollars, money, shortDate, signed, toInput } from "../format"
 import { Failed, Loading, MonthBars, MonthSwitch, PageHead, Stat } from "../components/Bits"
@@ -97,7 +98,7 @@ export function SpendingPage({ o, version, run }: PageProps) {
             return (
               <li key={r.category_id ?? "none"} className="cat-row">
                 <a className="cat-main" href={href}>
-                  <span className="dot" style={{ background: categoryColor(c) }} />
+                  <CategoryMark c={c} />
                   <span className="grow">
                     <span className="t">{c?.name ?? "Uncategorized"}</span>
                     <span className="s">
@@ -136,7 +137,7 @@ export function SpendingPage({ o, version, run }: PageProps) {
               ) : (
                 <li key={c.id}>
                   <button className="pill" onClick={() => setEditing(c.id)} title="Set a limit">
-                    <span className="dot" style={{ background: categoryColor(c) }} />
+                    <CategoryMark c={c} />
                     {c.name}
                   </button>
                 </li>
@@ -164,7 +165,7 @@ export function SpendingCategory({ id, o, version, run }: PageProps & { id: numb
   const avg = d.trend.slice(0, -1).reduce((s, p) => s + p[1], 0) / Math.max(1, d.trend.length - 1)
   return (
     <>
-      <PageHead title={c.name} back={{ href: `#/spending?month=${d.month.key}`, label: "Spending" }}>
+      <PageHead title={categoryLabel(c)} back={{ href: `#/spending?month=${d.month.key}`, label: "Spending" }}>
         <MonthSwitch monthKey={d.month.key} label={d.month.label} current={d.month.current} onChange={(k) => setMonth(k && k >= o.today.slice(0, 7) ? undefined : k)} />
       </PageHead>
       <div className="kpis">

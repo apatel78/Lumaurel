@@ -1,0 +1,24 @@
+/* The confirmation popup (confirm.ts). Shared by the React app and the server pages. */
+.confirm-dialog {
+  --cd-bg: #1a1b20; --cd-line: #2e3037; --cd-text: #ededef; --cd-muted: #c9cbd1; --cd-hover: #24262c; --cd-bad: #f87171; --cd-bad-bg: rgba(248, 113, 113, .14);
+  width: min(420px, calc(100vw - 32px)); padding: 20px; border: 1px solid var(--cd-line); border-radius: 14px;
+  background: var(--cd-bg); color: var(--cd-text); box-shadow: 0 16px 48px rgba(0, 0, 0, .45);
+  font: 14px/1.5 Inter, -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+}
+:root[data-theme="light"] .confirm-dialog {
+  --cd-bg: #ffffff; --cd-line: #e3e5ea; --cd-text: #15171c; --cd-muted: #2f333b; --cd-hover: #f0f1f4; --cd-bad: #dc2626; --cd-bad-bg: rgba(220, 38, 38, .08);
+  box-shadow: 0 16px 48px rgba(15, 23, 42, .18);
+}
+.confirm-dialog::backdrop { background: rgba(0, 0, 0, .55); }
+:root[data-theme="light"] .confirm-dialog::backdrop { background: rgba(15, 23, 42, .3); }
+.confirm-dialog p { margin: 0 0 18px; color: var(--cd-muted); }
+.confirm-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.confirm-actions button {
+  height: 36px; padding: 0 14px; border-radius: 8px; font: inherit; font-weight: 600; cursor: pointer;
+  border: 1px solid var(--cd-line); background: transparent; color: var(--cd-text);
+}
+.confirm-actions button:hover { background: var(--cd-hover); }
+.confirm-actions .confirm-ok.danger { color: var(--cd-bad); border-color: transparent; background: var(--cd-bad-bg); }
+.confirm-actions .confirm-ok.danger:hover { filter: brightness(1.15); }
+.confirm-actions button:focus-visible { outline: 2px solid #c8f169; outline-offset: 2px; }
+:root[data-theme="light"] .confirm-actions button:focus-visible { outline-color: #4d7c0f; }

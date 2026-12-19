@@ -234,6 +234,20 @@ pub struct CategoryForm {
     name: Option<String>,
     kind: Option<String>,
     color: Option<String>,
+    /// An emoji or short symbol shown in place of the color dot. Empty clears it.
+    icon: Option<String>,
+}
+
+/// The icon to save: None for blank, an error for anything that isn't a short symbol.
+fn category_icon(raw: Option<&str>) -> Result<Option<String>, &'static str> {
+    let icon = raw.unwrap_or_default().trim();
+    if icon.is_empty() {
+        Ok(None)
+    } else if icon.chars().count() > 12 || icon.chars().any(char::is_whitespace) {
+        Err("An icon is a single emoji or symbol")
+    } else {
+        Ok(Some(icon.to_string()))
+    }
 }
 
 fn valid_color(c: &str) -> bool {
@@ -268,17 +282,26 @@ pub async fn create_category(State(st): State<AppState>, ctx: Ctx, Form(f): Form
     if let Some(p) = category_problem(&name, &color) {
         return Ok(ctx.redirect_alert(to, &p));
     }
-    if !["expense", "income", "transfer"].contains(&kind.as_str()) {
-        return Ok(ctx.redirect_alert(to, "Pick a kind"));
+    // Transfers are built in and detected automatically; categories are for spending and income.
+    if !["expense", "income"].contains(&kind.as_str()) {
+        return Ok(ctx.redirect_alert(to, "Pick Spending or Income"));
     }
+    let icon = match category_icon(f.icon.as_deref()) {
+        Ok(i) => i,
+        Err(e) => return Ok(ctx.redirect_alert(to, e)),
+    };
     let mut conn = st.db.acquire().await?;
     if name_taken(&mut conn, &name, None).await? {
         return Ok(ctx.redirect_alert(to, &format!("“{name}” already exists")));
     }
-    sqlx::query("INSERT INTO categories (name, kind, color, sort_order) VALUES ($1, $2, $3, (SELECT coalesce(max(sort_order), 0) + 10 FROM categories))")
+    sqlx::query(
+        "INSERT INTO categories (name, kind, color, icon, sort_order)
+         VALUES ($1, $2, $3, $4, (SELECT coalesce(max(sort_order), 0) + 10 FROM categories))",
+    )
         .bind(&name)
         .bind(&kind)
         .bind(&color)
+        .bind(&icon)
         .execute(&mut *conn)
         .await?;
     Ok(ctx.redirect_notice(to, &format!("Added {name}.")))
@@ -291,12 +314,24 @@ pub async fn update_category(State(st): State<AppState>, ctx: Ctx, Path(id): Pat
     if let Some(p) = category_problem(&name, &color) {
         return Ok(ctx.redirect_alert(to, &p));
     }
+    let icon = match category_icon(f.icon.as_deref()) {
+        Ok(i) => i,
+        Err(e) => return Ok(ctx.redirect_alert(to, e)),
+    };
     let mut conn = st.db.acquire().await?;
-    Category::find(&mut conn, id).await?.or_404()?;
+    let c = Category::find(&mut conn, id).await?.or_404()?;
     if name_taken(&mut conn, &name, Some(id)).await? {
         return Ok(ctx.redirect_alert(to, &format!("“{name}” already exists")));
     }
-    sqlx::query("UPDATE categories SET name = $2, color = $3 WHERE id = $1").bind(id).bind(&name).bind(&color).execute(&mut *conn).await?;
+    // No icon field at all (an older form) leaves the icon as it was.
+    let icon = if f.icon.is_some() { icon } else { c.icon };
+    sqlx::query("UPDATE categories SET name = $2, color = $3, icon = $4 WHERE id = $1")
+        .bind(id)
+        .bind(&name)
+        .bind(&color)
+        .bind(&icon)
+        .execute(&mut *conn)
+        .await?;
     Ok(ctx.redirect_notice(to, "Saved."))
 }
 
@@ -311,13 +346,40 @@ pub async fn archive_category(State(st): State<AppState>, ctx: Ctx, Path(id): Pa
     let to = "/settings/categories";
     let mut tx = st.db.begin().await?;
     let c = Category::find(&mut tx, id).await?.or_404()?;
-    if archived && c.key.as_deref() == Some("transfer") {
-        return Ok(ctx.redirect_alert(to, "The Transfer category is used for matching and can't be archived"));
+    if c.key.as_deref() == Some("transfer") {
+        return Ok(ctx.redirect_alert(to, "Transfers are built in and detected automatically, so they can't be archived."));
     }
     sqlx::query("UPDATE categories SET archived = $2 WHERE id = $1").bind(id).bind(archived).execute(&mut *tx).await?;
     classifier::classify_range(&mut tx, None, None).await?;
     tx.commit().await?;
     Ok(ctx.redirect_notice(to, &format!("{} {}.", if archived { "Archived" } else { "Restored" }, c.name)))
+}
+
+/// Deletes an archived category for good. Its transactions become uncategorized (and are
+/// re-filed by your rules and the built-in matching); its rules, budgets and limits go with it.
+pub async fn delete_category(State(st): State<AppState>, ctx: Ctx, Path(id): Path<i64>) -> Res {
+    let to = "/settings/categories";
+    let mut tx = st.db.begin().await?;
+    let c = Category::find(&mut tx, id).await?.or_404()?;
+    if c.key.as_deref() == Some("transfer") {
+        return Ok(ctx.redirect_alert(to, "Transfers are built in and detected automatically, so they can't be deleted."));
+    }
+    if !c.archived {
+        return Ok(ctx.redirect_alert(to, &format!("Archive {} before deleting it.", c.name)));
+    }
+    let splits: i64 = sqlx::query_scalar("SELECT count(DISTINCT transaction_id) FROM transaction_splits WHERE category_id = $1").bind(id).fetch_one(&mut *tx).await?;
+    if splits > 0 {
+        return Ok(ctx.redirect_alert(
+            to,
+            &format!("{} is used in {} split transaction{}. Change those splits first.", c.name, splits, if splits == 1 { "" } else { "s" }),
+        ));
+    }
+    let moved = sqlx::query("UPDATE transactions SET category_id = NULL, category_locked = false WHERE category_id = $1").bind(id).execute(&mut *tx).await?.rows_affected();
+    sqlx::query("DELETE FROM categories WHERE id = $1").bind(id).execute(&mut *tx).await?;
+    classifier::classify_range(&mut tx, None, None).await?;
+    tx.commit().await?;
+    let note = if moved == 0 { String::new() } else { format!(" Its {} transaction{} were re-filed.", moved, if moved == 1 { "" } else { "s" }) };
+    Ok(ctx.redirect_notice(to, &format!("Deleted {}.{note}", c.name)))
 }
 
 // ---- Rules ---------------------------------------------------------------------------
