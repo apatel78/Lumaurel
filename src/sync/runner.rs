@@ -265,6 +265,8 @@ impl Runner {
         let mut errors: Vec<String> = vec![];
         let mut messages: Vec<Message> = vec![];
         let mut notes: Vec<String> = vec![];
+        // Minutes left for each connection that "Sync now" is too soon for.
+        let mut waits: Vec<i64> = vec![];
         let (mut accounts_seen, mut added, mut updated, mut succeeded, mut attempted) = (0i64, 0i64, 0i64, 0, 0);
         let deadline = Instant::now() + self.backfill_time_budget;
         let conns: Vec<Conn> =
@@ -283,8 +285,15 @@ impl Runner {
             .bind(now - Duration::days(1))
             .fetch_one(&self.db)
             .await?;
-            if let Some(blocked) = policy::blocked_reason(trigger, now, used, last_at, c.backoff_until, self.cfg.tz) {
-                notes.push(blocked);
+            if let Some(blocked) = policy::blocked_reason(trigger, now, used, c.backoff_until, self.cfg.tz) {
+                // Several connections blocked for the same reason say it once.
+                if !notes.contains(&blocked) {
+                    notes.push(blocked);
+                }
+                continue;
+            }
+            if let Some(mins) = policy::cooldown_minutes(trigger, now, last_at) {
+                waits.push(mins);
                 continue;
             }
             attempted += 1;
@@ -336,8 +345,9 @@ impl Runner {
                     self.save_backfill(c.id, &b).await?;
                 }
                 self.save_backfill(c.id, &b).await?;
-                if b.running() {
-                    notes.push("History download continues on the next sync.".into());
+                let more = "History download continues on the next sync.".to_string();
+                if b.running() && !notes.contains(&more) {
+                    notes.push(more);
                 }
                 if trigger == Trigger::Backfill {
                     sqlx::query("UPDATE connections SET last_sync_at = $2, last_success_at = coalesce(last_success_at, $2) WHERE id = $1")
@@ -373,6 +383,13 @@ impl Runner {
                     sqlx::query("UPDATE connections SET last_sync_at = $2 WHERE id = $1").bind(c.id).bind(now).execute(&self.db).await?;
                 }
             }
+        }
+
+        // Only worth saying when nothing could be fetched at all.
+        if attempted == 0
+            && let Some(&mins) = waits.iter().min()
+        {
+            notes.push(policy::cooldown_message(mins));
         }
 
         if succeeded > 0 {

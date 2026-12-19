@@ -68,7 +68,6 @@ pub fn blocked_reason(
     trigger: Trigger,
     now: DateTime<Utc>,
     requests_last_24h: i64,
-    last_request_at: Option<DateTime<Utc>>,
     backoff_until: Option<DateTime<Utc>>,
     tz: Tz,
 ) -> Option<String> {
@@ -82,16 +81,17 @@ pub fn blocked_reason(
     if requests_last_24h >= DAILY_REQUEST_BUDGET {
         return Some(format!("Used {requests_last_24h} of {DAILY_REQUEST_BUDGET} requests in the last 24 hours. Try again later."));
     }
-    if trigger == Trigger::Manual
-        && let Some(last) = last_request_at {
-            let since = now - last;
-            if since < Duration::minutes(MANUAL_COOLDOWN_MIN) {
-                let left = Duration::minutes(MANUAL_COOLDOWN_MIN) - since;
-                let mins = (left.num_seconds() as f64 / 60.0).ceil() as i64;
-                return Some(format!("Synced less than 15 minutes ago. Try again in {mins} minute{}.", if mins == 1 { "" } else { "s" }));
-            }
-        }
     None
+}
+
+/// "Sync now" waits 15 minutes between fetches: the whole minutes still to go, if any.
+pub fn cooldown_minutes(trigger: Trigger, now: DateTime<Utc>, last_request_at: Option<DateTime<Utc>>) -> Option<i64> {
+    let left = Duration::minutes(MANUAL_COOLDOWN_MIN) - (now - last_request_at?);
+    (trigger == Trigger::Manual && left > Duration::zero()).then(|| (left.num_seconds() as f64 / 60.0).ceil() as i64)
+}
+
+pub fn cooldown_message(mins: i64) -> String {
+    format!("Already up to date. Try again in {mins} minute{}.", if mins == 1 { "" } else { "s" })
 }
 
 pub fn routine_window(last_success_at: Option<DateTime<Utc>>, now: DateTime<Utc>) -> Window {
@@ -148,9 +148,11 @@ mod tests {
     fn daily_request_budget_blocks_further_syncs() {
         let now = Utc::now();
         let tz = chrono_tz::UTC;
-        assert!(blocked_reason(Trigger::Cron, now, 16, None, None, tz).unwrap().contains("16 of 16"));
-        assert!(blocked_reason(Trigger::Cron, now, 3, None, None, tz).is_none());
-        assert!(blocked_reason(Trigger::Manual, now, 3, Some(now - Duration::minutes(2)), None, tz).unwrap().contains("15 minutes"));
+        assert!(blocked_reason(Trigger::Cron, now, 16, None, tz).unwrap().contains("16 of 16"));
+        assert!(blocked_reason(Trigger::Cron, now, 3, None, tz).is_none());
+        assert_eq!(cooldown_minutes(Trigger::Manual, now, Some(now - Duration::minutes(2))), Some(13));
+        assert_eq!(cooldown_minutes(Trigger::Manual, now, Some(now - Duration::minutes(15))), None);
+        assert_eq!(cooldown_minutes(Trigger::Cron, now, Some(now - Duration::minutes(2))), None);
     }
 
     #[test]

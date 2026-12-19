@@ -311,6 +311,25 @@ async fn the_daily_job_can_trigger_a_sync_with_the_sync_secret(db: PgPool) {
     assert_eq!(r.json()["status"], "ok");
 }
 
+#[sqlx::test(migrations = "./migrations")]
+async fn syncing_too_soon_says_so_once_however_many_logins(db: PgPool) {
+    let a = app(db);
+    a.load_fake_bank().await;
+    // A second and third login, fetched at the same moment as the first.
+    sqlx::query("INSERT INTO connections (provider, label, secret_encrypted) SELECT provider, label, secret_encrypted FROM connections, generate_series(1, 2)")
+        .execute(&a.state.db)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO provider_requests (connection_id, requested_at, endpoint) SELECT id, now(), 'accounts' FROM connections")
+        .execute(&a.state.db)
+        .await
+        .unwrap();
+    let fake = Arc::new(FakeSimpleFin::new(a.state.cfg.today(), 30, a.state.cfg.tz));
+    let r = Runner::new(a.state.db.clone(), a.state.cfg.clone(), fake).run(Trigger::Manual).await.unwrap();
+    assert_eq!(r.status, "skipped");
+    assert_eq!(r.note.as_deref(), Some("Already up to date. Try again in 15 minutes."));
+}
+
 // ---- Transactions, splits, limits ---------------------------------------------------
 
 async fn signed_in_with_bank(db: PgPool) -> App {
