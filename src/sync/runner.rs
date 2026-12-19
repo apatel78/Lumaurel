@@ -377,6 +377,12 @@ impl Runner {
 
         if succeeded > 0 {
             let mut conn = self.db.acquire().await?;
+            // The same account through two sources counts once (before income, so it isn't doubled either).
+            match super::dedupe::link(&mut conn).await {
+                Ok(0) => {}
+                Ok(n) => notes.push(format!("{n} account{} seen through two sources now count{} once (see Accounts → hidden).", if n == 1 { "" } else { "s" }, if n == 1 { "s" } else { "" })),
+                Err(e) => tracing::error!("Duplicate account check failed: {e}"),
+            }
             if let Err(e) = income::sources::refresh(&mut conn, self.cfg.local_date(now)).await {
                 tracing::error!("Income detection failed: {e}");
             }

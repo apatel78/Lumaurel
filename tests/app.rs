@@ -1246,3 +1246,114 @@ async fn accounts_can_be_renamed_retyped_and_reordered_at_once(db: PgPool) {
         assert!(pos.windows(2).all(|w| w[0] < w[1]), "each group lists its accounts in the saved order");
     }
 }
+
+/// Copies an account (with its balances, transactions and holdings) into another connection,
+/// the way a second source would bring in the same real account. Returns the copy's id.
+async fn copy_account_into(db: &PgPool, from: Uuid, connection: Uuid, name: &str) -> Uuid {
+    let id: Uuid = sqlx::query_scalar(
+        "INSERT INTO accounts (connection_id, source_account_id, institution, source_name, account_type, include_in_spending, currency, display_order)
+         SELECT $2, 'copy-' || id, institution, $3, account_type, include_in_spending, currency, display_order + 1000 FROM accounts WHERE id = $1 RETURNING id",
+    )
+    .bind(from)
+    .bind(connection)
+    .bind(name)
+    .fetch_one(db)
+    .await
+    .unwrap();
+    for table in ["balance_snapshots", "transactions", "holding_snapshots"] {
+        let cols: String = sqlx::query_scalar(
+            "SELECT string_agg(quote_ident(column_name), ',') FROM information_schema.columns
+             WHERE table_name = $1 AND column_name NOT IN ('id', 'account_id') AND is_generated = 'NEVER'",
+        )
+        .bind(table)
+        .fetch_one(db)
+        .await
+        .unwrap();
+        sqlx::query(&format!("INSERT INTO {table} (account_id, {cols}) SELECT $1, {cols} FROM {table} WHERE account_id = $2"))
+            .bind(id)
+            .bind(from)
+            .execute(db)
+            .await
+            .unwrap();
+    }
+    id
+}
+
+/// Net worth (and its parts), this month's spending, and every transaction's count and sum.
+async fn totals(a: &App) -> (Value, Value, Value, Value, Value) {
+    let o = a.get_api("/api/v1/overview").await;
+    let s = a.get_api("/api/v1/spending").await;
+    let t = a.get_api("/api/v1/transactions").await;
+    (o["totals"].clone(), s["total_cents"].clone(), t["count"].clone(), t["inflow_cents"].clone(), t["outflow_cents"].clone())
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn an_account_seen_through_two_sources_is_counted_once(db: PgPool) {
+    let a = signed_in_with_bank(db).await;
+    let before = totals(&a).await;
+
+    // A second source brings the same card (with every transaction) and brokerage account.
+    let (card, card_inst, card_name): (Uuid, String, String) = sqlx::query_as(
+        "SELECT a.id, a.institution, a.source_name FROM accounts a WHERE account_type = 'credit_card'
+         AND EXISTS (SELECT 1 FROM transactions t WHERE t.account_id = a.id) ORDER BY display_order LIMIT 1",
+    )
+    .fetch_one(&a.state.db)
+    .await
+    .unwrap();
+    let (broker, broker_inst, broker_name): (Uuid, String, String) = sqlx::query_as(
+        "SELECT a.id, a.institution, a.source_name FROM accounts a WHERE account_type = 'brokerage'
+         AND EXISTS (SELECT 1 FROM holding_snapshots h WHERE h.account_id = a.id) ORDER BY display_order LIMIT 1",
+    )
+    .fetch_one(&a.state.db)
+    .await
+    .unwrap();
+    let plaid: Uuid = sqlx::query_scalar("INSERT INTO connections (provider, label, secret_encrypted) VALUES ('plaid', 'Second source', 'x') RETURNING id")
+        .fetch_one(&a.state.db)
+        .await
+        .unwrap();
+    // Plaid-style names: the institution in front, no digits.
+    let card_copy = copy_account_into(&a.state.db, card, plaid, &format!("{card_inst} {card_name}")).await;
+    let broker_copy = copy_account_into(&a.state.db, broker, plaid, &format!("{broker_inst} {broker_name}")).await;
+    assert_ne!(totals(&a).await, before, "before the check runs, the copies would be counted twice");
+
+    // The next sync spots them; every total is back to counting each account once.
+    let fake = Arc::new(FakeSimpleFin::new(a.state.cfg.today(), 120, a.state.cfg.tz));
+    let run = Runner::new(a.state.db.clone(), a.state.cfg.clone(), fake.clone()).run(Trigger::Cron).await.unwrap();
+    assert!(run.note.unwrap_or_default().contains("count once"), "the sync says what it did");
+    let linked: Vec<(Uuid, Option<Uuid>, bool)> =
+        sqlx::query_as("SELECT id, duplicate_of, hidden FROM accounts WHERE id = ANY($1) ORDER BY source_name").bind(vec![card_copy, broker_copy]).fetch_all(&a.state.db).await.unwrap();
+    for (id, of, hidden) in &linked {
+        assert!(*hidden, "a duplicate is hidden");
+        assert_eq!(*of, Some(if *id == card_copy { card } else { broker }), "the older copy with as much data is kept");
+    }
+    assert_eq!(totals(&a).await, before, "net worth, spending and transaction totals count each account once");
+    let page = a.get_api("/api/v1/accounts").await;
+    assert_eq!(page["duplicates"].as_array().unwrap().len(), 2);
+    assert!(page["hidden"].as_array().unwrap().iter().all(|h| h["duplicate_of"].is_null()), "duplicates aren't mixed in with hidden accounts");
+
+    // A duplicate can't be un-hidden by accident, and the database itself refuses it.
+    let r = a.post_api(&format!("/accounts/{card_copy}"), &[("display_name", String::new()), ("account_type", "credit_card".into())]).await;
+    assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(sqlx::query("UPDATE accounts SET hidden = false WHERE id = $1").bind(card_copy).execute(&a.state.db).await.is_err());
+
+    // Count the other copy instead: still once.
+    let r = a.post_api(&format!("/accounts/{card_copy}/duplicate/swap"), &[]).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let swapped: (Option<Uuid>, bool, Option<Uuid>, bool) = sqlx::query_as(
+        "SELECT c.duplicate_of, c.hidden, o.duplicate_of, o.hidden FROM accounts c, accounts o WHERE c.id = $1 AND o.id = $2",
+    )
+    .bind(card_copy)
+    .bind(card)
+    .fetch_one(&a.state.db)
+    .await
+    .unwrap();
+    assert_eq!(swapped, (None, false, Some(card_copy), true));
+    assert_eq!(totals(&a).await, before);
+
+    // "Not a duplicate": shown again, counted separately, and never matched again.
+    let r = a.post_api(&format!("/accounts/{broker_copy}/duplicate/separate"), &[]).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    Runner::new(a.state.db.clone(), a.state.cfg.clone(), fake).run(Trigger::Cron).await.unwrap();
+    let (of, hidden): (Option<Uuid>, bool) = sqlx::query_as("SELECT duplicate_of, hidden FROM accounts WHERE id = $1").bind(broker_copy).fetch_one(&a.state.db).await.unwrap();
+    assert_eq!((of, hidden), (None, false), "your choice sticks through syncs");
+}

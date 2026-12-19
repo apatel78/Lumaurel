@@ -307,11 +307,16 @@ export interface AccountFull extends Account {
   include_in_spending: boolean
   last_new_data_at: string | null
   sparkline?: Cents[]
+  /** "SimpleFIN", "Plaid", "Manual" or "Disconnected". */
+  source: string
+  /** Set when this is a second copy of another account; it's hidden and not counted. */
+  duplicate_of: string | null
 }
 
 export interface AccountsPage {
   groups: { key: string; label: string; total_cents: Cents; accounts: AccountFull[] }[]
   hidden: AccountFull[]
+  duplicates: (AccountFull & { kept: AccountFull })[]
   types: { key: string; label: string; group: string; group_label: string }[]
   last_sync_label: string
   today: string
@@ -422,6 +427,8 @@ export const api = {
   updateAccount: (id: string, f: { display_name: string; account_type: string; hidden: boolean; include_in_spending: boolean }) =>
     post<Done>(`/accounts/${id}`, pairs({ ...f, hidden: f.hidden ? "1" : undefined, include_in_spending: f.include_in_spending ? "1" : undefined })),
   recordBalance: (id: string, balance: string, date: string) => post<Done>(`/accounts/${id}/balances`, pairs({ balance, date })),
+  useThisCopy: (id: string) => post<Done>(`/accounts/${id}/duplicate/swap`, []),
+  notADuplicate: (id: string) => post<Done>(`/accounts/${id}/duplicate/separate`, []),
   /** Saves names, types and order for every listed account at once (Accounts → Edit). */
   arrangeAccounts: async (accounts: { id: string; name: string; account_type: string }[]): Promise<Done> => {
     const res = await fetch("/api/v1/accounts/arrange", {
