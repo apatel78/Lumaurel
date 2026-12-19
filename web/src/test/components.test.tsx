@@ -66,7 +66,10 @@ describe("MonthSwitch", () => {
 })
 
 describe("CategoryPill", () => {
-  const cats = [{ id: 1, key: "housing", name: "Housing", kind: "expense" as const, color: "#8b5cf6" }]
+  const cats = [
+    { id: 1, key: "housing", name: "Housing", kind: "expense" as const, color: "#8b5cf6", icon: null },
+    { id: 2, key: null, name: "Pets", kind: "expense" as const, color: "#22aa66", icon: "🐶" },
+  ]
   it("asks for a category when one is needed", () => {
     render(<CategoryPill t={txn({})} cats={cats} />)
     expect(el.textContent).toBe("Choose category")
@@ -76,5 +79,12 @@ describe("CategoryPill", () => {
     expect(el.textContent).toBe("Housing")
     render(<CategoryPill t={txn({ split_count: 3 })} cats={cats} />)
     expect(el.textContent).toBe("Split · 3")
+  })
+  it("shows a category's emoji in place of its color dot", () => {
+    render(<CategoryPill t={txn({ category_id: 2, needs_review: false })} cats={cats} />)
+    expect(el.textContent).toBe("🐶Pets")
+    expect(el.querySelector(".dot")).toBeNull()
+    render(<CategoryPill t={txn({ category_id: 1, needs_review: false })} cats={cats} />)
+    expect(el.querySelector(".dot")).not.toBeNull()
   })
 })

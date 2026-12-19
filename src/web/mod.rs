@@ -74,6 +74,7 @@ pub fn router(st: AppState, static_dir: &str) -> Router {
         .route("/settings/categories", get(to_app("settings/categories")).post(settings::create_category))
         .route("/settings/categories/{id}", post(settings::update_category))
         .route("/settings/categories/{id}/archive", post(settings::archive_category))
+        .route("/settings/categories/{id}/delete", post(settings::delete_category))
         .route("/settings/rules", get(to_app("rules")).post(settings::create_rule))
         .route("/settings/rules/rerun", post(settings::rerun_rules))
         .route("/settings/rules/{id}", post(settings::update_rule))

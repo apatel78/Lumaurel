@@ -70,8 +70,8 @@ describe("dates", () => {
 })
 
 describe("category colors", () => {
-  it("maps known categories onto the dark palette and keeps custom colors", () => {
-    expect(categoryColor({ id: 1, key: "housing", name: "Housing", kind: "expense", color: "#8b5cf6" })).toBe("#338ced")
+  it("shows the saved color, built-in or not", () => {
+    expect(categoryColor({ id: 1, key: "housing", name: "Housing", kind: "expense", color: "#ff0000" })).toBe("#ff0000")
     expect(categoryColor({ id: 99, key: null, name: "Pets", kind: "expense", color: "#22aa66" })).toBe("#22aa66")
     expect(categoryColor(undefined)).toBe("#8b8f97")
   })

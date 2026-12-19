@@ -6,11 +6,11 @@
 //   this device, so without a connection you see it as it was, with an "Offline" bar.
 // - Saved pages are deleted when you sign out or your session ends.
 // - Changes (forms, category taps) always need the server; nothing is queued offline.
-const VERSION = "v6"
+const VERSION = "v7"
 const APP = `lumaurel-app-${VERSION}`
 const PAGES = "lumaurel-pages"
 const MAX_PAGES = 40
-const APP_FILES = ["/app.css", "/app.js", "/icon.svg", "/offline.html", "/apple-touch-icon.png", "/manifest.webmanifest"]
+const APP_FILES = ["/app.css", "/app.js", "/theme.js", "/icon.svg", "/offline.html", "/apple-touch-icon.png", "/manifest.webmanifest"]
 // Never saved: sign-in pages, machine endpoints, downloads, and Plaid's return page.
 const NEVER_SAVE = /^\/(login|logout|setup|recover|enroll|api|plaid-oauth|settings\/export|settings\/security)(\/|$)/
 
@@ -45,7 +45,7 @@ function isAppFile(path) {
 }
 
 // The server's copy if it answers within a second, else the cached one.
-const FRESH_FIRST = ["/app.css", "/app.js"]
+const FRESH_FIRST = ["/app.css", "/app.js", "/theme.js"]
 async function freshFirst(req) {
   const cache = await caches.open(APP)
   const fresh = fetch(req).then((res) => {

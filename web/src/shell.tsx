@@ -6,6 +6,8 @@ import { api, tabCache, type SidebarData } from "./api"
 import { Sidebar } from "./components/Sidebar"
 import { isDemo, setDemo } from "./format"
 import css from "./sidebar.css?inline"
+import confirmCss from "./confirm.css?inline"
+import { confirmDialog } from "./confirm"
 
 function Shell({ page }: { page: string }) {
   // Drawn at once from this tab's last copy, then refreshed.
@@ -43,7 +45,9 @@ function Shell({ page }: { page: string }) {
 }
 
 const style = document.createElement("style")
-style.textContent = css
+style.textContent = css + confirmCss
+// The server pages' data-confirm forms use the same popup (static/app.js).
+;(window as unknown as { lumaurelConfirm: typeof confirmDialog }).lumaurelConfirm = confirmDialog
 document.head.append(style)
 const root = document.getElementById("side-root")
 if (root) {

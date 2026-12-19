@@ -2,6 +2,7 @@ import { useEffect, useState } from "react"
 import { api, type Category, type Trip, type TripDetail, type Txn } from "../api"
 import { categoryColor, dateRange, dollars, money, shortDate, signed } from "../format"
 import { CategoryPill } from "../components/Transactions"
+import { confirmDialog } from "../confirm"
 import type { PageProps } from "./types"
 
 function CategoryBar({ parts, cats }: { parts: { category_id: number | null; spent_cents: number }[]; cats: Category[] }) {
@@ -200,7 +201,7 @@ export function TripPage({ id, o, version, run }: PageProps & { id: number }) {
           <button
             className="btn-ghost bad"
             onClick={async () => {
-              if (!confirm(`Delete “${t.name}”? Its transactions stay in your history.`)) return
+              if (!(await confirmDialog(`Delete “${t.name}”? Its transactions stay in your history.`, { confirm: "Delete" }))) return
               setDeleted(true)
               if (await run(api.deleteTrip(t.id))) location.hash = "#/trips"
               else setDeleted(false)

@@ -19,6 +19,8 @@ pub struct CategoryInfo {
     pub id: i64,
     pub key: Option<String>,
     pub kind: String,
+    /// Archived: kept on past transactions, never given to new ones.
+    pub archived: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -86,10 +88,18 @@ impl Context {
         memory: HashMap<String, i64>,
         income_sources: HashMap<String, i64>,
     ) -> Self {
-        let category_id_by_key = categories.values().filter_map(|c| c.key.clone().map(|k| (k, c.id))).collect();
+        // Built-in matching (keywords, transfers) only files into categories that aren't archived.
+        let category_id_by_key = categories.values().filter(|c| !c.archived).filter_map(|c| c.key.clone().map(|k| (k, c.id))).collect();
         rules.sort_by_key(|r| (r.priority, r.id));
         let regexes = rules.iter().filter(|r| r.match_ == "regex").map(|r| (r.id, compile(&r.pattern))).collect();
         Context { categories, category_id_by_key, rules, regexes, memory, income_sources }
+    }
+}
+
+impl Context {
+    /// A category new transactions can be filed into: it exists and isn't archived.
+    fn usable(&self, id: i64) -> bool {
+        self.categories.get(&id).is_some_and(|c| !c.archived)
     }
 }
 
@@ -154,10 +164,11 @@ pub fn rule_matches(r: &Rule, t: &Txn, regexes: &HashMap<i64, Option<Regex>>) ->
 /// Pairs money moving between your own accounts: opposite amounts within 4
 /// days, plus a transfer word, a card/loan payment shape, or a contribution
 /// to an investment/HSA account. Closest dates pair first; each pairs once.
-pub fn find_transfer_pairs(txns: &[Txn], is_transfer_category: &dyn Fn(Option<i64>) -> bool) -> Vec<(Uuid, Uuid)> {
+/// `kept` says which transactions keep their category (locked, or filed under an archived one).
+pub fn find_transfer_pairs(txns: &[Txn], is_transfer_category: &dyn Fn(Option<i64>) -> bool, kept: &dyn Fn(&Txn) -> bool) -> Vec<(Uuid, Uuid)> {
     let eligible: Vec<&Txn> = txns
         .iter()
-        .filter(|t| t.amount_cents != 0 && !t.has_splits && (!t.category_locked || is_transfer_category(t.category_id)))
+        .filter(|t| t.amount_cents != 0 && !t.has_splits && (!kept(t) || is_transfer_category(t.category_id)))
         .collect();
     let mut ins: HashMap<i64, Vec<&Txn>> = HashMap::new();
     for t in eligible.iter().filter(|t| t.amount_cents > 0) {
@@ -221,16 +232,16 @@ pub fn derive_kind(cat: Option<&CategoryInfo>, amount_cents: i64, account_type: 
 /// The category for one transaction that is not a transfer and not locked.
 pub fn categorize(t: &Txn, ctx: &Context) -> Pick {
     for r in &ctx.rules {
-        if rule_matches(r, t, &ctx.regexes) && ctx.categories.contains_key(&r.set_category_id) {
+        if rule_matches(r, t, &ctx.regexes) && ctx.usable(r.set_category_id) {
             return Pick { category_id: Some(r.set_category_id), via: "rule", rule_id: Some(r.id) };
         }
     }
     if let Some(&remembered) = ctx.memory.get(&t.payee_normalized)
-        && ctx.categories.contains_key(&remembered) {
+        && ctx.usable(remembered) {
             return Pick { category_id: Some(remembered), via: "memory", rule_id: None };
         }
     if let Some(&source) = ctx.income_sources.get(&t.payee_normalized)
-        && t.amount_cents > 0 && is_in(&CASH, &t.account_type) && ctx.categories.contains_key(&source) {
+        && t.amount_cents > 0 && is_in(&CASH, &t.account_type) && ctx.usable(source) {
             return Pick { category_id: Some(source), via: "income", rule_id: None };
         }
     let text = format!("{} {}", t.payee_normalized, t.description_raw.to_uppercase());
@@ -256,9 +267,11 @@ pub fn categorize(t: &Txn, ctx: &Context) -> Pick {
 pub fn classify_batch(txns: &[Txn], ctx: &Context, new_group_id: &mut dyn FnMut() -> Uuid) -> HashMap<Uuid, Classification> {
     let transfer_cat = ctx.category_id_by_key.get("transfer").copied();
     let is_transfer = |id: Option<i64>| id.and_then(|i| ctx.categories.get(&i)).is_some_and(|c| c.kind == "transfer");
+    // Past transactions keep an archived category; only new ones stop getting it.
+    let kept = |t: &Txn| t.category_locked || t.category_id.and_then(|i| ctx.categories.get(&i)).is_some_and(|c| c.archived);
     let mut out = HashMap::new();
     let by_id: HashMap<Uuid, &Txn> = txns.iter().map(|t| (t.id, t)).collect();
-    for (a_id, b_id) in find_transfer_pairs(txns, &is_transfer) {
+    for (a_id, b_id) in find_transfer_pairs(txns, &is_transfer, &kept) {
         let (a, b) = (by_id[&a_id], by_id[&b_id]);
         let group = match (a.transfer_group_id, b.transfer_group_id) {
             (Some(x), Some(y)) if x == y => x,
@@ -268,10 +281,10 @@ pub fn classify_batch(txns: &[Txn], ctx: &Context, new_group_id: &mut dyn FnMut(
             out.insert(
                 t.id,
                 Classification {
-                    category_id: if t.category_locked { t.category_id } else { transfer_cat },
+                    category_id: if kept(t) { t.category_id } else { transfer_cat },
                     kind: "transfer".into(),
                     transfer_group_id: Some(group),
-                    via: if t.category_locked { "locked" } else { "transfer" },
+                    via: if kept(t) { "locked" } else { "transfer" },
                     rule_id: None,
                 },
             );
@@ -281,7 +294,7 @@ pub fn classify_batch(txns: &[Txn], ctx: &Context, new_group_id: &mut dyn FnMut(
         if out.contains_key(&t.id) {
             continue;
         }
-        if t.category_locked || t.has_splits {
+        if kept(t) || t.has_splits {
             let cat = t.category_id.and_then(|i| ctx.categories.get(&i));
             let kind = if t.has_splits {
                 if t.amount_cents > 0 { "refund".into() } else { "expense".into() }
@@ -315,7 +328,7 @@ mod tests {
     fn cats() -> HashMap<i64, CategoryInfo> {
         [(1, "dining", "expense"), (2, "transfer", "transfer"), (3, "paycheck", "income"), (4, "shopping", "expense")]
             .into_iter()
-            .map(|(id, key, kind)| (id, CategoryInfo { id, key: Some(key.into()), kind: kind.into() }))
+            .map(|(id, key, kind)| (id, CategoryInfo { id, key: Some(key.into()), kind: kind.into(), archived: false }))
             .collect()
     }
 

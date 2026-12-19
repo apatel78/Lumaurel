@@ -12,7 +12,7 @@ pub async fn load_context(db: &mut PgConnection) -> sqlx::Result<Context> {
     let cats: Vec<(i64, Option<String>, String, bool)> =
         sqlx::query_as("SELECT id, key, kind, archived FROM categories").fetch_all(&mut *db).await?;
     let archived: HashMap<i64, bool> = cats.iter().map(|c| (c.0, c.3)).collect();
-    let categories = cats.into_iter().map(|(id, key, kind, _)| (id, CategoryInfo { id, key, kind })).collect();
+    let categories = cats.into_iter().map(|(id, key, kind, archived)| (id, CategoryInfo { id, key, kind, archived })).collect();
     #[derive(sqlx::FromRow)]
     struct RuleRow {
         id: i64,

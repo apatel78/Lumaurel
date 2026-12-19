@@ -19,6 +19,8 @@ export interface Category {
   name: string
   kind: "expense" | "income" | "transfer"
   color: string
+  /** An emoji shown in place of the color dot. */
+  icon: string | null
 }
 
 export interface Txn {
@@ -477,8 +479,9 @@ export const api = {
   },
 
   categories: () => get<{ categories: CategoryFull[] }>("/api/v1/categories"),
-  createCategory: (f: { name: string; kind: string; color: string }) => post<Done>("/settings/categories", pairs(f)),
-  updateCategory: (id: number, f: { name: string; color: string }) => post<Done>(`/settings/categories/${id}`, pairs(f)),
+  createCategory: (f: { name: string; kind: string; color: string; icon: string }) => post<Done>("/settings/categories", pairs(f)),
+  updateCategory: (id: number, f: { name: string; color: string; icon: string }) => post<Done>(`/settings/categories/${id}`, pairs(f)),
+  deleteCategory: (id: number) => post<Done>(`/settings/categories/${id}/delete`, []),
   archiveCategory: (id: number, archived: boolean) => post<Done>(`/settings/categories/${id}/archive`, pairs({ archived: archived ? "1" : "0" })),
 
   settings: () => get<SettingsInfo>("/api/v1/settings"),

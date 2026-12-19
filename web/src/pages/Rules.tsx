@@ -1,8 +1,10 @@
 import { useEffect, useState } from "react"
+import { CategoryMark } from "../components/CategoryMark"
 import { api, type Rule, type RulesPage as Data } from "../api"
-import { categoryColor, money, toInput } from "../format"
+import { money, toInput } from "../format"
 import { CategorySelect } from "../components/Transactions"
 import { BackLink } from "../components/Bits"
+import { confirmDialog } from "../confirm"
 import type { PageProps } from "./types"
 
 interface Draft {
@@ -169,7 +171,7 @@ export function RulesPage({ o, version, run, query, search }: PageProps & { quer
             const extra = [r.account_name, r.amount_min_cents != null && `${money(r.amount_min_cents)}+`, r.amount_max_cents != null && `up to ${money(r.amount_max_cents)}`].filter(Boolean)
             return (
               <li key={r.id} className={`rec ${r.enabled ? "" : "paused"}`}>
-                <span className="dot" style={{ background: categoryColor(c) }} />
+                <CategoryMark c={c} />
                 <div className="grow">
                   <div className="t">
                     {label(data.fields, r.field)} {label(data.matches, r.match)} <code>{r.pattern}</code> → {c?.name ?? "?"}
@@ -187,7 +189,7 @@ export function RulesPage({ o, version, run, query, search }: PageProps & { quer
                   <button className="btn-outline" onClick={() => setEditing(r.id)}>
                     Edit
                   </button>
-                  <button className="btn-ghost bad" onClick={() => confirm(`Delete the rule for “${r.pattern}”?`) && run(api.deleteRule(r.id))}>
+                  <button className="btn-ghost bad" onClick={async () => (await confirmDialog(`Delete the rule for “${r.pattern}”?`, { confirm: "Delete" })) && run(api.deleteRule(r.id))}>
                     Delete
                   </button>
                 </div>

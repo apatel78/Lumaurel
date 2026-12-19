@@ -21,8 +21,31 @@
   --chart: #c8f169;
   --track: #24262c;
   --shadow: none;
+  --input-bg: #111216;
+  --input-line: #2a2c32;
   --font: Inter, -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
   color-scheme: dark;
+}
+
+:root[data-theme="light"] {
+  --bg: #f6f7f9;
+  --fg: #15171c;
+  --card: #ffffff;
+  --muted: #eceef2;
+  --muted-fg: #6b7079;
+  --border: #e3e5ea;
+  --primary: #4d7c0f;
+  --primary-fg: #ffffff;
+  --accent: #f0f1f4;
+  --danger: #dc2626;
+  --income: #15803d;
+  --warning: #b45309;
+  --warning-bg: #fdf0e6;
+  --chart: #4d7c0f;
+  --track: #e3e5ea;
+  --input-bg: #ffffff;
+  --input-line: #d5d8de;
+  color-scheme: light;
 }
 
 *, *::before, *::after { box-sizing: border-box; }
@@ -75,6 +98,7 @@ small, .muted { color: var(--muted-fg); }
 .export-labels { font-size: 12px; font-weight: 600; color: var(--muted-fg); text-transform: uppercase; margin-bottom: -6px; }
 @media (max-width: 560px) { .export-row { grid-template-columns: 1fr 1fr; } .export-row strong { grid-column: 1 / -1; } .export-labels { display: none; } }
 #side-root:empty { width: 260px; flex: none; background: #101114; border-right: 1px solid #1f2126; }
+:root[data-theme="light"] #side-root:empty { background: #ffffff; border-right-color: #e9ebef; }
 @media (min-width: 901px) { .main { padding: 24px 32px 48px; } }
 @media (max-width: 900px) { .shell { flex-direction: column; } #side-root:empty { width: auto; height: 160px; } }
 
@@ -185,6 +209,7 @@ html { -webkit-tap-highlight-color: transparent; overscroll-behavior-y: none; }
   background: #fef3c7; color: #78350f; font-size: 14px; text-align: center;
 }
 .offline-bar { background: #422006; color: #fde68a; }
+:root[data-theme="light"] .offline-bar { background: #fef3c7; color: #78350f; }
 .is-offline [hx-post], .is-offline form[method="post"] button { opacity: 0.5; }
 .is-offline .main { padding-top: 16px; }
 
@@ -206,4 +231,4 @@ html { -webkit-tap-highlight-color: transparent; overscroll-behavior-y: none; }
 
 /* Links and inputs in the dark theme. */
 a:hover { color: var(--primary); }
-input, select, textarea { background: #111216; color: var(--fg); border-color: #2a2c32; }
+input, select, textarea { background: var(--input-bg); color: var(--fg); border-color: var(--input-line); }

@@ -6,12 +6,17 @@
 .side {
   --side: #101114; --hover: #1a1b1f; --chip: #1f2126; --line-soft: #1f2126; --control: #2a2c32;
   --text: #ededef; --text-2: #c9cbd1; --text-3: #b4b7be; --muted: #9b9ea6;
-  --accent: #c8f169; --warn-bg: #3a2414; --warn: #f3a37a;
+  --accent: #c8f169; --warn-bg: #3a2414; --warn: #f3a37a; --knob: #d6d8de;
   width: 260px; flex: none; position: sticky; top: 0; height: 100vh; overflow-y: auto;
   background: var(--side); border-right: 1px solid var(--line-soft);
   padding: 20px 12px; display: flex; flex-direction: column; gap: 22px;
   font: 14px/normal Inter, -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
   color: var(--text); box-sizing: border-box;
+}
+:root[data-theme="light"] .side {
+  --side: #ffffff; --hover: #f0f1f4; --chip: #eceef2; --line-soft: #e9ebef; --control: #d5d8de;
+  --text: #15171c; --text-2: #2f333b; --text-3: #4a4f59; --muted: #6b7079;
+  --accent: #4d7c0f; --warn-bg: #fdf0e6; --warn: #b45309; --knob: #ffffff;
 }
 .side *, .side *::before, .side *::after { box-sizing: border-box; }
 .side a { text-decoration: none; }
@@ -21,6 +26,11 @@
 .side .muted { color: var(--muted); }
 .side .grow { flex: 1; }
 .side .brand { display: flex; align-items: center; gap: 10px; padding: 0 10px; font-size: 16px; font-weight: 700; }
+.side .theme-btn {
+  width: 30px; height: 30px; flex: none; border: 0; border-radius: 8px; background: transparent; color: var(--text-3);
+  display: flex; align-items: center; justify-content: center;
+}
+.side .theme-btn:hover { background: var(--hover); color: var(--text); }
 .side .nav { position: static; display: flex; flex-direction: column; gap: 2px; padding: 0; border: 0; background: none; backdrop-filter: none; height: auto; }
 .side .nv {
   display: flex; align-items: center; gap: 10px; min-height: 36px; padding: 0 10px; border-radius: 8px;
@@ -42,9 +52,9 @@
 .side .switch { position: relative; display: inline-block; width: 34px; height: 20px; flex: none; }
 .side .switch input { position: absolute; inset: 0; opacity: 0; margin: 0; cursor: pointer; z-index: 1; }
 .side .switch span { position: absolute; inset: 0; border-radius: 999px; background: var(--control); transition: background .15s; }
-.side .switch span::after { content: ""; position: absolute; left: 3px; top: 3px; width: 14px; height: 14px; border-radius: 50%; background: #d6d8de; transition: transform .15s; }
+.side .switch span::after { content: ""; position: absolute; left: 3px; top: 3px; width: 14px; height: 14px; border-radius: 50%; background: var(--knob, #d6d8de); transition: transform .15s; }
 .side .switch input:checked + span { background: var(--accent); }
-.side .switch input:checked + span::after { transform: translateX(14px); background: #0c0d0f; }
+.side .switch input:checked + span::after { transform: translateX(14px); background: var(--side); }
 .side .switch input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 2px; }
 .side :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 

@@ -1,7 +1,9 @@
 import { useEffect, useState } from "react"
+import { CategoryMark } from "../components/CategoryMark"
 import { api, type Category, type RecurringItem, type RecurringPage as Data, type Suggestion } from "../api"
-import { CADENCE_LABEL, categoryColor, dollars, longDate, money, signed, toInput } from "../format"
+import { CADENCE_LABEL, dollars, longDate, money, signed, toInput } from "../format"
 import { BackLink } from "../components/Bits"
+import { confirmDialog } from "../confirm"
 import type { PageProps } from "./types"
 
 const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? "" : "s"}`
@@ -121,7 +123,7 @@ export function RecurringPage({ o, version, run }: PageProps) {
       </li>
     ) : (
       <li key={i.id} className={`rec ${i.active ? "" : "paused"}`}>
-        <span className="dot" style={{ background: categoryColor(cat(i.category_id)) }} />
+        <CategoryMark c={cat(i.category_id)} />
         <div className="grow">
           <div className="t">{i.name}</div>
           <div className="s">
@@ -138,7 +140,7 @@ export function RecurringPage({ o, version, run }: PageProps) {
           <button className="btn-ghost" onClick={() => run(api.saveRecurring(i.id, { ...draftOf(i), active: !i.active }))}>
             {i.active ? "Pause" : "Resume"}
           </button>
-          <button className="btn-ghost bad" aria-label={`Delete ${i.name}`} onClick={() => confirm(`Stop tracking ${i.name}?`) && run(api.deleteRecurring(i.id))}>
+          <button className="btn-ghost bad" aria-label={`Delete ${i.name}`} onClick={async () => (await confirmDialog(`Stop tracking ${i.name}?`, { confirm: "Stop tracking" })) && run(api.deleteRecurring(i.id))}>
             Delete
           </button>
         </div>
@@ -211,7 +213,7 @@ export function RecurringPage({ o, version, run }: PageProps) {
                 </li>
               ) : (
                 <li key={s.payee} className="rec">
-                  <span className="dot" style={{ background: categoryColor(cat(s.category_id)) }} />
+                  <CategoryMark c={cat(s.category_id)} />
                   <div className="grow">
                     <div className="t">{s.name}</div>
                     <div className="s">
