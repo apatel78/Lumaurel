@@ -1357,3 +1357,59 @@ async fn an_account_seen_through_two_sources_is_counted_once(db: PgPool) {
     let (of, hidden): (Option<Uuid>, bool) = sqlx::query_as("SELECT duplicate_of, hidden FROM accounts WHERE id = $1").bind(broker_copy).fetch_one(&a.state.db).await.unwrap();
     assert_eq!((of, hidden), (None, false), "your choice sticks through syncs");
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_hidden_account_counts_toward_nothing_until_shown(db: PgPool) {
+    let a = signed_in_with_bank(db).await;
+    let before = totals(&a).await;
+    let rows: Vec<(Uuid, String, String)> =
+        sqlx::query_as("SELECT id, source_name, account_type FROM accounts WHERE NOT hidden ORDER BY display_order, created_at").fetch_all(&a.state.db).await.unwrap();
+    let card: Uuid = sqlx::query_scalar(
+        "SELECT a.id FROM accounts a WHERE account_type = 'credit_card' AND EXISTS (SELECT 1 FROM transactions t WHERE t.account_id = a.id) ORDER BY display_order LIMIT 1",
+    )
+    .fetch_one(&a.state.db)
+    .await
+    .unwrap();
+    let card_txns: i64 = sqlx::query_scalar("SELECT count(*) FROM transactions WHERE account_id = $1").bind(card).fetch_one(&a.state.db).await.unwrap();
+
+    // Hide it from Accounts → Edit.
+    let list: Vec<Value> = rows.iter().map(|(id, name, t)| json!({ "id": id, "name": name, "account_type": t, "hidden": *id == card })).collect();
+    let r = a.post_json("/api/v1/accounts/arrange", json!({ "accounts": list }), None).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let page = a.get_api("/api/v1/accounts").await;
+    assert!(page["hidden"].as_array().unwrap().iter().any(|h| h["id"] == json!(card)), "listed with the hidden accounts");
+    let hidden = totals(&a).await;
+    assert_ne!(hidden.0, before.0, "left out of net worth");
+    assert_ne!(hidden.1, before.1, "left out of spending");
+    assert_eq!(hidden.2.as_i64().unwrap(), before.2.as_i64().unwrap() - card_txns, "its transactions are left out");
+
+    // A sync doesn't bring it back.
+    let fake = Arc::new(FakeSimpleFin::new(a.state.cfg.today(), 120, a.state.cfg.tz));
+    Runner::new(a.state.db.clone(), a.state.cfg.clone(), fake).run(Trigger::Cron).await.unwrap();
+    assert!(sqlx::query_scalar::<_, bool>("SELECT hidden FROM accounts WHERE id = $1").bind(card).fetch_one(&a.state.db).await.unwrap());
+
+    // Show brings everything back.
+    let r = a.post_api(&format!("/accounts/{card}/show"), &[]).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(totals(&a).await, before);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn settings_pages_use_the_apps_sidebar_and_a_back_arrow(db: PgPool) {
+    let a = signed_in_with_bank(db).await;
+    for page in ["/settings/connections", "/settings/coverage", "/settings/import", "/settings/export", "/settings/security"] {
+        let r = a.get(page).await;
+        assert_eq!(r.status, StatusCode::OK, "{page}");
+        assert!(r.body.contains(r#"<div id="side-root" data-page="settings"></div>"#), "{page}: the React sidebar mounts here");
+        assert!(r.body.contains(r#"src="/app/shell.js?v="#), "{page}");
+        assert!(!r.body.contains(r#"<nav class="nav""#), "{page}: no second, different sidebar");
+        assert!(r.body.contains(r#"href="/app/#/settings" aria-label="Back to settings""#), "{page}: back arrow to Settings");
+        assert!(!r.body.contains("‹"), "{page}: the arrow has no text");
+    }
+    // The sidebar's own small endpoint matches what the Overview gives it.
+    let side = a.get_api("/api/v1/sidebar").await;
+    let o = a.get_api("/api/v1/overview").await;
+    assert_eq!(side["accounts"], o["accounts"]);
+    assert_eq!(side["uncategorized"], o["uncategorized"]);
+    assert_eq!(side["last_sync_label"], o["last_sync_label"]);
+}

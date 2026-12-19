@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react"
-import { api, type Overview } from "./api"
+import { api, tabCache, type Overview } from "./api"
 import { InvestmentsCard, Kpis, MonthCard, NetWorthCard, UpcomingCard } from "./components/Cards"
 import { INext, IPrev, ISearch } from "./components/Icons"
 import { Sidebar } from "./components/Sidebar"
@@ -34,7 +34,8 @@ function useRoute() {
 export default function App() {
   const route = useRoute()
   const [month, setMonth] = useState<string | undefined>(() => new URLSearchParams(location.search).get("month") ?? undefined)
-  const [data, setData] = useState<Overview | null>(null)
+  // The current month's overview from earlier in this tab, so pages draw at once and refresh after.
+  const [data, setData] = useState<Overview | null>(() => (month ? null : tabCache.get<Overview>("overview")))
   const [error, setError] = useState<string | null>(null)
   const [version, setVersion] = useState(0)
   const [query, setQuery] = useState("")
@@ -51,6 +52,10 @@ export default function App() {
       .then((d) => {
         if (!live) return
         setData(d)
+        if (!month) {
+          tabCache.set("overview", d)
+          tabCache.set("sidebar", { accounts: d.accounts, uncategorized: d.uncategorized, last_sync_label: d.last_sync_label })
+        }
         setError(null)
       })
       .catch((e: Error) => live && setError(e.message))
@@ -215,12 +220,7 @@ export default function App() {
   } else if (page === "recurring") {
     body = <RecurringPage {...props} />
   } else if (page === "rules") {
-    body = (
-      <>
-        <div className="head-search">{searchBox}</div>
-        <RulesPage {...props} />
-      </>
-    )
+    body = <RulesPage {...props} search={searchBox} />
   } else {
     body = (
       <>

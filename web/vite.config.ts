@@ -6,7 +6,15 @@ import react from "@vitejs/plugin-react"
 export default defineConfig({
   plugins: [react()],
   base: "/app/",
-  build: { outDir: "../static/app", emptyOutDir: true },
+  build: {
+    outDir: "../static/app",
+    emptyOutDir: true,
+    rollupOptions: {
+      // shell.js: the sidebar for the server-rendered settings pages (templates/layout.html).
+      input: { main: "index.html", shell: "src/shell.tsx" },
+      output: { entryFileNames: (c) => (c.name === "shell" ? "shell.js" : "assets/[name]-[hash].js") },
+    },
+  },
   server: {
     port: 5173,
     // Everything that isn't the React app goes to the Rust server (API, old pages, icons).

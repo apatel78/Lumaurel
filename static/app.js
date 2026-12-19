@@ -179,7 +179,10 @@
       e.stopImmediatePropagation()
       return errorToast(OFFLINE_MESSAGE)
     }
-    if (form.getAttribute("action") === "/logout") forgetSavedPages()
+    if (form.getAttribute("action") === "/logout") {
+      forgetSavedPages()
+      try { sessionStorage.clear() } catch {}
+    }
     if (form.dataset.confirm && !window.confirm(form.dataset.confirm)) {
       e.preventDefault()
       e.stopImmediatePropagation()

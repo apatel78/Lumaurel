@@ -68,14 +68,14 @@ pub async fn trips(State(st): State<AppState>) -> Res {
     let rows: Vec<(i64, String, Option<NaiveDate>, Option<NaiveDate>, Option<String>, i64, i64, Option<NaiveDate>, Option<NaiveDate>)> = sqlx::query_as(
         "SELECT tr.id, tr.name, tr.start_date, tr.end_date, tr.note, count(t.id), coalesce(-sum(t.amount_cents), 0)::bigint,
                 min(t.posted_date), max(t.posted_date)
-         FROM trips tr LEFT JOIN transactions t ON t.trip_id = tr.id
+         FROM trips tr LEFT JOIN (SELECT t.* FROM transactions t JOIN accounts a ON a.id = t.account_id WHERE NOT a.hidden) t ON t.trip_id = tr.id
          GROUP BY tr.id ORDER BY coalesce(tr.start_date, min(t.posted_date)) DESC NULLS LAST, tr.id DESC",
     )
     .fetch_all(&mut *conn)
     .await?;
     let cats: Vec<(i64, Option<i64>, i64)> = sqlx::query_as(
-        "SELECT trip_id, category_id, (-sum(amount_cents))::bigint FROM transactions
-         WHERE trip_id IS NOT NULL GROUP BY 1, 2 HAVING sum(amount_cents) < 0 ORDER BY 1, 3 DESC",
+        "SELECT t.trip_id, t.category_id, (-sum(t.amount_cents))::bigint FROM transactions t JOIN accounts a ON a.id = t.account_id
+         WHERE t.trip_id IS NOT NULL AND NOT a.hidden GROUP BY 1, 2 HAVING sum(t.amount_cents) < 0 ORDER BY 1, 3 DESC",
     )
     .fetch_all(&mut *conn)
     .await?;

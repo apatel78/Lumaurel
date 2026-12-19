@@ -1,11 +1,12 @@
 // Service worker: makes the home screen app open instantly and work offline.
 //
-// - App files (CSS, JS, icons) come from this device's cache and refresh in the background.
+// - The stylesheet and script come from the server when it answers within a second (so a
+//   change shows on the next load), else from this device's cache. Icons come from the cache.
 // - Pages always load from the server when online. A copy of each page you open is kept on
 //   this device, so without a connection you see it as it was, with an "Offline" bar.
 // - Saved pages are deleted when you sign out or your session ends.
 // - Changes (forms, category taps) always need the server; nothing is queued offline.
-const VERSION = "v5"
+const VERSION = "v6"
 const APP = `lumaurel-app-${VERSION}`
 const PAGES = "lumaurel-pages"
 const MAX_PAGES = 40
@@ -34,6 +35,7 @@ self.addEventListener("fetch", (e) => {
   const url = new URL(req.url)
   if (url.origin !== self.location.origin) return
   if (req.mode === "navigate") return e.respondWith(page(req, url))
+  if (req.method === "GET" && FRESH_FIRST.includes(url.pathname)) return e.respondWith(freshFirst(req))
   if (req.method === "GET" && isAppFile(url.pathname)) return e.respondWith(appFile(e, req))
   // Everything else (form posts, API calls) goes straight to the server.
 })
@@ -42,10 +44,24 @@ function isAppFile(path) {
   return APP_FILES.includes(path) || path.startsWith("/icons/") || path.startsWith("/splash/")
 }
 
+// The server's copy if it answers within a second, else the cached one.
+const FRESH_FIRST = ["/app.css", "/app.js"]
+async function freshFirst(req) {
+  const cache = await caches.open(APP)
+  const fresh = fetch(req).then((res) => {
+    if (res.ok) cache.put(req, res.clone())
+    return res
+  })
+  const slow = new Promise((resolve) => setTimeout(resolve, 1000))
+  const first = await Promise.race([fresh.catch(() => null), slow.then(() => null)])
+  if (first) return first
+  return (await cache.match(req, { ignoreSearch: true })) ?? fresh
+}
+
 // Cached copy right away, refreshed in the background for next time.
 async function appFile(e, req) {
   const cache = await caches.open(APP)
-  const hit = await cache.match(req)
+  const hit = await cache.match(req, { ignoreSearch: true })
   const fresh = fetch(req).then((res) => {
     if (res.ok) cache.put(req, res.clone())
     return res

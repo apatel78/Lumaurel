@@ -105,6 +105,38 @@ export interface Overview {
   last_sync_label: string
 }
 
+/** What the sidebar shows (GET /api/v1/sidebar; also a subset of Overview). */
+export type SidebarData = Pick<Overview, "accounts" | "uncategorized" | "last_sync_label">
+
+/**
+ * The last data loaded in this browser tab, so a page can draw at once and refresh after.
+ * sessionStorage: gone when the tab closes, and cleared on sign-out.
+ */
+export const tabCache = {
+  get<T>(key: string): T | null {
+    try {
+      const v = sessionStorage.getItem(`lumaurel:${key}`)
+      return v ? (JSON.parse(v) as T) : null
+    } catch {
+      return null
+    }
+  },
+  set(key: string, value: unknown) {
+    try {
+      sessionStorage.setItem(`lumaurel:${key}`, JSON.stringify(value))
+    } catch {
+      // Full or unavailable: just don't cache.
+    }
+  },
+  clear() {
+    try {
+      sessionStorage.clear()
+    } catch {
+      // Unavailable.
+    }
+  },
+}
+
 export interface TxnPage {
   rows: Txn[]
   more: boolean
@@ -362,6 +394,7 @@ const pairs = (f: Form): [string, string][] =>
   )
 
 export const api = {
+  sidebar: () => get<SidebarData>("/api/v1/sidebar"),
   overview: (month?: string) => get<Overview>(`/api/v1/overview${month ? `?month=${month}` : ""}`),
   transactions: (params: Record<string, string | undefined>) => {
     const q = new URLSearchParams(Object.entries(params).filter((e): e is [string, string] => !!e[1]))
@@ -428,9 +461,10 @@ export const api = {
     post<Done>(`/accounts/${id}`, pairs({ ...f, hidden: f.hidden ? "1" : undefined, include_in_spending: f.include_in_spending ? "1" : undefined })),
   recordBalance: (id: string, balance: string, date: string) => post<Done>(`/accounts/${id}/balances`, pairs({ balance, date })),
   useThisCopy: (id: string) => post<Done>(`/accounts/${id}/duplicate/swap`, []),
+  showAccount: (id: string) => post<Done>(`/accounts/${id}/show`, []),
   notADuplicate: (id: string) => post<Done>(`/accounts/${id}/duplicate/separate`, []),
   /** Saves names, types and order for every listed account at once (Accounts → Edit). */
-  arrangeAccounts: async (accounts: { id: string; name: string; account_type: string }[]): Promise<Done> => {
+  arrangeAccounts: async (accounts: { id: string; name: string; account_type: string; hidden: boolean }[]): Promise<Done> => {
     const res = await fetch("/api/v1/accounts/arrange", {
       method: "POST",
       headers: { Accept: "application/json", "Content-Type": "application/json" },

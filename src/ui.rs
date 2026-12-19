@@ -89,36 +89,6 @@ pub fn is_color(c: &str) -> bool {
     (b.len() == 7 || b.len() == 4) && b[0] == b'#' && b[1..].iter().all(|x| x.is_ascii_hexdigit())
 }
 
-pub fn icon(name: &str) -> String {
-    let d = match name {
-        "home" => "M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1z",
-        "accounts" => "M3 9h18M5 9v9m4.5-9v9m5-9v9M19 9v9M2 20h20M12 3l9 4H3z",
-        "transactions" => "M4 6h16M4 12h16M4 18h10",
-        "spending" => "M12 3v18M17 7H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6",
-        "more" => "M5 12h.01M12 12h.01M19 12h.01",
-        "income" => "M12 19V5m-6 6 6-6 6 6",
-        "investments" => "M3 17l6-6 4 4 8-8M15 7h6v6",
-        "hsa" => "M12 21s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 11c0 5.6-7 10-7 10z",
-        _ => "M4 7h16v10H4zM8 12h.01M16 12h.01M12 9.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5z",
-    };
-    let sw = if name == "more" { "3" } else { "1.8" };
-    format!(
-        r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="{sw}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{d}"></path></svg>"#
-    )
-}
-
-/// One bottom/side navigation link.
-pub fn nav_link(label: &str, href: &str, icon_name: &str, current_path: &str, prefixes: &[&str]) -> String {
-    let current = if prefixes.is_empty() { current_path == href } else { prefixes.iter().any(|p| current_path.starts_with(p)) };
-    format!(
-        r#"<a href="{}"{}>{}<span>{}</span></a>"#,
-        esc(href),
-        if current { r#" aria-current="page""# } else { "" },
-        icon(icon_name),
-        esc(label)
-    )
-}
-
 /// A tiny trend line (no axes) for account rows.
 pub fn sparkline(values: &[i64]) -> String {
     if values.len() < 2 {

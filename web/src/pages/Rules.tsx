@@ -2,6 +2,7 @@ import { useEffect, useState } from "react"
 import { api, type Rule, type RulesPage as Data } from "../api"
 import { categoryColor, money, toInput } from "../format"
 import { CategorySelect } from "../components/Transactions"
+import { BackLink } from "../components/Bits"
 import type { PageProps } from "./types"
 
 interface Draft {
@@ -107,7 +108,7 @@ function RuleForm({ draft, data, o, submit, onSave, onCancel }: { draft: Draft; 
   )
 }
 
-export function RulesPage({ o, version, run, query }: PageProps & { query: string }) {
+export function RulesPage({ o, version, run, query, search }: PageProps & { query: string; search?: React.ReactNode }) {
   const [data, setData] = useState<Data | null>(null)
   const prefill = new URLSearchParams(location.hash.split("?")[1] ?? "").get("pattern")
   const [editing, setEditing] = useState<number | "new" | null>(prefill ? "new" : null)
@@ -131,10 +132,12 @@ export function RulesPage({ o, version, run, query }: PageProps & { query: strin
     <>
       <header className="head">
         <div className="head-left">
+          <BackLink href="#/settings" label="Back to settings" />
           <h1>Rules</h1>
           <span className="muted">Permanent category changes. New transactions are filed by these automatically.</span>
         </div>
         <div className="head-right">
+          {search}
           <button className="btn-outline" onClick={() => run(api.rerunRules())}>
             Re-run all rules
           </button>

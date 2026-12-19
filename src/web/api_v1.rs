@@ -174,6 +174,23 @@ pub async fn overview(State(st): State<AppState>, ctx: Ctx, Query(q): Query<Over
     .into_response())
 }
 
+/// GET /api/v1/sidebar — just what the sidebar shows (for the server-rendered settings pages).
+pub async fn sidebar(State(st): State<AppState>, ctx: Ctx) -> Res {
+    let mut conn = st.db.acquire().await?;
+    let accounts = Account::visible(&mut conn).await?;
+    let uncategorized = classifier::uncategorized_count(&mut conn).await?;
+    let last_sync = last_sync_success(&mut conn).await?;
+    Ok(Json(json!({
+        "accounts": accounts.iter().map(|a| AccountJson {
+            id: a.id, name: a.name(), institution: Some(a.institution.clone()).filter(|s| !s.is_empty()), group: a.group(),
+            group_label: crate::models::group_label(a.group()), type_label: a.type_label(), balance_cents: a.display_cents(), stale: a.stale(chrono::Utc::now()),
+        }).collect::<Vec<_>>(),
+        "uncategorized": uncategorized,
+        "last_sync_label": ui::time_label(last_sync, ctx.tz),
+    }))
+    .into_response())
+}
+
 /// GET /api/v1/transactions — same filters as the Transactions page.
 pub async fn transactions(State(st): State<AppState>, Query(p): Query<Params>) -> Res {
     let mut conn = st.db.acquire().await?;
