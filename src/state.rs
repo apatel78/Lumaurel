@@ -15,7 +15,6 @@ use crate::providers::http::Http;
 pub struct Keys {
     pub sessions: Vec<u8>,
     pub recovery: Vec<u8>,
-    pub undo: Vec<u8>,
     pub enroll: Vec<u8>,
     pub cookies: Key,
 }
@@ -33,7 +32,6 @@ impl Keys {
         Keys {
             sessions: derive(secret, "owner-sessions"),
             recovery: derive(secret, "recovery-codes"),
-            undo: derive(secret, "undo"),
             enroll: derive(secret, "enroll-links"),
             cookies: Key::from(&cookie_key),
         }

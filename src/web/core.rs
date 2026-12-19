@@ -103,7 +103,6 @@ fn flash_cookie(kind: &str, message: &str, secure: bool) -> String {
 
 /// Everything a page needs to know about the request.
 pub struct Ctx {
-    pub path: String,
     pub flash: Option<Flash>,
     pub wants_json: bool,
     pub ip: String,
@@ -119,10 +118,9 @@ pub struct Ctx {
     pub demo: bool,
 }
 
-/// The shared page frame (title, navigation, toasts).
+/// The shared page frame (title, toasts, demo mode).
 pub struct Layout {
     pub title: String,
-    pub path: String,
     pub flash: Option<Flash>,
     pub today: NaiveDate,
     pub tz: Tz,
@@ -149,7 +147,7 @@ pub fn asset_version() -> &'static str {
 
 impl Ctx {
     pub fn layout(&self, title: impl Into<String>) -> Layout {
-        Layout { title: title.into(), path: self.path.clone(), flash: self.flash.clone(), today: self.today, tz: self.tz, demo: self.demo }
+        Layout { title: title.into(), flash: self.flash.clone(), today: self.today, tz: self.tz, demo: self.demo }
     }
 
     pub fn signed_in(&self) -> bool {
@@ -237,7 +235,6 @@ impl FromRequestParts<AppState> for Ctx {
         let peer = parts.extensions.get::<ConnectInfo<SocketAddr>>().map(|c| c.0);
         let accept = header_str(&parts.headers, header::ACCEPT).unwrap_or_default();
         Ok(Ctx {
-            path: parts.uri.path().to_string(),
             flash: read_flash(&jar),
             demo: jar.get(DEMO_COOKIE).is_some_and(|c| c.value() == "1"),
             wants_json: accept.contains("application/json"),

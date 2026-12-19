@@ -25,7 +25,6 @@ pub struct AccountFacts {
     pub account_type: String,
     pub hidden: bool,
     pub source: String,
-    pub connection_label: Option<String>,
     pub last_success_at: Option<DateTime<Utc>>,
     pub balance_cents: Option<i64>,
     pub balance_date: Option<NaiveDate>,
@@ -224,7 +223,7 @@ pub async fn load_watched(db: &mut sqlx::PgConnection) -> sqlx::Result<Vec<Watch
 
 const FACTS_SQL: &str = "SELECT a.id, a.institution, coalesce(nullif(a.display_name, ''), a.source_name) AS name, a.account_type, a.hidden,
     CASE WHEN a.is_manual THEN 'manual / CSV' ELSE coalesce(c.provider, 'disconnected') END AS source,
-    c.label AS connection_label, c.last_success_at,
+    c.last_success_at,
     b.balance_cents, b.as_of_date AS balance_date,
     coalesce(t.n, 0) AS txn_count, t.first_txn, t.last_txn,
     coalesce(h.n, 0) AS holdings,
@@ -241,11 +240,9 @@ pub async fn load(db: &mut sqlx::PgConnection) -> sqlx::Result<Vec<AccountFacts>
     sqlx::query_as(FACTS_SQL).fetch_all(db).await
 }
 
+/// A connection's problems from its last sync, shown above the table.
 pub struct ConnectionLine {
     pub label: String,
-    pub provider: String,
-    pub last_sync: String,
-    pub last_success: String,
     pub problems: Vec<String>,
 }
 
@@ -268,17 +265,14 @@ pub async fn show(State(st): State<AppState>, ctx: Ctx) -> Res {
     let mut conn = st.db.acquire().await?;
     let watched = load_watched(&mut conn).await?;
     let institutions = evaluate(&watched, load(&mut conn).await?, ctx.today);
-    let rows: Vec<(String, String, Option<DateTime<Utc>>, Option<DateTime<Utc>>, Value)> =
-        sqlx::query_as("SELECT label, provider, last_sync_at, last_success_at, last_messages FROM connections ORDER BY created_at")
+    let rows: Vec<(String, Value)> =
+        sqlx::query_as("SELECT label, last_messages FROM connections ORDER BY created_at")
             .fetch_all(&mut *conn)
             .await?;
     let connections = rows
         .into_iter()
-        .map(|(label, provider, sync, success, msgs)| ConnectionLine {
+        .map(|(label, msgs)| ConnectionLine {
             label,
-            provider,
-            last_sync: ui::time_label(sync, ctx.tz),
-            last_success: ui::time_label(success, ctx.tz),
             problems: msgs
                 .as_array()
                 .map(|a| {
@@ -334,7 +328,6 @@ mod tests {
             account_type: t.into(),
             hidden: false,
             source: "simplefin".into(),
-            connection_label: None,
             last_success_at: None,
             balance_cents: Some(100),
             balance_date: Some(NaiveDate::from_ymd_opt(2026, 12, 7).unwrap()),

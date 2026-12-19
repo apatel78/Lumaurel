@@ -116,24 +116,21 @@ pub struct Account {
     pub source_name: String,
     pub display_name: Option<String>,
     pub account_type: String,
-    pub type_locked: bool,
     pub is_manual: bool,
     pub hidden: bool,
     pub include_in_spending: bool,
-    pub display_order: i32,
     pub last_new_data_at: Option<DateTime<Utc>>,
     pub balance_cents: Option<i64>,
     pub balance_date: Option<NaiveDate>,
-    pub extra: Option<serde_json::Value>,
     /// Set when this is a second copy of another account (see sync::dedupe); always hidden.
     pub duplicate_of: Option<Uuid>,
     /// "simplefin", "plaid", or None for manual accounts.
     pub provider: Option<String>,
 }
 
-const ACCOUNT_SELECT: &str = "SELECT a.id, a.connection_id, a.institution, a.source_name, a.display_name, a.account_type, a.type_locked,
-    a.is_manual, a.hidden, a.include_in_spending, a.display_order, a.last_new_data_at, l.balance_cents, l.as_of_date AS balance_date,
-    a.extra, a.duplicate_of, c.provider
+const ACCOUNT_SELECT: &str = "SELECT a.id, a.connection_id, a.institution, a.source_name, a.display_name, a.account_type,
+    a.is_manual, a.hidden, a.include_in_spending, a.last_new_data_at, l.balance_cents, l.as_of_date AS balance_date,
+    a.duplicate_of, c.provider
   FROM accounts a
   LEFT JOIN connections c ON c.id = a.connection_id
   LEFT JOIN LATERAL (SELECT balance_cents, as_of_date FROM balance_snapshots b WHERE b.account_id = a.id
@@ -149,18 +146,11 @@ impl Account {
     pub fn group(&self) -> &'static str {
         group_of(&self.account_type)
     }
-    pub fn liability(&self) -> bool {
-        LIABILITIES.contains(&self.account_type.as_str())
-    }
     pub fn investment(&self) -> bool {
         INVESTMENT_TYPES.contains(&self.account_type.as_str())
     }
     pub fn display_cents(&self) -> Option<i64> {
         self.balance_cents.map(|c| display_balance(&self.account_type, c))
-    }
-    /// One line of loan terms from Plaid Liabilities, e.g. "4.99% · $212.50 minimum · next due 2026-12-28".
-    pub fn loan_terms(&self) -> Option<String> {
-        loan_terms(self.extra.as_ref()?.get("liability")?)
     }
     pub fn stale(&self, now: impl crate::ui::Num<DateTime<Utc>>) -> bool {
         let now = now.get();
@@ -181,6 +171,7 @@ impl Account {
     }
 }
 
+/// One line of loan terms from Plaid Liabilities, e.g. "4.99% interest · $212.50 minimum · next due 2026-12-28".
 pub fn loan_terms(l: &serde_json::Value) -> Option<String> {
     let mut parts = vec![];
     if let Some(r) = l["interest_rate_percent"].as_f64() {
@@ -224,9 +215,6 @@ impl Category {
         .await
     }
 
-    pub async fn active(db: &mut PgConnection) -> sqlx::Result<Vec<Category>> {
-        Ok(Self::all(db).await?.into_iter().filter(|c| !c.archived).collect())
-    }
 
     pub async fn find(db: &mut PgConnection, id: i64) -> sqlx::Result<Option<Category>> {
         sqlx::query_as("SELECT id, key, name, kind, color, icon, archived, sort_order FROM categories WHERE id = $1").bind(id).fetch_optional(db).await

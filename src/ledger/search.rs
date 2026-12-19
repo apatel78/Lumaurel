@@ -70,26 +70,6 @@ impl Search {
         }
     }
 
-    /// The active filters as query-string pairs (without the page).
-    pub fn filters(&self) -> Vec<(&'static str, String)> {
-        let mut out = vec![];
-        let mut push = |k: &'static str, v: Option<String>| {
-            if let Some(v) = v {
-                out.push((k, v));
-            }
-        };
-        push("q", self.q.clone());
-        push("account", self.account.map(|a| a.to_string()));
-        push("from", self.from.map(|d| d.to_string()));
-        push("to", self.to.map(|d| d.to_string()));
-        push("min", self.min.map(|c| money::to_input(Some(c))));
-        push("max", self.max.map(|c| money::to_input(Some(c))));
-        push("status", self.status.clone());
-        push("category", self.category.clone());
-        push("kind", self.kind.clone());
-        out
-    }
-
     fn where_clause<'a>(&'a self, b: &mut QueryBuilder<'a, Postgres>) {
         b.push(" WHERE NOT a.hidden");
         if let Some(a) = self.account {

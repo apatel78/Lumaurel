@@ -1,0 +1,230 @@
+//! Settings → Import CSV: upload, column mapping and import.
+
+use askama::Template;
+use axum::extract::{Multipart, State};
+use axum::http::StatusCode;
+use axum::Form;
+use chrono::{DateTime, NaiveDate, Utc};
+use uuid::Uuid;
+
+use crate::web::core::*;
+use crate::imports::importer::{self, ImportResult, Inspection, Request as ImportRequest};
+use crate::imports::mappings::RawMapping;
+use crate::models::Account;
+use crate::state::AppState;
+use crate::util::{parse_iso_date, pluralize};
+use crate::{money, ui};
+
+pub struct ManualRow {
+    pub id: Uuid,
+    pub label: String,
+    pub name: String,
+    pub sub: String,
+}
+
+#[derive(Template)]
+#[template(path = "import.html")]
+struct ImportPage {
+    l: Layout,
+    accounts: Vec<ManualRow>,
+}
+
+async fn manual_rows(st: &AppState, ctx: &Ctx) -> Res<Vec<ManualRow>> {
+    let mut conn = st.db.acquire().await?;
+    let accounts: Vec<Account> = Account::all(&mut conn).await?.into_iter().filter(|a| a.is_manual).collect();
+    let maps: Vec<(Uuid, String, Option<DateTime<Utc>>)> =
+        sqlx::query_as("SELECT account_id, kind, last_import_at FROM csv_mappings ORDER BY kind").fetch_all(&mut *conn).await?;
+    Ok(accounts
+        .iter()
+        .map(|a| {
+            let mine: Vec<&(Uuid, String, Option<DateTime<Utc>>)> = maps.iter().filter(|m| m.0 == a.id).collect();
+            let last = mine.iter().filter_map(|m| m.2).max();
+            let kinds: Vec<&str> = mine.iter().map(|m| m.1.as_str()).collect();
+            let mut sub = format!("{} · {} · last import {}", a.institution, a.type_label(), ui::time_label(last, ctx.tz));
+            if !kinds.is_empty() {
+                sub.push_str(&format!(" · saved columns: {}", kinds.join(", ")));
+            }
+            ManualRow { id: a.id, label: format!("{} ({})", a.name(), a.institution), name: a.name(), sub }
+        })
+        .collect())
+}
+
+pub async fn import_page(State(st): State<AppState>, ctx: Ctx) -> Res {
+    let accounts = manual_rows(&st, &ctx).await?;
+    render(ImportPage { l: ctx.layout("Import CSV"), accounts })
+}
+
+#[derive(Template)]
+#[template(path = "import_mapping.html")]
+struct MappingPage {
+    l: Layout,
+    account_id: Uuid,
+    account_name: String,
+    kind: String,
+    csv: String,
+    info: Inspection,
+    m: RawMapping,
+    balance: String,
+    as_of_date: String,
+    balance_from_holdings: bool,
+    result: Option<ImportResult>,
+    error: Option<String>,
+}
+
+impl MappingPage {
+    pub fn sel(&self, key: &str, col: &str) -> bool {
+        self.m.get(key).is_some_and(|v| v == col)
+    }
+    pub fn val(&self, key: &str) -> String {
+        self.m.get(key).cloned().unwrap_or_default()
+    }
+    pub fn negate(&self) -> bool {
+        matches!(self.m.get("negate").map(|s| s.as_str()), Some("1" | "true" | "on" | "yes"))
+    }
+    pub fn cell(&self, row: &[String], i: impl ui::Num<usize>) -> String {
+        row.get(i.get()).cloned().unwrap_or_default()
+    }
+    pub fn short(&self, d: &Option<NaiveDate>) -> String {
+        d.map(|d| ui::short_date(d, self.l.today)).unwrap_or_default()
+    }
+}
+
+/// Step 1: the uploaded file, its columns guessed (or your saved choice).
+pub async fn inspect_import(State(st): State<AppState>, ctx: Ctx, mut mp: Multipart) -> Res {
+    let mut account_id = String::new();
+    let mut kind = String::new();
+    let mut bytes: Option<Vec<u8>> = None;
+    while let Ok(Some(field)) = mp.next_field().await {
+        match field.name().unwrap_or("") {
+            "account_id" => account_id = field.text().await.unwrap_or_default(),
+            "kind" => kind = field.text().await.unwrap_or_default(),
+            "file" => match field.bytes().await {
+                Ok(b) => bytes = Some(b.to_vec()),
+                Err(_) => return Ok(ctx.redirect_alert("/settings/import", "The file is larger than 2 MB")),
+            },
+            _ => {}
+        }
+    }
+    let Ok(account_id) = Uuid::parse_str(account_id.trim()) else { return Ok(ctx.redirect_alert("/settings/import", "Pick an account")) };
+    let kind = if importer::KINDS.contains(&kind.as_str()) { kind } else { "transactions".into() };
+    let Some(bytes) = bytes.filter(|b| !b.is_empty()) else { return Ok(ctx.redirect_alert("/settings/import", "Choose a CSV file")) };
+    if bytes.len() > importer::MAX_CSV_BYTES {
+        return Ok(ctx.redirect_alert("/settings/import", "The file is larger than 2 MB"));
+    }
+    let csv = importer::decode(&bytes);
+    let info = match importer::inspect_file(&st.db, account_id, &kind, &csv).await {
+        Ok(i) => i,
+        Err(e) => return Ok(ctx.redirect_alert("/settings/import", &e.to_string())),
+    };
+    let mut conn = st.db.acquire().await?;
+    let account = Account::find(&mut conn, account_id).await?.or_404()?;
+    render(MappingPage {
+        l: ctx.layout("Check columns"),
+        account_id,
+        account_name: account.name(),
+        m: info.guess.clone(),
+        kind,
+        csv,
+        info,
+        balance: String::new(),
+        as_of_date: ctx.today.to_string(),
+        balance_from_holdings: true,
+        result: None,
+        error: None,
+    })
+}
+
+/// Step 2: preview or import with the chosen columns.
+pub async fn run_import(State(st): State<AppState>, ctx: Ctx, Form(pairs): Form<Vec<(String, String)>>) -> Res {
+    let get = |k: &str| first_value(&pairs, k).unwrap_or_default();
+    let Ok(account_id) = Uuid::parse_str(get("account_id").trim()) else { return Ok(ctx.redirect_alert("/settings/import", "Pick an account")) };
+    let kind = get("kind");
+    let csv = get("csv");
+    let mut mapping = RawMapping::new();
+    for (k, v) in &pairs {
+        if let Some(name) = k.strip_prefix("mapping[").and_then(|r| r.strip_suffix(']')) {
+            // A checkbox sends a hidden "0" then "1" when ticked; the last value wins.
+            mapping.insert(name.to_string(), v.clone());
+        }
+    }
+    let balance_raw = get("balance");
+    let as_of_raw = get("as_of_date");
+    let bfh = all_values(&pairs, "balance_from_holdings").iter().any(|v| v == "1");
+    let dry_run = get("commit_action") == "preview";
+    let mut conn = st.db.acquire().await?;
+    let account = Account::find(&mut conn, account_id).await?.or_404()?;
+    drop(conn);
+    let page = |result: Option<ImportResult>, error: Option<String>, info: Inspection| MappingPage {
+        l: ctx.layout("Check columns"),
+        account_id,
+        account_name: account.name(),
+        kind: kind.clone(),
+        csv: csv.clone(),
+        info,
+        m: mapping.clone(),
+        balance: balance_raw.clone(),
+        as_of_date: if as_of_raw.is_empty() { ctx.today.to_string() } else { as_of_raw.clone() },
+        balance_from_holdings: bfh,
+        result,
+        error,
+    };
+    let balance = if balance_raw.trim().is_empty() {
+        None
+    } else {
+        match money::parse_dollars(&balance_raw) {
+            Ok(c) => Some(c),
+            Err(_) => return fail_mapping(&st, &ctx, account_id, &kind, &csv, "Enter the balance as dollars, like 1250.00", &page).await,
+        }
+    };
+    let as_of_date = if as_of_raw.trim().is_empty() {
+        None
+    } else {
+        match parse_iso_date(&as_of_raw) {
+            Some(d) => Some(d),
+            None => return fail_mapping(&st, &ctx, account_id, &kind, &csv, "Dates are YYYY-MM-DD", &page).await,
+        }
+    };
+    let req = ImportRequest {
+        account_id,
+        kind: kind.clone(),
+        csv: csv.clone(),
+        mapping: Some(mapping.clone()),
+        as_of_date,
+        balance,
+        balance_from_holdings: bfh,
+        dry_run,
+        save_mapping: true,
+    };
+    match importer::run(&st.db, &st.cfg, req).await {
+        Ok(r) if r.dry_run => {
+            let info = importer::inspect_file(&st.db, account_id, &kind, &csv).await.map_err(|e| anyhow::anyhow!(e.to_string()))?;
+            render(page(Some(r), None, info))
+        }
+        Ok(r) => Ok(ctx.redirect_notice("/settings/import", &import_message(&r))),
+        Err(e) => fail_mapping(&st, &ctx, account_id, &kind, &csv, &e.to_string(), &page).await,
+    }
+}
+
+async fn fail_mapping(
+    st: &AppState,
+    ctx: &Ctx,
+    account_id: Uuid,
+    kind: &str,
+    csv: &str,
+    message: &str,
+    page: &(dyn Fn(Option<ImportResult>, Option<String>, Inspection) -> MappingPage + Sync),
+) -> Res {
+    match importer::inspect_file(&st.db, account_id, kind, csv).await {
+        Ok(info) => render_status(StatusCode::UNPROCESSABLE_ENTITY, page(None, Some(message.to_string()), info)),
+        Err(_) => Ok(ctx.redirect_alert("/settings/import", message)),
+    }
+}
+
+pub fn import_message(r: &ImportResult) -> String {
+    if r.kind == "holdings" {
+        format!("Imported {}.", pluralize(r.holdings as i64, "holding"))
+    } else {
+        let skipped = if r.errors.is_empty() { String::new() } else { format!(" {} skipped.", pluralize(r.errors.len() as i64, "row")) };
+        format!("Imported: {} new, {} updated, {} already there.{skipped}", r.added, r.updated, r.unchanged)
+    }
+}

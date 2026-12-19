@@ -104,17 +104,6 @@ pub struct MonthIncome {
     pub other: i64,
 }
 
-impl MonthIncome {
-    pub fn bucket(&self, b: &str) -> i64 {
-        match b {
-            "paychecks" => self.paychecks,
-            "interest" => self.interest,
-            "dividends" => self.dividends,
-            _ => self.other,
-        }
-    }
-}
-
 /// Income per month, split into paychecks, interest, dividends and other.
 /// Counts income and interest from accounts you have not hidden. Refunds
 /// and transfers are never income. A split counts each line's category.

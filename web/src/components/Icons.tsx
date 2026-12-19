@@ -100,20 +100,6 @@ export const IPlane = ({ size }: P) => (
     <path d="m6 17-2.5-.5L5 15l2.5.5" />
   </svg>
 )
-export const IRepeat = ({ size }: P) => (
-  <svg {...base(size)}>
-    <path d="M17 2l3 3-3 3" />
-    <path d="M4 11V9a4 4 0 0 1 4-4h12" />
-    <path d="M7 22l-3-3 3-3" />
-    <path d="M20 13v2a4 4 0 0 1-4 4H4" />
-  </svg>
-)
-export const IRule = ({ size }: P) => (
-  <svg {...base(size)}>
-    <path d="M4 6h10M4 12h7M4 18h10" />
-    <path d="m15 11 2.5 2.5L22 9" />
-  </svg>
-)
 export const IEye = ({ size }: P) => (
   <svg {...base(size)}>
     <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z" />

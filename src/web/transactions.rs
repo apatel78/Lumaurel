@@ -1,54 +1,19 @@
-//! Changing a transaction's category (one, several, or split across categories),
-//! its note, and undoing a change. The React app (web/) posts here and gets JSON back.
+//! Changing a transaction's category (one, several, or split across categories)
+//! and its note. The React app (web/) posts here and gets JSON back.
 
 use axum::extract::{Path, State};
-use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::{Form, Json};
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use base64::Engine;
-use chrono::{Duration, Utc};
-use hmac::{Hmac, Mac};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::json;
-use sha2::Sha256;
 use uuid::Uuid;
 
 use super::core::*;
-use crate::ledger::edits::{self, EditError, EditResult, Snap, SplitLine};
+use crate::ledger::edits::{self, EditError, SplitLine};
 use crate::models::TxnRow;
 use crate::state::AppState;
 use crate::util::pluralize;
 use crate::money;
-
-// ---- Undo tokens: signed, expire after an hour ---------------------------------
-
-#[derive(Serialize, Deserialize)]
-struct UndoPayload {
-    exp: i64,
-    snaps: Vec<Snap>,
-}
-
-fn sign(key: &[u8], data: &str) -> String {
-    let mut mac = Hmac::<Sha256>::new_from_slice(key).expect("any key length");
-    mac.update(data.as_bytes());
-    URL_SAFE_NO_PAD.encode(mac.finalize().into_bytes())
-}
-
-pub fn undo_token(key: &[u8], snaps: &[Snap]) -> String {
-    let body = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&UndoPayload { exp: (Utc::now() + Duration::hours(1)).timestamp(), snaps: snaps.to_vec() }).unwrap());
-    let sig = sign(key, &body);
-    format!("{body}.{sig}")
-}
-
-pub fn verify_undo(key: &[u8], token: &str) -> Option<Vec<Snap>> {
-    let (body, sig) = token.split_once('.')?;
-    let mut mac = Hmac::<Sha256>::new_from_slice(key).ok()?;
-    mac.update(body.as_bytes());
-    mac.verify_slice(&URL_SAFE_NO_PAD.decode(sig).ok()?).ok()?;
-    let p: UndoPayload = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(body).ok()?).ok()?;
-    (p.exp >= Utc::now().timestamp()).then_some(p.snaps)
-}
 
 async fn find_row(conn: &mut sqlx::PgConnection, id: Uuid) -> Res<TxnRow> {
     TxnRow::by_ids(conn, &[id]).await?.into_iter().next().or_404()
@@ -72,19 +37,12 @@ pub async fn splits(State(st): State<AppState>, Path(id): Path<Uuid>) -> Res {
 
 // ---- Changes ---------------------------------------------------------------------------
 
-/// JSON for the React app (with an undo token when there is something to undo); a redirect otherwise.
-fn change_reply(st: &AppState, ctx: &Ctx, result: Option<&EditResult>, message: &str) -> Res {
-    if !ctx.wants_json {
-        return Ok(ctx.redirect_notice(&ctx.back_or("/transactions"), message));
-    }
-    let undo = result.filter(|r| !r.undo.is_empty()).map(|r| undo_token(&st.keys.undo, &r.undo));
-    Ok(Json(json!({ "ok": true, "message": message, "undo": undo })).into_response())
+/// "Saved." and the like (JSON for the React app).
+fn change_reply(ctx: &Ctx, message: &str) -> Res {
+    Ok(ctx.redirect_notice(&ctx.back_or("/transactions"), message))
 }
 
 fn error_reply(ctx: &Ctx, message: &str) -> Response {
-    if ctx.wants_json {
-        return json_error(StatusCode::UNPROCESSABLE_ENTITY, message);
-    }
     ctx.redirect_alert(&ctx.back_or("/transactions"), message)
 }
 
@@ -95,8 +53,8 @@ fn edit_failed(ctx: &Ctx, e: EditError) -> Res {
     }
 }
 
-fn saved_message(r: &EditResult) -> &'static str {
-    if r.rule_created { "Saved. Future transactions from this payee will use it too." } else { "Saved." }
+fn saved_message(rule_created: bool) -> &'static str {
+    if rule_created { "Saved. Future transactions from this payee will use it too." } else { "Saved." }
 }
 
 pub async fn set_category(State(st): State<AppState>, ctx: Ctx, Path(id): Path<Uuid>, Form(pairs): Form<Vec<(String, String)>>) -> Res {
@@ -104,9 +62,9 @@ pub async fn set_category(State(st): State<AppState>, ctx: Ctx, Path(id): Path<U
     let always = first_value(&pairs, "always").as_deref() == Some("1");
     let mut tx = st.db.begin().await?;
     match edits::set_category(&mut tx, &[id], cat, always).await {
-        Ok(r) => {
+        Ok(rule_created) => {
             tx.commit().await?;
-            change_reply(&st, &ctx, Some(&r), saved_message(&r))
+            change_reply(&ctx, saved_message(rule_created))
         }
         Err(e) => edit_failed(&ctx, e),
     }
@@ -123,14 +81,14 @@ pub async fn bulk_category(State(st): State<AppState>, ctx: Ctx, Form(pairs): Fo
         edits::clear_category(&mut tx, &ids).await
     } else {
         match choice.parse::<i64>() {
-            Ok(cat) => edits::set_category(&mut tx, &ids, cat, false).await,
+            Ok(cat) => edits::set_category(&mut tx, &ids, cat, false).await.map(|_| ()),
             Err(_) => return Ok(error_reply(&ctx, "Pick a category")),
         }
     };
     match result {
-        Ok(r) => {
+        Ok(()) => {
             tx.commit().await?;
-            change_reply(&st, &ctx, Some(&r), &format!("Updated {}.", pluralize(ids.len() as i64, "transaction")))
+            change_reply(&ctx, &format!("Updated {}.", pluralize(ids.len() as i64, "transaction")))
         }
         Err(e) => edit_failed(&ctx, e),
     }
@@ -140,9 +98,9 @@ pub async fn bulk_category(State(st): State<AppState>, ctx: Ctx, Form(pairs): Fo
 pub async fn clear_category(State(st): State<AppState>, ctx: Ctx, Path(id): Path<Uuid>) -> Res {
     let mut tx = st.db.begin().await?;
     match edits::clear_category(&mut tx, &[id]).await {
-        Ok(r) => {
+        Ok(()) => {
             tx.commit().await?;
-            change_reply(&st, &ctx, Some(&r), "Category reset; rules decide again.")
+            change_reply(&ctx, "Category reset; rules decide again.")
         }
         Err(e) => edit_failed(&ctx, e),
     }
@@ -187,9 +145,9 @@ pub async fn save_splits(State(st): State<AppState>, ctx: Ctx, Path(id): Path<Uu
     let n = lines.len();
     let mut tx = st.db.begin().await?;
     match edits::save_splits(&mut tx, id, &lines).await {
-        Ok(r) => {
+        Ok(()) => {
             tx.commit().await?;
-            change_reply(&st, &ctx, Some(&r), &format!("Split into {n} categories."))
+            change_reply(&ctx, &format!("Split into {n} categories."))
         }
         Err(e) => edit_failed(&ctx, e),
     }
@@ -203,20 +161,7 @@ pub struct NoteForm {
 pub async fn note(State(st): State<AppState>, ctx: Ctx, Path(id): Path<Uuid>, Form(f): Form<NoteForm>) -> Res {
     let mut conn = st.db.acquire().await?;
     match edits::set_note(&mut conn, id, f.note.as_deref().unwrap_or("")).await {
-        Ok(()) => change_reply(&st, &ctx, None, "Note saved."),
+        Ok(()) => change_reply(&ctx, "Note saved."),
         Err(e) => edit_failed(&ctx, e),
     }
-}
-
-#[derive(Deserialize)]
-pub struct UndoForm {
-    token: Option<String>,
-}
-
-pub async fn undo(State(st): State<AppState>, ctx: Ctx, Form(f): Form<UndoForm>) -> Res {
-    let Some(snaps) = verify_undo(&st.keys.undo, f.token.as_deref().unwrap_or("")) else { return Ok(error_reply(&ctx, "That undo has expired.")) };
-    let mut tx = st.db.begin().await?;
-    edits::restore(&mut tx, &snaps).await?;
-    tx.commit().await?;
-    change_reply(&st, &ctx, None, "Undone.")
 }

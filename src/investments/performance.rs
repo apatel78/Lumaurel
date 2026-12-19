@@ -11,18 +11,6 @@ use crate::util::months_back;
 
 pub const PERIODS: [&str; 7] = ["1D", "1W", "1M", "3M", "YTD", "1Y", "ALL"];
 
-pub fn label(key: &str) -> &'static str {
-    match key {
-        "1D" => "1D",
-        "1W" => "1W",
-        "1M" => "1M",
-        "3M" => "3M",
-        "YTD" => "YTD",
-        "1Y" => "1Y",
-        "ALL" => "All",
-        _ => "Custom",
-    }
-}
 
 pub type Series = Vec<(NaiveDate, i64)>;
 

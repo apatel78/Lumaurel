@@ -321,7 +321,7 @@ async fn signed_in_with_bank(db: PgPool) -> App {
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn changing_a_category_is_one_tap_and_can_be_undone(db: PgPool) {
+async fn changing_a_category_is_one_tap_and_can_be_reset(db: PgPool) {
     let a = signed_in_with_bank(db).await;
     let (id, before): (Uuid, Option<i64>) =
         sqlx::query_as("SELECT id, category_id FROM transactions WHERE description_raw = 'CON EDISON PAYMENT' LIMIT 1").fetch_one(&a.state.db).await.unwrap();
@@ -331,11 +331,10 @@ async fn changing_a_category_is_one_tap_and_can_be_undone(db: PgPool) {
     let (cat, locked): (Option<i64>, bool) =
         sqlx::query_as("SELECT category_id, category_locked FROM transactions WHERE id = $1").bind(id).fetch_one(&a.state.db).await.unwrap();
     assert_eq!((cat, locked), (Some(utilities), true));
-    let token = r.json()["undo"].as_str().expect("the reply offers Undo").to_string();
-    let r = a.post_api("/transactions/undo", &[("token", token)]).await;
-    assert_eq!(r.json()["message"], "Undone.");
-    let r = a.post_api("/transactions/undo", &[("token", "forged.token".into())]).await;
-    assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(r.json()["message"], "Saved.");
+    // Reset hands it back to the rules, which file it where it was.
+    let r = a.post_api(&format!("/transactions/{id}/category/clear"), &[]).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
     let after: (Option<i64>, bool) =
         sqlx::query_as("SELECT category_id, category_locked FROM transactions WHERE id = $1").bind(id).fetch_one(&a.state.db).await.unwrap();
     assert_eq!(after, (before, false));

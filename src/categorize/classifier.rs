@@ -66,7 +66,6 @@ pub async fn load_context(db: &mut PgConnection) -> sqlx::Result<Context> {
 
 #[derive(Debug, Default)]
 pub struct Stats {
-    pub examined: usize,
     pub changed: usize,
     pub by_rule: HashMap<i64, i64>,
 }
@@ -124,7 +123,7 @@ pub async fn classify_range(db: &mut PgConnection, from: Option<NaiveDate>, to: 
         })
         .collect();
     let result = engine::classify_batch(&txns, &ctx, &mut Uuid::new_v4);
-    let mut stats = Stats { examined: txns.len(), ..Default::default() };
+    let mut stats = Stats::default();
     let (mut ids, mut cats, mut ks, mut groups) = (vec![], vec![], vec![], vec![]);
     for txn in &txns {
         let Some(c) = result.get(&txn.id) else { continue };
