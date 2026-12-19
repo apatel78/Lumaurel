@@ -332,3 +332,11 @@ a.btn-outline:hover, a.btn-ghost:hover { color: var(--text); }
 .split-row .select { min-width: 0; }
 .split-editor .hint.bad { color: var(--bad); }
 .split-editor .link-btn { justify-self: start; font-size: 13px; }
+
+/* Accounts → Edit */
+[hidden] { display: none !important; }
+.edit-rec { align-items: flex-start; }
+.edit-fields { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 150px); gap: 8px; }
+.edit-fields .s { grid-column: 1 / -1; margin-top: 0; }
+.edit-moves { display: flex; flex-direction: column; gap: 2px; }
+@media (max-width: 520px) { .edit-fields { grid-template-columns: 1fr; } }

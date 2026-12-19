@@ -108,6 +108,7 @@ pub fn router(st: AppState, static_dir: &str) -> Router {
         .route("/api/v1/loans", get(api_pages::loans))
         .route("/api/v1/accounts", get(api_pages::accounts))
         .route("/api/v1/accounts/{id}", get(api_pages::account))
+        .route("/api/v1/accounts/arrange", post(accounts::arrange))
         .route("/api/v1/categories", get(api_pages::categories))
         .route("/api/v1/settings", get(api_pages::settings))
         .route("/api/v1/rules/{id}/toggle", post(organize::toggle_rule))

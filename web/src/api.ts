@@ -312,7 +312,7 @@ export interface AccountFull extends Account {
 export interface AccountsPage {
   groups: { key: string; label: string; total_cents: Cents; accounts: AccountFull[] }[]
   hidden: AccountFull[]
-  types: { key: string; label: string }[]
+  types: { key: string; label: string; group: string; group_label: string }[]
   last_sync_label: string
   today: string
 }
@@ -323,7 +323,7 @@ export interface AccountPage {
   txn_count: number
   oldest: string | null
   recent: Txn[]
-  types: { key: string; label: string }[]
+  types: { key: string; label: string; group: string; group_label: string }[]
   today: string
 }
 
@@ -422,6 +422,18 @@ export const api = {
   updateAccount: (id: string, f: { display_name: string; account_type: string; hidden: boolean; include_in_spending: boolean }) =>
     post<Done>(`/accounts/${id}`, pairs({ ...f, hidden: f.hidden ? "1" : undefined, include_in_spending: f.include_in_spending ? "1" : undefined })),
   recordBalance: (id: string, balance: string, date: string) => post<Done>(`/accounts/${id}/balances`, pairs({ balance, date })),
+  /** Saves names, types and order for every listed account at once (Accounts → Edit). */
+  arrangeAccounts: async (accounts: { id: string; name: string; account_type: string }[]): Promise<Done> => {
+    const res = await fetch("/api/v1/accounts/arrange", {
+      method: "POST",
+      headers: { Accept: "application/json", "Content-Type": "application/json" },
+      credentials: "same-origin",
+      body: JSON.stringify({ accounts }),
+    })
+    const body = await res.json().catch(() => ({}))
+    if (!res.ok) throw new Error(body.error ?? `${res.status} ${res.statusText}`)
+    return body as Done
+  },
 
   categories: () => get<{ categories: CategoryFull[] }>("/api/v1/categories"),
   createCategory: (f: { name: string; kind: string; color: string }) => post<Done>("/settings/categories", pairs(f)),

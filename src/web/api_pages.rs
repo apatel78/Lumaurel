@@ -266,7 +266,10 @@ fn account_json(a: &Account, now: chrono::DateTime<chrono::Utc>) -> Value {
 }
 
 fn types_json() -> Vec<Value> {
-    ACCOUNT_TYPES.iter().map(|t| json!({ "key": t, "label": models::type_label(t) })).collect()
+    ACCOUNT_TYPES
+        .iter()
+        .map(|t| { let g = models::group_of(t); json!({ "key": t, "label": models::type_label(t), "group": g, "group_label": models::group_label(g) }) })
+        .collect()
 }
 
 /// GET /api/v1/accounts — grouped, with 30 days of balances for sparklines.

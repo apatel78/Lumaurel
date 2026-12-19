@@ -1193,3 +1193,56 @@ async fn lambda_runs_the_scheduled_sync_but_not_for_web_visitors(db: PgPool) {
     assert_eq!(r["status"], "ok", "{r}");
     assert_eq!(runs().await, 1);
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn accounts_can_be_renamed_retyped_and_reordered_at_once(db: PgPool) {
+    let a = signed_in_with_bank(db).await;
+    let rows: Vec<(Uuid, String, String)> =
+        sqlx::query_as("SELECT id, source_name, account_type FROM accounts WHERE NOT hidden ORDER BY display_order, created_at").fetch_all(&a.state.db).await.unwrap();
+    assert!(rows.len() >= 3);
+    // Reverse the order, rename the (new) first one, and turn the last one into a loan.
+    let mut list: Vec<Value> = rows.iter().rev().map(|(id, name, t)| json!({ "id": id, "name": name, "account_type": t })).collect();
+    list[0]["name"] = json!("  My renamed account  ");
+    let last = list.len() - 1;
+    list[last]["account_type"] = json!("loan");
+    let r = a.post_json("/api/v1/accounts/arrange", json!({ "accounts": list }), None).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+
+    let after: Vec<(Uuid, Option<String>, String, bool)> =
+        sqlx::query_as("SELECT id, display_name, account_type, type_locked FROM accounts WHERE NOT hidden ORDER BY display_order, created_at").fetch_all(&a.state.db).await.unwrap();
+    let want: Vec<Uuid> = rows.iter().rev().map(|r| r.0).collect();
+    assert_eq!(after.iter().map(|r| r.0).collect::<Vec<_>>(), want, "saved in the new order");
+    assert_eq!(after[0].1.as_deref(), Some("My renamed account"), "trimmed and saved");
+    assert_eq!(after[1].1, None, "an unchanged name stays the institution's");
+    assert_eq!((after[last].2.as_str(), after[last].3), ("loan", true), "the new type is kept through syncs");
+
+    // A sync keeps all of it.
+    let fake = Arc::new(FakeSimpleFin::new(a.state.cfg.today(), 120, a.state.cfg.tz));
+    Runner::new(a.state.db.clone(), a.state.cfg.clone(), fake).run(Trigger::Cron).await.unwrap();
+    let synced: Vec<(Uuid, Option<String>, String)> =
+        sqlx::query_as("SELECT id, display_name, account_type FROM accounts WHERE NOT hidden ORDER BY display_order, created_at").fetch_all(&a.state.db).await.unwrap();
+    assert_eq!(synced.iter().map(|r| r.0).collect::<Vec<_>>(), want);
+    assert_eq!(synced[0].1.as_deref(), Some("My renamed account"));
+    assert_eq!(synced[last].2, "loan");
+
+    // Bad input changes nothing.
+    let mut bad = list.clone();
+    bad[0]["account_type"] = json!("piggy_bank");
+    assert_eq!(a.post_json("/api/v1/accounts/arrange", json!({ "accounts": bad }), None).await.status, StatusCode::UNPROCESSABLE_ENTITY);
+    let mut twice = list.clone();
+    twice[1] = twice[0].clone();
+    assert_eq!(a.post_json("/api/v1/accounts/arrange", json!({ "accounts": twice }), None).await.status, StatusCode::UNPROCESSABLE_ENTITY);
+    let mut gone = list.clone();
+    gone[0]["id"] = json!(Uuid::new_v4());
+    assert_eq!(a.post_json("/api/v1/accounts/arrange", json!({ "accounts": gone }), None).await.status, StatusCode::UNPROCESSABLE_ENTITY);
+    let still: Option<String> = sqlx::query_scalar("SELECT display_name FROM accounts WHERE id = $1").bind(want[0]).fetch_one(&a.state.db).await.unwrap();
+    assert_eq!(still.as_deref(), Some("My renamed account"), "a rejected save is all or nothing");
+
+    // The API lists accounts in the saved order, with each type's group.
+    let page = a.get_api("/api/v1/accounts").await;
+    assert_eq!(page["types"].as_array().unwrap().iter().find(|t| t["key"] == "credit_card").unwrap()["group"], "credit");
+    for g in page["groups"].as_array().unwrap() {
+        let pos: Vec<usize> = g["accounts"].as_array().unwrap().iter().filter_map(|x| want.iter().position(|w| json!(w) == x["id"])).collect();
+        assert!(pos.windows(2).all(|w| w[0] < w[1]), "each group lists its accounts in the saved order");
+    }
+}

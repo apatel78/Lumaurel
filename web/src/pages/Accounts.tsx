@@ -59,6 +59,103 @@ function AddAccount({ types, today, run, onDone }: { types: Data["types"]; today
   )
 }
 
+type Draft = { id: string; name: string; source_name: string; institution: string | null; account_type: string }
+
+/** Edit mode: rename, change type (which moves the account to that type's group) and reorder, then save once. */
+function EditAccounts({ d, run, onDone }: { d: Data; run: PageProps["run"]; onDone: () => void }) {
+  const groupOf: Record<string, string> = Object.fromEntries(d.types.map((t) => [t.key, t.group]))
+  const groups = d.types.reduce<{ key: string; label: string }[]>((gs, t) => (gs.some((g) => g.key === t.group) ? gs : [...gs, { key: t.group, label: t.group_label }]), [])
+  const [rows, setRows] = useState<Draft[]>(() =>
+    d.groups.flatMap((g) => g.accounts.map((a) => ({ id: a.id, name: a.name, source_name: a.source_name, institution: a.institution, account_type: a.account_type }))),
+  )
+  const [saving, setSaving] = useState(false)
+  const inGroup = (g: string) => rows.filter((r) => groupOf[r.account_type] === g)
+  const update = (id: string, patch: Partial<Draft>) => setRows((rs) => rs.map((r) => (r.id === id ? { ...r, ...patch } : r)))
+  // A new type puts the account at the end of its new group.
+  const setType = (id: string, account_type: string) =>
+    setRows((rs) => {
+      const r = rs.find((x) => x.id === id)!
+      if (groupOf[r.account_type] === groupOf[account_type]) return rs.map((x) => (x.id === id ? { ...x, account_type } : x))
+      return [...rs.filter((x) => x.id !== id), { ...r, account_type }]
+    })
+  // Swap with the neighbour in the same group.
+  const move = (id: string, by: -1 | 1) =>
+    setRows((rs) => {
+      const r = rs.find((x) => x.id === id)!
+      const same = rs.filter((x) => groupOf[x.account_type] === groupOf[r.account_type])
+      const other = same[same.indexOf(r) + by]
+      if (!other) return rs
+      const next = [...rs]
+      next[rs.indexOf(r)] = other
+      next[rs.indexOf(other)] = r
+      return next
+    })
+  const save = async () => {
+    setSaving(true)
+    const ordered = groups.flatMap((g) => inGroup(g.key)).map((r) => ({ id: r.id, name: r.name, account_type: r.account_type }))
+    const ok = await run(api.arrangeAccounts(ordered))
+    setSaving(false)
+    if (ok) onDone()
+  }
+  return (
+    <>
+      <p className="hint">
+        Rename accounts, change a type to move an account to another group, and use the arrows to reorder within a group. A blank name uses the institution's own name. Hidden
+        accounts aren't listed here; open one to change it.
+      </p>
+      <div className="acct-grid">
+        {groups.map((g) => {
+          const list = inGroup(g.key)
+          if (!list.length) return null
+          return (
+            <section key={g.key} className="card">
+              <div className="card-head">
+                <h2>{g.label}</h2>
+              </div>
+              <ul className="rec-list">
+                {list.map((r, i) => {
+                  const label = r.name || r.source_name
+                  return (
+                    <li key={r.id} className="rec edit-rec">
+                      <div className="grow edit-fields">
+                        <input className="input" maxLength={80} value={r.name} placeholder={r.source_name} aria-label={`Name for ${r.source_name}`} onChange={(e) => update(r.id, { name: e.target.value })} />
+                        <select className="select" value={r.account_type} aria-label={`Type of ${label}`} onChange={(e) => setType(r.id, e.target.value)}>
+                          {d.types.map((t) => (
+                            <option key={t.key} value={t.key}>
+                              {t.label}
+                            </option>
+                          ))}
+                        </select>
+                        <div className="s">{r.institution || "—"}</div>
+                      </div>
+                      <div className="edit-moves">
+                        <button type="button" className="icon-btn" disabled={i === 0} aria-label={`Move ${label} up`} onClick={() => move(r.id, -1)}>
+                          ↑
+                        </button>
+                        <button type="button" className="icon-btn" disabled={i === list.length - 1} aria-label={`Move ${label} down`} onClick={() => move(r.id, 1)}>
+                          ↓
+                        </button>
+                      </div>
+                    </li>
+                  )
+                })}
+              </ul>
+            </section>
+          )
+        })}
+      </div>
+      <div className="btn-row">
+        <button className="btn-accent" disabled={saving} onClick={save}>
+          {saving ? "Saving…" : "Save"}
+        </button>
+        <button type="button" className="btn-ghost" disabled={saving} onClick={onDone}>
+          Cancel
+        </button>
+      </div>
+    </>
+  )
+}
+
 function Row({ a }: { a: AccountFull }) {
   return (
     <li className="rec">
@@ -82,6 +179,7 @@ export function AccountsPage({ version, run }: PageProps) {
   const [error, setError] = useState<string | null>(null)
   const [adding, setAdding] = useState(false)
   const [showHidden, setShowHidden] = useState(false)
+  const [editing, setEditing] = useState(false)
   useEffect(() => {
     api.accounts().then(setD, (e: Error) => setError(e.message))
   }, [version])
@@ -96,6 +194,17 @@ export function AccountsPage({ version, run }: PageProps) {
         <a className="btn-outline" href="/settings/connections">
           Connections
         </a>
+        {!editing && d.groups.length > 0 && (
+          <button
+            className="btn-outline"
+            onClick={() => {
+              setAdding(false)
+              setEditing(true)
+            }}
+          >
+            Edit
+          </button>
+        )}
         <button className="btn-accent" onClick={() => setAdding((a) => !a)}>
           Add manual account
         </button>
@@ -107,7 +216,8 @@ export function AccountsPage({ version, run }: PageProps) {
         <Stat label="Accounts" value={String(d.groups.reduce((s, g) => s + g.accounts.length, 0))} sub={d.hidden.length ? `${d.hidden.length} hidden` : "none hidden"} />
       </div>
       {adding && <AddAccount types={d.types} today={d.today} run={run} onDone={() => setAdding(false)} />}
-      <div className="acct-grid">
+      {editing && <EditAccounts d={d} run={run} onDone={() => setEditing(false)} />}
+      <div className="acct-grid" hidden={editing}>
         {d.groups.map((g) => (
           <section key={g.key} className="card">
             <div className="card-head">
@@ -125,7 +235,7 @@ export function AccountsPage({ version, run }: PageProps) {
           </section>
         ))}
       </div>
-      {d.hidden.length > 0 && (
+      {!editing && d.hidden.length > 0 && (
         <section className="card">
           <button className="link-btn" onClick={() => setShowHidden((s) => !s)}>
             {showHidden ? "Hide" : "Show"} {d.hidden.length} hidden account{d.hidden.length === 1 ? "" : "s"}

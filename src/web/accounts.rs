@@ -110,6 +110,69 @@ pub async fn update(State(st): State<AppState>, ctx: Ctx, Path(id): Path<Uuid>, 
 }
 
 #[derive(Deserialize)]
+pub struct Arranged {
+    id: Uuid,
+    name: String,
+    account_type: String,
+}
+
+#[derive(Deserialize)]
+pub struct Arrangement {
+    /// Every visible account, in the order to show them; each with its name and type.
+    accounts: Vec<Arranged>,
+}
+
+/// POST /api/v1/accounts/arrange: renames, re-types and reorders accounts in one go
+/// (the Accounts page's Edit mode). All or nothing. Accounts not listed (hidden ones)
+/// keep their relative order, after the listed ones.
+pub async fn arrange(State(st): State<AppState>, ctx: Ctx, axum::Json(b): axum::Json<Arrangement>) -> Res {
+    if b.accounts.is_empty() || b.accounts.len() > 500 {
+        return Ok(ctx.redirect_alert("/accounts", "Nothing to save."));
+    }
+    let mut seen = std::collections::HashSet::new();
+    for a in &b.accounts {
+        if !seen.insert(a.id) {
+            return Ok(ctx.redirect_alert("/accounts", "An account was listed twice."));
+        }
+        if !ACCOUNT_TYPES.contains(&a.account_type.as_str()) {
+            return Ok(ctx.redirect_alert("/accounts", "Unknown account type"));
+        }
+    }
+    let mut tx = st.db.begin().await?;
+    for (i, a) in b.accounts.iter().enumerate() {
+        let name: String = a.name.trim().chars().take(80).collect();
+        // A blank name, or the institution's own name, means "use the institution's name".
+        let n = sqlx::query(
+            "UPDATE accounts SET display_name = CASE WHEN $2 = '' OR $2 = source_name THEN NULL ELSE $2 END,
+                 type_locked = type_locked OR $3 <> account_type, account_type = $3, display_order = $4
+             WHERE id = $1",
+        )
+        .bind(a.id)
+        .bind(&name)
+        .bind(&a.account_type)
+        .bind(i as i32 + 1)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+        if n == 0 {
+            return Ok(ctx.redirect_alert("/accounts", "An account no longer exists. Reload and try again."));
+        }
+    }
+    let ids: Vec<Uuid> = b.accounts.iter().map(|a| a.id).collect();
+    sqlx::query(
+        "UPDATE accounts a SET display_order = $2 + r.n FROM (
+             SELECT id, row_number() OVER (ORDER BY display_order, created_at)::int AS n FROM accounts WHERE NOT (id = ANY($1))
+         ) r WHERE a.id = r.id",
+    )
+    .bind(&ids)
+    .bind(ids.len() as i32)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(ctx.redirect_notice("/accounts", "Accounts saved."))
+}
+
+#[derive(Deserialize)]
 pub struct BalanceForm {
     balance: Option<String>,
     date: Option<String>,
