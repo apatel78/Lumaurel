@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react"
-import { api, type CategoryFull, type SettingsInfo } from "../api"
+import { api, tabCache, type CategoryFull, type SettingsInfo } from "../api"
 import { categoryColor } from "../format"
 import { Failed, Loading, PageHead } from "../components/Bits"
 import type { PageProps } from "./types"
@@ -38,7 +38,7 @@ export function SettingsPage({ version }: PageProps) {
           </a>
         ))}
       </div>
-      <form method="post" action="/logout">
+      <form method="post" action="/logout" onSubmit={() => tabCache.clear()}>
         <button className="btn-ghost bad">Sign out</button>
       </form>
     </>
@@ -114,7 +114,7 @@ export function CategoriesPage({ version, run }: PageProps) {
   if (!cats) return <Loading />
   return (
     <>
-      <PageHead title="Categories" back={{ href: "#/settings", label: "Settings" }} sub="Archiving hides a category from pickers and turns off its rules. Past transactions keep it." />
+      <PageHead title="Categories" back={{ href: "#/settings", label: "settings" }} sub="Archiving hides a category from pickers and turns off its rules. Past transactions keep it." />
       <section className="card">
         <h2>New category</h2>
         <form

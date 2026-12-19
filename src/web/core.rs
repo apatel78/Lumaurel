@@ -129,10 +129,22 @@ pub struct Layout {
     pub demo: bool,
 }
 
-impl Layout {
-    pub fn nav(&self, label: &str, href: &str, icon: &str, prefixes: &[&str]) -> String {
-        crate::ui::nav_link(label, href, icon, &self.path, prefixes)
+static ASSET_VERSION: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// Fingerprints the stylesheet and scripts once at startup. Page templates add it to their
+/// URLs (`/app.css?v=…`), so a browser or the offline cache never shows an old copy after a deploy.
+pub fn set_asset_version(static_dir: &str) {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for f in ["app.css", "app.js", "app/shell.js"] {
+        std::fs::read(std::path::Path::new(static_dir).join(f)).unwrap_or_default().hash(&mut h);
     }
+    let _ = ASSET_VERSION.set(format!("{:x}", h.finish()));
+}
+
+/// See [`set_asset_version`].
+pub fn asset_version() -> &'static str {
+    ASSET_VERSION.get().map(String::as_str).unwrap_or("0")
 }
 
 impl Ctx {

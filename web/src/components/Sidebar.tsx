@@ -1,25 +1,15 @@
 import type { Account } from "../api"
-import { dollars } from "../format"
-import { IBank, IEye, IIncome, IList, IOverview, IPie, IPlane, IRepeat, IRule, ISettings, ISync, ITrend, Logo } from "./Icons"
+import { IBank, IEye, IIncome, IList, IOverview, IPie, IPlane, ISettings, ISync, ITrend, Logo } from "./Icons"
 
 const NAV: { href: string; page: string; also?: string[]; label: string; icon: (p: { size?: number }) => React.ReactElement; badge?: boolean }[] = [
   { href: "#/", page: "", label: "Overview", icon: IOverview },
   { href: "#/transactions", page: "transactions", label: "Transactions", icon: IList, badge: true },
   { href: "#/trips", page: "trips", label: "Trips", icon: IPlane },
-  { href: "#/recurring", page: "recurring", label: "Recurring", icon: IRepeat },
-  { href: "#/rules", page: "rules", label: "Rules", icon: IRule },
   { href: "#/spending", page: "spending", label: "Spending", icon: IPie },
   { href: "#/income", page: "income", label: "Income", icon: IIncome },
   { href: "#/investments", page: "investments", also: ["hsa", "loans"], label: "Investments", icon: ITrend },
   { href: "#/accounts", page: "accounts", label: "Accounts", icon: IBank },
-  { href: "#/settings", page: "settings", label: "Settings", icon: ISettings },
-]
-
-const GROUPS: { keys: Account["group"][]; label: string; owed?: boolean }[] = [
-  { keys: ["cash"], label: "Cash" },
-  { keys: ["credit"], label: "Credit cards", owed: true },
-  { keys: ["investments", "hsa"], label: "Investments" },
-  { keys: ["loans"], label: "Loans", owed: true },
+  { href: "#/settings", page: "settings", also: ["rules", "recurring"], label: "Settings", icon: ISettings },
 ]
 
 interface Props {
@@ -51,31 +41,6 @@ export function Sidebar({ page, accounts, uncategorized, lastSync, syncing, onSy
           </a>
         ))}
       </nav>
-
-      <div className="acct-groups">
-        {GROUPS.map((g) => {
-          const list = accounts.filter((a) => g.keys.includes(a.group))
-          if (!list.length) return null
-          const total = list.reduce((s, a) => s + (a.balance_cents ?? 0), 0)
-          return (
-            <div className="acct-group" key={g.label}>
-              <div className="acct-head">
-                <span>{g.label}</span>
-                <span className="num">
-                  {dollars(total)}
-                  {g.owed ? " owed" : ""}
-                </span>
-              </div>
-              {list.map((a) => (
-                <a key={a.id} href={`#/accounts/${a.id}`} className="ac" title={a.stale ? "No new data in over 3 days" : undefined}>
-                  <span className={a.stale ? "name stale" : "name"}>{a.name}</span>
-                  <span className="num">{a.balance_cents == null ? "—" : dollars(a.balance_cents)}</span>
-                </a>
-              ))}
-            </div>
-          )
-        })}
-      </div>
 
       <div className="sync">
         <label className="demo-toggle" title="Hide every amount so you can show the app to someone (⌘⇧H)">

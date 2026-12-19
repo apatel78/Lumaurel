@@ -6,8 +6,8 @@
     <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
     <meta name="robots" content="noindex, nofollow">
     {% include "pwa_head.html" %}
-    <link rel="stylesheet" href="/app.css">
-    <script src="/app.js" defer></script>
+    <link rel="stylesheet" href="/app.css?v={{ crate::web::core::asset_version() }}">
+    <script src="/app.js?v={{ crate::web::core::asset_version() }}" defer></script>
   </head>
   <body>
     <main class="auth">

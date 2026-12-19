@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react"
 import { api, type Category, type RecurringItem, type RecurringPage as Data, type Suggestion } from "../api"
 import { CADENCE_LABEL, categoryColor, dollars, longDate, money, signed, toInput } from "../format"
+import { BackLink } from "../components/Bits"
 import type { PageProps } from "./types"
 
 const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? "" : "s"}`
@@ -148,6 +149,7 @@ export function RecurringPage({ o, version, run }: PageProps) {
     <>
       <header className="head">
         <div className="head-left">
+          <BackLink href="#/settings" label="Back to settings" />
           <h1>Recurring</h1>
           <span className="muted">Bills and paychecks that repeat. These drive the Upcoming card.</span>
         </div>

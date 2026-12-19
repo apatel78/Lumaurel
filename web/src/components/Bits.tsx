@@ -59,15 +59,22 @@ export function Stat({ label, value, sub, tone }: { label: string; value: React.
   )
 }
 
+/** The arrow back to a parent page, top left of the header. No text, just the arrow. */
+export function BackLink({ href, label }: { href: string; label: string }) {
+  return (
+    <a href={href} className="icon-btn back-link" aria-label={label} title={label}>
+      <svg width={18} height={18} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+        <path d="M15 6l-6 6 6 6" />
+      </svg>
+    </a>
+  )
+}
+
 export function PageHead({ title, sub, children, back }: { title: string; sub?: React.ReactNode; children?: React.ReactNode; back?: { href: string; label: string } }) {
   return (
     <header className="head">
       <div className="head-left">
-        {back && (
-          <a href={back.href} className="muted">
-            ← {back.label}
-          </a>
-        )}
+        {back && <BackLink href={back.href} label={`Back to ${back.label}`} />}
         <h1>{title}</h1>
         {sub && <span className="muted">{sub}</span>}
       </div>

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react"
+import { useEffect, useState, type ReactNode } from "react"
 import { api, type AccountFull, type AccountPage as One, type AccountsPage as Data } from "../api"
 import { dollars, longDate, money, shortDate, signed } from "../format"
 import { AreaChart, Sparkline } from "../components/Charts"
@@ -59,14 +59,14 @@ function AddAccount({ types, today, run, onDone }: { types: Data["types"]; today
   )
 }
 
-type Draft = { id: string; name: string; source_name: string; institution: string | null; account_type: string }
+type Draft = { id: string; name: string; source_name: string; institution: string | null; account_type: string; hidden: boolean }
 
-/** Edit mode: rename, change type (which moves the account to that type's group) and reorder, then save once. */
+/** Edit mode: rename, change type (which moves the account to that type's group), reorder and hide, then save once. */
 function EditAccounts({ d, run, onDone }: { d: Data; run: PageProps["run"]; onDone: () => void }) {
   const groupOf: Record<string, string> = Object.fromEntries(d.types.map((t) => [t.key, t.group]))
   const groups = d.types.reduce<{ key: string; label: string }[]>((gs, t) => (gs.some((g) => g.key === t.group) ? gs : [...gs, { key: t.group, label: t.group_label }]), [])
   const [rows, setRows] = useState<Draft[]>(() =>
-    d.groups.flatMap((g) => g.accounts.map((a) => ({ id: a.id, name: a.name, source_name: a.source_name, institution: a.institution, account_type: a.account_type }))),
+    d.groups.flatMap((g) => g.accounts.map((a) => ({ id: a.id, name: a.name, source_name: a.source_name, institution: a.institution, account_type: a.account_type, hidden: false }))),
   )
   const [saving, setSaving] = useState(false)
   const inGroup = (g: string) => rows.filter((r) => groupOf[r.account_type] === g)
@@ -92,7 +92,7 @@ function EditAccounts({ d, run, onDone }: { d: Data; run: PageProps["run"]; onDo
     })
   const save = async () => {
     setSaving(true)
-    const ordered = groups.flatMap((g) => inGroup(g.key)).map((r) => ({ id: r.id, name: r.name, account_type: r.account_type }))
+    const ordered = groups.flatMap((g) => inGroup(g.key)).map((r) => ({ id: r.id, name: r.name, account_type: r.account_type, hidden: r.hidden }))
     const ok = await run(api.arrangeAccounts(ordered))
     setSaving(false)
     if (ok) onDone()
@@ -100,8 +100,8 @@ function EditAccounts({ d, run, onDone }: { d: Data; run: PageProps["run"]; onDo
   return (
     <>
       <p className="hint">
-        Rename accounts, change a type to move an account to another group, and use the arrows to reorder within a group. A blank name uses the institution's own name. Hidden
-        accounts aren't listed here; open one to change it.
+        Rename accounts, change a type to move an account to another group, use the arrows to reorder within a group, and Hide an account to leave it out of every total. A blank name uses the
+        institution's own name. Hidden accounts are listed at the bottom of the Accounts page, each with a Show button.
       </p>
       <div className="acct-grid">
         {groups.map((g) => {
@@ -116,7 +116,7 @@ function EditAccounts({ d, run, onDone }: { d: Data; run: PageProps["run"]; onDo
                 {list.map((r, i) => {
                   const label = r.name || r.source_name
                   return (
-                    <li key={r.id} className="rec edit-rec">
+                    <li key={r.id} className={`rec edit-rec${r.hidden ? " edit-hidden" : ""}`}>
                       <div className="grow edit-fields">
                         <input className="input" maxLength={80} value={r.name} placeholder={r.source_name} aria-label={`Name for ${r.source_name}`} onChange={(e) => update(r.id, { name: e.target.value })} />
                         <select className="select" value={r.account_type} aria-label={`Type of ${label}`} onChange={(e) => setType(r.id, e.target.value)}>
@@ -126,8 +126,14 @@ function EditAccounts({ d, run, onDone }: { d: Data; run: PageProps["run"]; onDo
                             </option>
                           ))}
                         </select>
-                        <div className="s">{r.institution || "—"}</div>
+                        <div className="s">
+                          {r.institution || "—"}
+                          {r.hidden && " · Will be hidden and left out of all totals"}
+                        </div>
                       </div>
+                      <button type="button" className="btn-ghost" aria-pressed={r.hidden} aria-label={`${r.hidden ? "Keep" : "Hide"} ${label}`} onClick={() => update(r.id, { hidden: !r.hidden })}>
+                        {r.hidden ? "Keep" : "Hide"}
+                      </button>
                       <div className="edit-moves">
                         <button type="button" className="icon-btn" disabled={i === 0} aria-label={`Move ${label} up`} onClick={() => move(r.id, -1)}>
                           ↑
@@ -156,7 +162,7 @@ function EditAccounts({ d, run, onDone }: { d: Data; run: PageProps["run"]; onDo
   )
 }
 
-function Row({ a }: { a: AccountFull }) {
+function Row({ a, action }: { a: AccountFull; action?: ReactNode }) {
   return (
     <li className="rec">
       <a className="grow acct-link" href={`#/accounts/${a.id}`}>
@@ -170,6 +176,7 @@ function Row({ a }: { a: AccountFull }) {
       </a>
       {a.sparkline && a.sparkline.length > 1 && <Sparkline points={a.sparkline.map((v, i) => [String(i), v])} />}
       <div className="num amt">{a.balance_cents == null ? "—" : money(a.balance_cents)}</div>
+      {action}
     </li>
   )
 }
@@ -270,8 +277,17 @@ export function AccountsPage({ version, run }: PageProps) {
           </button>
           {showHidden && (
             <ul className="rec-list">
+              <li className="hint">Hidden accounts don't count toward net worth, spending, income, investments or any other total.</li>
               {d.hidden.map((a) => (
-                <Row key={a.id} a={a} />
+                <Row
+                  key={a.id}
+                  a={a}
+                  action={
+                    <button type="button" className="btn-ghost" aria-label={`Show ${a.name}`} onClick={() => run(api.showAccount(a.id))}>
+                      Show
+                    </button>
+                  }
+                />
               ))}
             </ul>
           )}

@@ -31,6 +31,7 @@ fn import_limit() -> DefaultBodyLimit {
 /// Every route. Browsers can only send GET and POST from forms, so changes are POSTs
 /// to descriptive paths (".../remove", ".../archive").
 pub fn router(st: AppState, static_dir: &str) -> Router {
+    core::set_asset_version(static_dir);
     let owner = Router::new()
         // The React app (web/, served at /app/) is every main screen; the old page addresses open it.
         .route("/", get(|| async { axum::response::Redirect::to("/app/") }))
@@ -39,6 +40,7 @@ pub fn router(st: AppState, static_dir: &str) -> Router {
         .route("/accounts", get(to_app("accounts")).post(accounts::create))
         .route("/accounts/{id}", get(to_app_id("accounts")).post(accounts::update))
         .route("/accounts/{id}/balances", post(accounts::balances))
+        .route("/accounts/{id}/show", post(accounts::show))
         .route("/accounts/{id}/duplicate/swap", post(accounts::use_this_copy))
         .route("/accounts/{id}/duplicate/separate", post(accounts::not_a_duplicate))
         .route("/investments", get(to_app("investments")))
@@ -113,6 +115,7 @@ pub fn router(st: AppState, static_dir: &str) -> Router {
         .route("/api/v1/accounts/arrange", post(accounts::arrange))
         .route("/api/v1/categories", get(api_pages::categories))
         .route("/api/v1/settings", get(api_pages::settings))
+        .route("/api/v1/sidebar", get(api_v1::sidebar))
         .route("/api/v1/rules/{id}/toggle", post(organize::toggle_rule))
         // Sign-in for every page above. To skip it while developing locally, set
         // DEV_AUTH_BYPASS=1 in .env (refused in production and off localhost).

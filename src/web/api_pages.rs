@@ -230,7 +230,8 @@ pub async fn loans(State(st): State<AppState>, ctx: Ctx) -> Res {
             "SELECT to_char(t.posted_date, 'YYYY-MM'), (-sum(coalesce(s.amount_cents, t.amount_cents)))::bigint
              FROM transactions t LEFT JOIN transaction_splits s ON s.transaction_id = t.id
              JOIN categories c ON c.id = coalesce(s.category_id, t.category_id)
-             WHERE c.key = 'loan_payment' AND NOT t.pending GROUP BY 1",
+             JOIN accounts a ON a.id = t.account_id
+             WHERE c.key = 'loan_payment' AND NOT t.pending AND NOT a.hidden GROUP BY 1",
         )
         .fetch_all(&mut *conn)
         .await?

@@ -99,7 +99,7 @@ pub async fn classify_range(db: &mut PgConnection, from: Option<NaiveDate>, to: 
                 t.category_id, t.category_locked, t.transfer_group_id, t.kind,
                 EXISTS (SELECT 1 FROM transaction_splits s WHERE s.transaction_id = t.id) AS has_splits
          FROM transactions t JOIN accounts a ON a.id = t.account_id
-         WHERE ($1::date IS NULL OR t.posted_date >= $1) AND ($2::date IS NULL OR t.posted_date <= $2)",
+         WHERE a.duplicate_of IS NULL AND ($1::date IS NULL OR t.posted_date >= $1) AND ($2::date IS NULL OR t.posted_date <= $2)",
     )
     .bind(f)
     .bind(t)

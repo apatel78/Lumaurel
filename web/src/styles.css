@@ -41,30 +41,8 @@ button:disabled { cursor: default; opacity: 0.6; }
 
 /* Shell */
 .shell { min-height: 100vh; display: flex; }
-.side {
-  width: 260px; flex: none; position: sticky; top: 0; height: 100vh; overflow-y: auto;
-  background: var(--side); border-right: 1px solid var(--line-soft);
-  padding: 20px 12px; display: flex; flex-direction: column; gap: 22px;
-}
-.brand { display: flex; align-items: center; gap: 10px; padding: 0 10px; font-size: 16px; font-weight: 700; }
-.nav { display: flex; flex-direction: column; gap: 2px; }
-.nv {
-  display: flex; align-items: center; gap: 10px; min-height: 36px; padding: 0 10px; border-radius: 8px;
-  color: var(--text-3); font-size: 14px; font-weight: 500;
-}
-.nv:hover { background: var(--hover); color: var(--text); }
-.nv[aria-current="page"] { background: var(--chip); color: var(--text); }
-.nv .grow { flex: 1; }
+/* The sidebar itself is in sidebar.css. */
 .badge { font-size: 12px; font-weight: 600; background: var(--warn-bg); color: var(--warn); border-radius: 999px; padding: 1px 8px; }
-.acct-groups { display: flex; flex-direction: column; gap: 14px; }
-.acct-group { display: flex; flex-direction: column; gap: 1px; }
-.acct-head { display: flex; justify-content: space-between; padding: 0 10px 4px; font-size: 12px; font-weight: 600; color: var(--muted); text-transform: uppercase; }
-.ac { display: flex; justify-content: space-between; gap: 8px; padding: 5px 10px; font-size: 13px; color: var(--text-2); border-radius: 6px; }
-.ac:hover { background: var(--hover); color: var(--text); }
-.ac .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ac .stale { color: var(--warn); }
-.sync { margin-top: auto; border-top: 1px solid var(--line-soft); padding: 14px 10px 0; display: flex; flex-direction: column; gap: 8px; }
-.sync-status { display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 500; }
 .dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
 .btn-outline {
   height: 36px; margin-top: 4px; border: 1px solid var(--control); background: transparent; border-radius: 8px;
@@ -260,7 +238,6 @@ code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 1
 .rec-edit { padding: 14px 0; border-top: 1px solid var(--line-row); }
 .rule-form { display: flex; flex-direction: column; gap: 12px; }
 .rule-sentence { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 14px; }
-.head-search { display: flex; justify-content: flex-end; margin-bottom: -8px; }
 
 /* Server pages and React share the demo setting; see static/app.js too. */
 .demo-mode .num { user-select: none; }
@@ -319,8 +296,6 @@ a.btn-outline:hover, a.btn-ghost:hover { color: var(--text); }
 
 @media (max-width: 900px) {
   .shell { flex-direction: column; }
-  .side { width: auto; height: auto; position: static; border-right: 0; border-bottom: 1px solid var(--line-soft); }
-  .acct-groups { display: none; }
   .main { padding: 16px; }
   .rec { flex-wrap: wrap; }
   .rec .amt { min-width: 0; }
@@ -339,4 +314,6 @@ a.btn-outline:hover, a.btn-ghost:hover { color: var(--text); }
 .edit-fields { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 150px); gap: 8px; }
 .edit-fields .s { grid-column: 1 / -1; margin-top: 0; }
 .edit-moves { display: flex; flex-direction: column; gap: 2px; }
+.edit-hidden { opacity: .55; }
 @media (max-width: 520px) { .edit-fields { grid-template-columns: 1fr; } }
+.back-link { margin-left: -8px; color: var(--text-2); }

@@ -118,6 +118,9 @@ pub struct Arranged {
     id: Uuid,
     name: String,
     account_type: String,
+    /// Hide it: it leaves the lists and every total.
+    #[serde(default)]
+    hidden: bool,
 }
 
 #[derive(Deserialize)]
@@ -148,13 +151,15 @@ pub async fn arrange(State(st): State<AppState>, ctx: Ctx, axum::Json(b): axum::
         // A blank name, or the institution's own name, means "use the institution's name".
         let n = sqlx::query(
             "UPDATE accounts SET display_name = CASE WHEN $2 = '' OR $2 = source_name THEN NULL ELSE $2 END,
-                 type_locked = type_locked OR $3 <> account_type, account_type = $3, display_order = $4
+                 type_locked = type_locked OR $3 <> account_type, account_type = $3, display_order = $4,
+                 hidden = $5 OR duplicate_of IS NOT NULL
              WHERE id = $1",
         )
         .bind(a.id)
         .bind(&name)
         .bind(&a.account_type)
         .bind(i as i32 + 1)
+        .bind(a.hidden)
         .execute(&mut *tx)
         .await?
         .rows_affected();
@@ -174,6 +179,20 @@ pub async fn arrange(State(st): State<AppState>, ctx: Ctx, axum::Json(b): axum::
     .await?;
     tx.commit().await?;
     Ok(ctx.redirect_notice("/accounts", "Accounts saved."))
+}
+
+/// POST /accounts/{id}/show: bring a hidden account back into the lists and totals.
+pub async fn show(State(st): State<AppState>, ctx: Ctx, Path(id): Path<Uuid>) -> Res {
+    let mut conn = st.db.acquire().await?;
+    let dup: Option<Option<Uuid>> = sqlx::query_scalar("SELECT duplicate_of FROM accounts WHERE id = $1").bind(id).fetch_optional(&mut *conn).await?;
+    match dup {
+        None => Ok(ctx.redirect_alert("/accounts", "That account no longer exists.")),
+        Some(Some(_)) => Ok(ctx.redirect_alert("/accounts", "This is a second copy of another account, so it stays hidden. Use \"Count this copy instead\" or \"Not a duplicate\".")),
+        Some(None) => {
+            sqlx::query("UPDATE accounts SET hidden = false WHERE id = $1").bind(id).execute(&mut *conn).await?;
+            Ok(ctx.redirect_notice("/accounts", "Account shown; it counts in totals again."))
+        }
+    }
 }
 
 /// POST /accounts/{id}/duplicate/swap: count this copy instead of the one it duplicates.
