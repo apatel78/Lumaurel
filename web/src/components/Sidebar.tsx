@@ -23,9 +23,11 @@ interface Props {
   onSync: () => void
   demo: boolean
   onToggleDemo: () => void
+  /** Prefix for the links: "" inside the app, "/app/" on the server-rendered settings pages. */
+  base?: string
 }
 
-export function Sidebar({ page, accounts, uncategorized, lastSync, syncing, onSync, demo, onToggleDemo }: Props) {
+export function Sidebar({ page, accounts, uncategorized, lastSync, syncing, onSync, demo, onToggleDemo, base = "" }: Props) {
   const [theme, setThemeState] = useState<Theme>(getTheme)
   const nextTheme: Theme = theme === "light" ? "dark" : "light"
   const stale = accounts.filter((a) => a.stale).length
@@ -50,7 +52,7 @@ export function Sidebar({ page, accounts, uncategorized, lastSync, syncing, onSy
       </div>
       <nav className="nav" aria-label="Main">
         {NAV.map(({ href, page: p, also, label, icon: Icon, badge }) => (
-          <a key={href} href={href} className="nv" aria-current={p === page || also?.includes(page) ? "page" : undefined}>
+          <a key={href} href={base + href} className="nv" aria-current={p === page || also?.includes(page) ? "page" : undefined}>
             <Icon />
             <span className="grow">{label}</span>
             {badge && uncategorized > 0 && <span className="badge">{uncategorized}</span>}

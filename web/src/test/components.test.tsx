@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { Txn } from "../api"
 import { MonthBars, MonthSwitch } from "../components/Bits"
 import { CategoryPill } from "../components/Transactions"
+import { Sidebar } from "../components/Sidebar"
 import { setDemo } from "../format"
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -86,5 +87,20 @@ describe("CategoryPill", () => {
     expect(el.querySelector(".dot")).toBeNull()
     render(<CategoryPill t={txn({ category_id: 1, needs_review: false })} cats={cats} />)
     expect(el.querySelector(".dot")).not.toBeNull()
+  })
+})
+
+describe("Sidebar", () => {
+  const links = (base?: string) => {
+    render(<Sidebar page="settings" accounts={[]} uncategorized={0} lastSync="today" syncing={false} onSync={() => {}} demo={false} onToggleDemo={() => {}} base={base} />)
+    return [...el.querySelectorAll<HTMLAnchorElement>("a.nv")].map((a) => a.getAttribute("href"))
+  }
+  it("links within the app by hash", () => {
+    expect(links()).toContain("#/accounts")
+  })
+  it("links back into the app from a settings page", () => {
+    const hrefs = links("/app/")
+    expect(hrefs).toContain("/app/#/accounts")
+    expect(hrefs.every((h) => h?.startsWith("/app/#/"))).toBe(true)
   })
 })

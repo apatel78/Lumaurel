@@ -29,6 +29,8 @@ function Shell({ page }: { page: string }) {
   }
   return (
     <Sidebar
+      // These pages aren't the app, so "#/accounts" alone would stay here.
+      base="/app/"
       page={page}
       accounts={data?.accounts ?? []}
       uncategorized={data?.uncategorized ?? 0}
