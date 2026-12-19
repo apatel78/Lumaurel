@@ -179,7 +179,17 @@ pub async fn holdings(db: &mut PgConnection, ids: &[Uuid], start: NaiveDate) -> 
         "WITH latest AS (
           SELECT account_id, max(as_of_date) AS d FROM holding_snapshots WHERE account_id = ANY($1) GROUP BY account_id
         ), cur AS (
-          SELECT h.* FROM holding_snapshots h JOIN latest l ON l.account_id = h.account_id AND l.d = h.as_of_date
+          -- When the account counted here doesn't know a position's cost (SimpleFIN sends none for
+          -- Fidelity), its copy through the other source can: the same security and share count,
+          -- latest first. Only the cost comes from the copy; values and shares never do.
+          SELECT h.account_id, h.security_id, h.as_of_date, h.quantity, h.price_cents, h.market_value_cents,
+            coalesce(h.cost_basis_cents, (
+              SELECT d.cost_basis_cents FROM holding_snapshots d JOIN accounts da ON da.id = d.account_id
+              WHERE da.duplicate_of = h.account_id AND d.security_id = h.security_id AND d.cost_basis_cents IS NOT NULL
+                AND abs(d.quantity - h.quantity) < 0.0001
+              ORDER BY d.as_of_date DESC LIMIT 1
+            )) AS cost_basis_cents
+          FROM holding_snapshots h JOIN latest l ON l.account_id = h.account_id AND l.d = h.as_of_date
         ), start_day AS (
           SELECT account_id, max(as_of_date) AS d FROM holding_snapshots WHERE account_id = ANY($1) AND as_of_date <= $2 GROUP BY account_id
         ), st AS (

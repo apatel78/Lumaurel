@@ -1637,3 +1637,57 @@ async fn a_new_accounts_opening_balance_is_not_market_gain(db: PgPool) {
         assert_eq!(mine["gain_cents"], 0, "{p}: its first balance is money arriving, not gain");
     }
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_positions_cost_comes_from_its_other_copy_but_nothing_counts_twice(db: PgPool) {
+    let mut a = app(db);
+    a.sign_in().await;
+    // Fidelity through SimpleFIN (no cost basis) is the copy that counts; through Plaid it's the duplicate.
+    let kept = manual_account(&a, "brokerage", "Individual - TOD (3825)").await;
+    let dup = manual_account(&a, "brokerage", "Individual (3825)").await;
+    sqlx::query("UPDATE accounts SET duplicate_of = $1, hidden = true WHERE id = $2").bind(kept).bind(dup).execute(&a.state.db).await.unwrap();
+    let today = a.state.cfg.today();
+    for (acct, cost, source) in [(kept, None::<i64>, "simplefin"), (dup, Some(700_000), "plaid")] {
+        sqlx::query("INSERT INTO balance_snapshots (account_id, as_of_date, balance_cents, source) VALUES ($1, $2, 1000000, $3)")
+            .bind(acct)
+            .bind(today)
+            .bind(source)
+            .execute(&a.state.db)
+            .await
+            .unwrap();
+        for (sym, qty, value, c) in [("AMD", "17", 862_206i64, cost), ("NVDA", "27", 137_794, None)] {
+            let sec: i64 = sqlx::query_scalar(
+                "INSERT INTO securities (source_key, symbol, name) VALUES ($1, $1, $1) ON CONFLICT (source_key) DO UPDATE SET name = excluded.name RETURNING id",
+            )
+            .bind(sym)
+            .fetch_one(&a.state.db)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO holding_snapshots (account_id, security_id, as_of_date, quantity, market_value_cents, cost_basis_cents, source)
+                 VALUES ($1, $2, $3, $4::numeric, $5, $6, $7)",
+            )
+            .bind(acct)
+            .bind(sec)
+            .bind(today)
+            .bind(qty)
+            .bind(value)
+            .bind(c)
+            .bind(source)
+            .execute(&a.state.db)
+            .await
+            .unwrap();
+        }
+    }
+    let v = a.get_api("/api/v1/investments").await;
+    let holdings = v["holdings"].as_array().unwrap();
+    let amd = holdings.iter().find(|h| h["symbol"] == "AMD").unwrap();
+    assert_eq!(amd["cost_basis_cents"], 700_000, "the cost comes from the Plaid copy");
+    assert_eq!(amd["value_cents"], 862_206, "the value is counted once");
+    assert_eq!(amd["quantity"], "17");
+    let nvda = holdings.iter().find(|h| h["symbol"] == "NVDA").unwrap();
+    assert!(nvda["cost_basis_cents"].is_null(), "unknown on both copies stays unknown");
+    let total: i64 = holdings.iter().map(|h| h["value_cents"].as_i64().unwrap()).sum();
+    assert_eq!(total, 1_000_000);
+
+}

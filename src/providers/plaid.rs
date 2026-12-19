@@ -26,28 +26,15 @@ pub struct Item {
     pub access_token: String,
     pub item_id: String,
     pub institution: String,
-    /// What it was linked for: "bank", "investments" or "loans" (older items: empty = bank).
-    #[serde(default)]
-    pub purpose: String,
 }
 
-/// Plaid Link only lists institutions that support every product in `products`,
-/// so the required product depends on what you're linking. The rest are optional.
-pub fn link_products(purpose: &str) -> (Vec<&'static str>, Vec<&'static str>) {
-    match purpose {
-        "investments" => (vec!["investments"], vec!["transactions"]),
-        "loans" => (vec!["liabilities"], vec!["transactions"]),
-        _ => (vec!["transactions"], vec!["investments", "liabilities"]),
-    }
-}
-
-pub fn normalize_purpose(p: Option<&str>) -> &'static str {
-    match p.unwrap_or("") {
-        "investments" => "investments",
-        "loans" => "loans",
-        _ => "bank",
-    }
-}
+/// Plaid Link only lists institutions that support every product it requires, and needs at
+/// least one. Plaid: "all institutions that support Investments, and virtually all that support
+/// Liabilities, also support Transactions", so requiring Transactions lists banks, cards,
+/// brokerages, HSAs and loan servicers alike. Investments and Liabilities are optional: fetched
+/// wherever offered, never narrowing the list.
+pub const LINK_REQUIRED: [&str; 1] = ["transactions"];
+pub const LINK_OPTIONAL: [&str; 2] = ["investments", "liabilities"];
 
 #[derive(Debug)]
 pub struct ApiError {
@@ -135,6 +122,7 @@ pub fn normalize(
     item_id: &str,
     accounts: &[Value],
     txns: &[Value],
+    investment_txns: &[Value],
     holdings: &[Value],
     securities: &[Value],
     liabilities: &Value,
@@ -149,7 +137,7 @@ pub fn normalize(
             let bal = &a["balances"];
             let current = cents(&bal["current"]).unwrap_or(0);
             let account_id = a["account_id"].as_str().unwrap_or("").to_string();
-            let list = txns
+            let mut list: Vec<Txn> = txns
                 .iter()
                 .filter(|t| t["account_id"].as_str() == Some(&account_id))
                 .filter_map(|t| {
@@ -166,6 +154,16 @@ pub fn normalize(
                     })
                 })
                 .collect();
+            // Investment activity (buys, sells, dividends, deposits, splits). If Plaid also sent
+            // a cash movement through /transactions/get, that copy is kept and this one dropped.
+            let cash: std::collections::HashSet<(Option<NaiveDate>, i64)> = list.iter().map(|t| (t.posted_date, t.amount_cents)).collect();
+            list.extend(
+                investment_txns
+                    .iter()
+                    .filter(|t| t["account_id"].as_str() == Some(&account_id))
+                    .filter_map(|t| investment_txn(t, &sec_by_id))
+                    .filter(|t| t.amount_cents == 0 || !cash.contains(&(t.posted_date, t.amount_cents))),
+            );
             let hs = holdings
                 .iter()
                 .filter(|h| h["account_id"].as_str() == Some(&account_id))
@@ -188,7 +186,8 @@ pub fn normalize(
                 })
                 .collect();
             let name = a["official_name"].as_str().filter(|s| !s.is_empty()).or(a["name"].as_str()).unwrap_or("Account").to_string();
-            let mut extra = json!({ "plaid": true, "type": a["type"], "subtype": a["subtype"] });
+            // The mask (last digits of the account number) is how a second copy from another source is recognized.
+            let mut extra = json!({ "plaid": true, "type": a["type"], "subtype": a["subtype"], "mask": a["mask"] });
             if let Some(l) = liability_for(liabilities, &account_id) {
                 extra["liability"] = l;
             }
@@ -208,6 +207,43 @@ pub fn normalize(
             }
         })
         .collect()
+}
+
+/// One /investments/transactions/get entry. Plaid's amount is positive when cash leaves the
+/// account (a buy); flipped like every other amount. The description leads with what happened
+/// ("Dividend: VOO", "Split: NVDA") so contributions and splits are easy to tell apart.
+fn investment_txn(t: &Value, sec_by_id: &HashMap<&str, &Value>) -> Option<Txn> {
+    let id = t["investment_transaction_id"].as_str()?;
+    let sec = t["security_id"].as_str().and_then(|id| sec_by_id.get(id));
+    let ticker = sec.and_then(|s| s["ticker_symbol"].as_str()).filter(|s| !s.is_empty() && !s.starts_with("CUR:"));
+    let name = t["name"].as_str().filter(|s| !s.is_empty()).or(ticker).unwrap_or("Investment activity");
+    let subtype = t["subtype"].as_str().or(t["type"].as_str()).unwrap_or("").replace('_', " ");
+    let description = if subtype.is_empty() || name.to_lowercase().contains(&subtype.to_lowercase()) {
+        name.to_string()
+    } else {
+        let mut label = subtype.clone();
+        label[..1].make_ascii_uppercase();
+        format!("{label}: {name}")
+    };
+    let qty = t["quantity"].as_f64().filter(|q| *q != 0.0);
+    let memo = qty.map(|q| {
+        let shares = money::format_f64(q.abs());
+        match t["price"].as_f64().filter(|p| *p > 0.0).and_then(|p| money::from_f64(p).ok()) {
+            Some(p) => format!("{shares} shares at {}", money::format(p)),
+            None => format!("{shares} shares"),
+        }
+    });
+    Some(Txn {
+        source_txn_id: format!("inv:{id}"),
+        posted_date: date(&t["date"]),
+        transacted_date: None,
+        amount_cents: -cents(&t["amount"]).unwrap_or(0),
+        description,
+        payee: ticker.map(str::to_string),
+        memo,
+        pending: false,
+        raw: Some(t.clone()),
+    })
 }
 
 /// The loan or card terms from /liabilities/get for one account, in a small fixed shape
@@ -302,11 +338,40 @@ impl Plaid {
         }
         let (mut holdings, mut securities) = (vec![], vec![]);
         let investing = accounts.iter().any(|a| a["type"] == "investment" || a["subtype"] == "hsa");
+        let mut investment_txns: Vec<Value> = vec![];
+        if range.include_transactions && investing {
+            let start = self.cfg.local_date(range.start).to_string();
+            let finish = self.cfg.local_date(range.finish - chrono::Duration::milliseconds(1)).to_string();
+            let mut offset = 0usize;
+            let r: Result<(), PostError> = async {
+                while offset < 50_000 {
+                    let page = self
+                        .call("/investments/transactions/get", json!({ "start_date": start, "end_date": finish, "options": { "count": 500, "offset": offset } }))
+                        .await?;
+                    let list = page["investment_transactions"].as_array().cloned().unwrap_or_default();
+                    let n = list.len();
+                    investment_txns.extend(list);
+                    securities.extend(page["securities"].as_array().cloned().unwrap_or_default());
+                    offset += n;
+                    if n == 0 || offset as u64 >= page["total_investment_transactions"].as_u64().unwrap_or(0) {
+                        break;
+                    }
+                }
+                Ok(())
+            }
+            .await;
+            match r {
+                Ok(()) => {}
+                // Not ready yet, or not offered for this login: holdings and balances still sync.
+                Err(PostError::Api(e)) if e.code == "PRODUCT_NOT_READY" || SKIP_CODES.contains(&e.code.as_str()) => {}
+                Err(e) => return Err(e),
+            }
+        }
         if range.include_pending && investing {
             match self.call("/investments/holdings/get", json!({})).await {
                 Ok(h) => {
                     holdings = h["holdings"].as_array().cloned().unwrap_or_default();
-                    securities = h["securities"].as_array().cloned().unwrap_or_default();
+                    securities.extend(h["securities"].as_array().cloned().unwrap_or_default());
                 }
                 Err(PostError::Api(e)) if SKIP_CODES.contains(&e.code.as_str()) => {}
                 Err(e) => return Err(e),
@@ -323,7 +388,7 @@ impl Plaid {
         }
         (self.on_request)(200);
         let kept: Vec<Value> = if range.include_pending { txns } else { txns.into_iter().filter(|t| t["pending"] != json!(true)).collect() };
-        let accounts = normalize(&self.item.institution, &self.item.item_id, &accounts, &kept, &holdings, &securities, &liabilities, self.cfg.today());
+        let accounts = normalize(&self.item.institution, &self.item.item_id, &accounts, &kept, &investment_txns, &holdings, &securities, &liabilities, self.cfg.today());
         Ok(Snapshot { accounts, messages })
     }
 }
@@ -341,7 +406,7 @@ impl Provider for Plaid {
                 (self.on_request)(e.status as i32);
                 if LOGIN_CODES.contains(&e.code.as_str()) {
                     return Err(ProviderError::with_status(
-                        format!("{} needs you to sign in again. Use Reconnect on More → Connections.", self.item.institution),
+                        format!("{} needs you to sign in again: on Settings → Connections, press Add more accounts next to it.", self.item.institution),
                         ErrorKind::Auth,
                         e.status,
                     ));
@@ -367,7 +432,7 @@ mod tests {
         assert_eq!(account_type("loan", "student"), "loan");
         let accounts = vec![json!({"account_id": "L1", "type": "loan", "subtype": "student", "name": "Loan", "balances": {"current": 18450.22}})];
         let txns = vec![json!({"account_id": "L1", "transaction_id": "t1", "date": "2026-11-01", "amount": -350.0, "name": "Payment"})];
-        let out = normalize("Loan Servicer", "item", &accounts, &txns, &[], &[], &json!({}), NaiveDate::from_ymd_opt(2026, 11, 2).unwrap());
+        let out = normalize("Loan Servicer", "item", &accounts, &txns, &[], &[], &[], &json!({}), NaiveDate::from_ymd_opt(2026, 11, 2).unwrap());
         assert_eq!(out[0].balance_cents, -1_845_022);
         assert_eq!(out[0].transactions[0].amount_cents, 35_000);
         assert!(out[0].extra.as_ref().unwrap().get("liability").is_none());
@@ -382,7 +447,7 @@ mod tests {
             "loan_status": {"type": "repayment"}, "repayment_plan": {"type": "standard", "description": "Standard Repayment"},
             "last_payment_amount": 212.5, "last_payment_date": "2026-11-28", "origination_principal_amount": 27000.0
         }]});
-        let out = normalize("Loan Servicer", "item", &accounts, &[], &[], &[], &liabilities, NaiveDate::from_ymd_opt(2026, 12, 2).unwrap());
+        let out = normalize("Loan Servicer", "item", &accounts, &[], &[], &[], &[], &liabilities, NaiveDate::from_ymd_opt(2026, 12, 2).unwrap());
         let l = &out[0].extra.as_ref().unwrap()["liability"];
         assert_eq!(l["kind"], "student");
         assert_eq!(l["interest_rate_percent"], 4.99);
@@ -394,12 +459,32 @@ mod tests {
     }
 
     #[test]
-    fn link_requires_the_product_that_matches_the_purpose() {
-        assert_eq!(link_products("loans").0, vec!["liabilities"]);
-        assert_eq!(link_products("investments").0, vec!["investments"]);
-        assert_eq!(link_products("bank").0, vec!["transactions"]);
-        assert_eq!(normalize_purpose(Some("loans")), "loans");
-        assert_eq!(normalize_purpose(Some("<script>")), "bank");
-        assert_eq!(normalize_purpose(None), "bank");
+    fn investment_activity_arrives_once_with_what_happened() {
+        let accounts = vec![json!({"account_id": "R1", "type": "investment", "subtype": "roth", "name": "Roth IRA", "balances": {"current": 1000.0}})];
+        let securities = vec![json!({"security_id": "S1", "ticker_symbol": "VOO", "name": "Vanguard S&P 500 ETF"})];
+        // The same $500 deposit also came through /transactions/get.
+        let txns = vec![json!({"transaction_id": "T1", "account_id": "R1", "date": "2026-12-01", "amount": -500.0, "name": "ACH Deposit"})];
+        let inv = vec![
+            json!({"investment_transaction_id": "I1", "account_id": "R1", "security_id": "S1", "date": "2026-12-02", "name": "VOO", "type": "buy", "subtype": "buy", "quantity": 1.5, "price": 600.0, "amount": 900.0}),
+            json!({"investment_transaction_id": "I2", "account_id": "R1", "security_id": "S1", "date": "2026-12-15", "name": "Vanguard S&P 500 ETF", "type": "cash", "subtype": "dividend", "quantity": 0.0, "amount": -12.34}),
+            json!({"investment_transaction_id": "I3", "account_id": "R1", "security_id": "S1", "date": "2026-12-16", "name": "VOO", "type": "transfer", "subtype": "split", "quantity": 3.0, "amount": 0.0}),
+            json!({"investment_transaction_id": "I4", "account_id": "R1", "date": "2026-12-01", "name": "ACH Deposit", "type": "cash", "subtype": "deposit", "amount": -500.0}),
+        ];
+        let out = normalize("Robinhood", "item", &accounts, &txns, &inv, &[], &securities, &json!({}), NaiveDate::from_ymd_opt(2026, 12, 17).unwrap());
+        let t: Vec<(&str, i64, &str)> = out[0].transactions.iter().map(|t| (t.source_txn_id.as_str(), t.amount_cents, t.description.as_str())).collect();
+        assert_eq!(
+            t,
+            vec![("T1", 50_000, "ACH Deposit"), ("inv:I1", -90_000, "Buy: VOO"), ("inv:I2", 1234, "Dividend: Vanguard S&P 500 ETF"), ("inv:I3", 0, "Split: VOO")],
+            "the deposit isn't counted twice"
+        );
+        assert_eq!(out[0].transactions[1].memo.as_deref(), Some("1.5 shares at $600.00"));
+        assert_eq!(out[0].transactions[1].payee.as_deref(), Some("VOO"));
+    }
+
+    #[test]
+    fn logins_saved_with_a_purpose_still_load() {
+        let item: Item = serde_json::from_str(r#"{"access_token":"t","item_id":"i","institution":"Robinhood","purpose":"investments"}"#).unwrap();
+        assert_eq!(item.institution, "Robinhood");
+        assert_eq!(LINK_REQUIRED, ["transactions"], "the one product every listed institution must have");
     }
 }

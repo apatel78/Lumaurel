@@ -162,14 +162,11 @@ pub async fn backfill(State(st): State<AppState>, ctx: Ctx, Path(_id): Path<Uuid
 #[derive(Deserialize, Default)]
 pub struct LinkTokenBody {
     connection_id: Option<String>,
-    /// "bank", "investments" (HSA, brokerage) or "loans": decides which institutions Link lists.
-    purpose: Option<String>,
 }
 
 pub async fn plaid_link_token(State(st): State<AppState>, Json(b): Json<LinkTokenBody>) -> Res {
     let id = b.connection_id.as_deref().and_then(|c| Uuid::parse_str(c).ok());
-    let purpose = crate::providers::plaid::normalize_purpose(b.purpose.as_deref());
-    match connections::create_link_token(&st.db, &st.cfg, st.http.as_ref(), id, purpose).await {
+    match connections::create_link_token(&st.db, &st.cfg, st.http.as_ref(), id).await {
         Ok(t) => Ok(Json(json!({ "linkToken": t })).into_response()),
         Err(e) => Ok(json_error(StatusCode::UNPROCESSABLE_ENTITY, &e)),
     }
@@ -179,22 +176,12 @@ pub async fn plaid_link_token(State(st): State<AppState>, Json(b): Json<LinkToke
 pub struct ExchangeBody {
     public_token: Option<String>,
     institution: Option<String>,
-    purpose: Option<String>,
 }
 
 pub async fn plaid_exchange(State(st): State<AppState>, ctx: Ctx, Json(b): Json<ExchangeBody>) -> Res {
     let institution: String =
         b.institution.map(|i| i.trim().chars().take(80).collect::<String>()).filter(|i| !i.is_empty()).unwrap_or_else(|| "Plaid institution".into());
-    if let Err(e) = connections::connect_plaid(
-        &st.db,
-        &st.cfg,
-        st.http.as_ref(),
-        b.public_token.as_deref().unwrap_or(""),
-        &institution,
-        crate::providers::plaid::normalize_purpose(b.purpose.as_deref()),
-    )
-    .await
-    {
+    if let Err(e) = connections::connect_plaid(&st.db, &st.cfg, st.http.as_ref(), b.public_token.as_deref().unwrap_or(""), &institution).await {
         return Ok(json_error(StatusCode::UNPROCESSABLE_ENTITY, &e));
     }
     let result = runner(&st).run(Trigger::Backfill).await?;
@@ -204,7 +191,10 @@ pub async fn plaid_exchange(State(st): State<AppState>, ctx: Ctx, Json(b): Json<
 
 pub async fn reconnected(State(st): State<AppState>, ctx: Ctx, Path(id): Path<Uuid>) -> Res {
     connections::mark_reconnected(&st.db, id).await?;
-    Ok(with_flash(Json(json!({ "ok": true, "redirect": "/settings/connections" })).into_response(), "Reconnected. The next sync will try again.", ctx.secure))
+    // Fetch now, so accounts just added show up right away.
+    let result = runner(&st).run(Trigger::Backfill).await?;
+    let msg = format!("Updated. {} found. Check them below.", pluralize(result.accounts_seen, "account"));
+    Ok(with_flash(Json(json!({ "ok": true, "redirect": "/settings/coverage" })).into_response(), &msg, ctx.secure))
 }
 
 #[derive(Template)]

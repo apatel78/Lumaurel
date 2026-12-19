@@ -112,11 +112,8 @@
       receivedRedirectUri,
       onSuccess: async (publicToken, metadata) => {
         try {
-          let purpose
-          try { purpose = sessionStorage.getItem("plaidPurpose") || undefined } catch (_) {}
-          const res = await postJSON(box.dataset.doneUrl, { public_token: publicToken, institution: metadata?.institution?.name, purpose })
+          const res = await postJSON(box.dataset.doneUrl, { public_token: publicToken, institution: metadata?.institution?.name })
           sessionStorage.removeItem("plaidLinkToken")
-          sessionStorage.removeItem("plaidPurpose")
           window.location.assign(res.redirect || "/settings/connections")
         } catch (e) {
           fail(e.message)
@@ -127,11 +124,11 @@
     handler.open()
   }
 
-  async function openPlaid(box, purpose) {
+  async function openPlaid(box) {
     const fail = (m) => { const e = $("[data-plaid-error]", box); if (e) e.textContent = m }
     try {
-      const { linkToken } = await postJSON(box.dataset.tokenUrl, { connection_id: box.dataset.connection || undefined, purpose })
-      try { sessionStorage.setItem("plaidLinkToken", linkToken); sessionStorage.setItem("plaidPurpose", purpose || "bank") } catch (_) {}
+      const { linkToken } = await postJSON(box.dataset.tokenUrl, { connection_id: box.dataset.connection || undefined })
+      try { sessionStorage.setItem("plaidLinkToken", linkToken) } catch (_) {}
       await startPlaid(box, linkToken)
     } catch (e) {
       fail(e.message)
@@ -158,7 +155,7 @@
     const plaid = t.closest("[data-plaid-open]")
     if (plaid) {
       e.preventDefault()
-      return openPlaid(plaid.closest("[data-plaid]"), plaid.dataset.purpose)
+      return openPlaid(plaid.closest("[data-plaid]"))
     }
     if (t.closest("[data-toast-close]")) return t.closest(".toast")?.remove()
     const copy = t.closest("[data-copy]")
