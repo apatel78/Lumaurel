@@ -5,6 +5,7 @@
 #   deploy/deploy.sh --env-only    # change settings only (no rebuild)
 #   deploy/deploy.sh --print-url   # print the app's address
 #   deploy/deploy.sh --rollback N  # send traffic back to version N
+#   deploy/deploy.sh --code-only   # new code only, keeping the stored settings (used by GitHub Actions)
 #
 # Needs the AWS CLI v2 (signed in), Docker and jq. Reads deploy/production.env
 # (see production.env.example). REGION and NAME can be set in the environment.
@@ -22,7 +23,7 @@ ZIP=target/lambda/lambda.zip
 MODE="${1:-}"
 
 die() { echo "error: $*" >&2; exit 1; }
-case "$MODE" in ""|--env-only|--print-url|--rollback) ;; *) die "unknown option $MODE";; esac
+case "$MODE" in ""|--env-only|--code-only|--print-url|--rollback) ;; *) die "unknown option $MODE";; esac
 for c in aws jq; do command -v "$c" >/dev/null || die "$c is not installed (brew install awscli jq)"; done
 REGION="${REGION:-$(aws configure get region 2>/dev/null || true)}"
 export AWS_REGION="${REGION:-us-east-1}" AWS_PAGER=""
@@ -38,7 +39,10 @@ if [ "$MODE" = "--rollback" ]; then
   exit 0
 fi
 
+LOG_GROUP="/aws/lambda/$NAME"
+
 # ---- Checks before anything changes ----
+if [ "$MODE" != "--code-only" ]; then
 [ -f "$LOCAL_ENV" ] || die "$LOCAL_ENV not found. Run: cp deploy/production.env.example $LOCAL_ENV  and fill it in"
 value() { { grep -E "^$1=" "$LOCAL_ENV" || true; } | tail -n1 | cut -d= -f2- ; }
 for k in DATABASE_URL SECRET_KEY_BASE ENCRYPTION_KEY; do
@@ -48,8 +52,11 @@ if grep -qE '^(export )?DEV_AUTH_BYPASS=' "$LOCAL_ENV"; then
   die "DEV_AUTH_BYPASS is in $LOCAL_ENV. It turns off sign-in; remove it."
 fi
 case "$(value DATABASE_URL)" in *sslmode=verify-full*) ;; *) die "DATABASE_URL must end with ?sslmode=verify-full (encrypted AND certificate-checked)";; esac
+fi
 
-ACCOUNT="$(aws sts get-caller-identity --query Account --output text)" || die "not signed in to AWS. Run: aws configure sso   (or aws login)"
+ACCOUNT="$(aws sts get-caller-identity --query Account --output text)" || die "not signed in to AWS. Run: aws login"
+# GitHub Actions logs of a public repo are public: hide the account number there.
+[ -z "${GITHUB_ACTIONS:-}" ] || echo "::add-mask::$ACCOUNT"
 echo "==> AWS account $ACCOUNT, region $AWS_REGION, function $NAME"
 
 if aws lambda get-function --function-name "$NAME" >/dev/null 2>&1; then EXISTS=1; else EXISTS=; fi
@@ -58,6 +65,10 @@ if [ -n "$EXISTS" ] && [ "$(aws lambda get-function-concurrency --function-name 
 fi
 if [ "$MODE" = "--env-only" ]; then
   [ -n "$EXISTS" ] || die "nothing is deployed yet. Run deploy/deploy.sh first"
+elif [ "$MODE" = "--code-only" ]; then
+  # GitHub Actions: CI already ran the tests and built $ZIP. Only the code changes.
+  [ -n "$EXISTS" ] || die "nothing is deployed yet. Run deploy/deploy.sh from your computer first"
+  [ -f "$ZIP" ] || die "$ZIP not found (build it first)"
 else
   [ -z "$(git status --porcelain)" ] || die "uncommitted changes. Commit them first: the working folder is what gets built."
   command -v docker >/dev/null || die "docker is not installed"
@@ -72,6 +83,14 @@ fi
 TMP="$(mktemp -d)"; chmod 700 "$TMP"
 trap 'rm -rf "$TMP"' EXIT
 
+if [ "$MODE" = "--code-only" ]; then
+  # Exactly the settings the live version uses; no settings file needed.
+  LIVE_SETTINGS="$(aws lambda get-function-configuration --function-name "$NAME" --qualifier live --query Environment.Variables.SETTINGS_PARAMETER --output text)"
+  PV="${LIVE_SETTINGS##*:}"
+  [[ "$PV" =~ ^[0-9]+$ ]] || die "could not tell which settings the live version uses ($LIVE_SETTINGS)"
+  URL="$(aws lambda get-function-url-config --function-name "$NAME" --qualifier live --query FunctionUrl --output text | sed 's:/*$::')"
+  [ -z "${GITHUB_ACTIONS:-}" ] || echo "::add-mask::$URL"
+else
 # ---- First deploy: role, logs, function and address ----
 ROLE="$NAME-lambda"
 if ! aws iam get-role --role-name "$ROLE" >/dev/null 2>&1; then
@@ -86,7 +105,6 @@ aws iam put-role-policy --role-name "$ROLE" --policy-name app --policy-document 
     {Effect:"Allow",Action:"ssm:GetParameter",Resource:$param},
     {Effect:"Allow",Action:["logs:CreateLogStream","logs:PutLogEvents"],Resource:$logs}]}')"
 
-LOG_GROUP="/aws/lambda/$NAME"
 if [ "$(aws logs describe-log-groups --log-group-name-prefix "$LOG_GROUP" --query "length(logGroups[?logGroupName=='$LOG_GROUP'])" --output text)" = "0" ]; then
   aws logs create-log-group --log-group-name "$LOG_GROUP"
 fi
@@ -147,6 +165,7 @@ if [ "$CURRENT" != "$(cat "$TMP/settings")" ]; then
   aws ssm put-parameter --name "$PARAM" --type SecureString --overwrite --value "file://$TMP/settings" >/dev/null
 fi
 PV="$(aws ssm get-parameter --name "$PARAM" --query Parameter.Version --output text)"
+fi
 
 # ---- New version, tested before it gets traffic ----
 echo "==> Publishing a new version"
@@ -178,4 +197,4 @@ echo
 echo "Deployed: $URL (version $VERSION)"
 echo "Health:   curl -s $URL/api/health"
 [ -z "$EXISTS" ] || echo "Undo:     deploy/deploy.sh --rollback $OLD"
-echo "Next:     deploy/scheduler.sh   (daily sync), then open $URL/setup?token=YOUR_SETUP_TOKEN on your computer"
+[ -n "$EXISTS" ] || echo "Next:     deploy/scheduler.sh   (daily sync), then open $URL/setup?token=YOUR_SETUP_TOKEN on your computer"
