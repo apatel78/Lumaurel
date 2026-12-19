@@ -52,7 +52,7 @@ pub fn distinct(raw: &[String]) -> Result<Vec<Uuid>, EditError> {
 /// whether a rule was saved. Call inside a transaction.
 pub async fn set_category(db: &mut PgConnection, ids: &[Uuid], category_id: i64, always_for_payee: bool) -> Result<bool, EditError> {
     let ctx = classifier::load_context(&mut *db).await?;
-    let Some(cat) = ctx.categories.get(&category_id).cloned() else { return invalid("That category no longer exists") };
+    let Some(cat) = ctx.categories.get(&category_id).filter(|c| !c.archived).cloned() else { return invalid("That category no longer exists") };
     let rows: Vec<(Uuid, i64, String, String, Option<Uuid>)> = sqlx::query_as(
         "SELECT t.id, t.amount_cents, t.payee_normalized, a.account_type, t.transfer_group_id
          FROM transactions t JOIN accounts a ON a.id = t.account_id WHERE t.id = ANY($1)",
@@ -125,7 +125,9 @@ pub async fn save_splits(db: &mut PgConnection, id: Uuid, lines: &[SplitLine]) -
     if lines.len() > 20 {
         return invalid("At most 20 lines");
     }
-    let Some(amount): Option<i64> = sqlx::query_scalar("SELECT amount_cents FROM transactions WHERE id = $1").bind(id).fetch_optional(&mut *db).await?
+    // FOR UPDATE: two saves of the same split (a double-click) take turns instead of both adding lines.
+    let Some(amount): Option<i64> =
+        sqlx::query_scalar("SELECT amount_cents FROM transactions WHERE id = $1 FOR UPDATE").bind(id).fetch_optional(&mut *db).await?
     else {
         return invalid("Transaction not found");
     };
@@ -136,7 +138,7 @@ pub async fn save_splits(db: &mut PgConnection, id: Uuid, lines: &[SplitLine]) -
         return invalid("Each line needs an amount");
     }
     let ctx = classifier::load_context(&mut *db).await?;
-    if lines.iter().any(|l| !ctx.categories.contains_key(&l.category_id)) {
+    if lines.iter().any(|l| !ctx.categories.get(&l.category_id).is_some_and(|c| !c.archived)) {
         return invalid("Pick a category for each line");
     }
     sqlx::query("DELETE FROM transaction_splits WHERE transaction_id = $1").bind(id).execute(&mut *db).await?;
@@ -150,11 +152,26 @@ pub async fn save_splits(db: &mut PgConnection, id: Uuid, lines: &[SplitLine]) -
             .execute(&mut *db)
             .await?;
     }
-    sqlx::query("UPDATE transactions SET category_locked = true, transfer_group_id = NULL, kind = $2, updated_at = now() WHERE id = $1")
-        .bind(id)
-        .bind(if amount > 0 { "refund" } else { "expense" })
-        .execute(&mut *db)
-        .await?;
+    // The transaction's kind follows its lines: money in with a pay line is income; all
+    // transfer lines stay a transfer (and keep their pair); anything else is a purchase or refund.
+    let kind_of = |l: &SplitLine| ctx.categories.get(&l.category_id).map(|c| c.kind.as_str()).unwrap_or("expense");
+    let kind = if lines.iter().all(|l| kind_of(l) == "transfer") {
+        "transfer"
+    } else if amount > 0 && lines.iter().any(|l| kind_of(l) == "income") {
+        "income"
+    } else if amount > 0 {
+        "refund"
+    } else {
+        "expense"
+    };
+    sqlx::query(
+        "UPDATE transactions SET category_locked = true, kind = $2, updated_at = now(),
+           transfer_group_id = CASE WHEN $2 = 'transfer' THEN transfer_group_id END WHERE id = $1",
+    )
+    .bind(id)
+    .bind(kind)
+    .execute(&mut *db)
+    .await?;
     Ok(())
 }
 

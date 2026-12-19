@@ -2,10 +2,12 @@
 import { act } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import type { Txn } from "../api"
+import type { Account, Txn } from "../api"
 import { MonthBars, MonthSwitch } from "../components/Bits"
 import { CategoryPill } from "../components/Transactions"
 import { Sidebar } from "../components/Sidebar"
+import { owedAcross } from "../components/Cards"
+import { limitsLeft } from "../pages/Spending"
 import { setDemo } from "../format"
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -102,5 +104,17 @@ describe("Sidebar", () => {
     const hrefs = links("/app/")
     expect(hrefs).toContain("/app/#/accounts")
     expect(hrefs.every((h) => h?.startsWith("/app/#/"))).toBe(true)
+  })
+})
+
+describe("Overview and Spending figures", () => {
+  const acct = (group: Account["group"], balance_cents: number | null): Account => ({ id: group + balance_cents, name: "x", institution: null, group, group_label: "", type_label: "", balance_cents, stale: false })
+  it("counts cards and loans separately, leaving out paid-off ones", () => {
+    expect(owedAcross({ accounts: [acct("credit", 100), acct("credit", 0), acct("loans", 5000), acct("cash", 9)] })).toBe("1 card · 1 loan")
+    expect(owedAcross({ accounts: [acct("cash", 9)] })).toBe("Nothing owed")
+  })
+  it("adds up what's left category by category", () => {
+    // Going over Dining doesn't use up what's left on Education; unlimited categories don't count.
+    expect(limitsLeft([{ spent_cents: 15476, limit_cents: 10000 }, { spent_cents: 0, limit_cents: 25050 }, { spent_cents: 185000, limit_cents: null }])).toBe(25050)
   })
 })

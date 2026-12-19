@@ -18,8 +18,12 @@ const LINES: &str = "SELECT coalesce(s.category_id, t.category_id) AS category_i
   FROM transactions t
   JOIN accounts a ON a.id = t.account_id
   LEFT JOIN transaction_splits s ON s.transaction_id = t.id
+  LEFT JOIN categories c ON c.id = coalesce(s.category_id, t.category_id)
   WHERE a.include_in_spending AND NOT a.hidden
-    AND t.kind IN ('expense', 'fee', 'refund')
+    -- Only expense categories are spending. A split counts line by line: a paycheck's
+    -- refund line but not its pay, a purchase's goods but not the part that was a transfer.
+    AND coalesce(c.kind, 'expense') = 'expense'
+    AND (s.transaction_id IS NOT NULL OR t.kind IN ('expense', 'fee', 'refund'))
     AND t.posted_date BETWEEN $1 AND $2";
 
 #[derive(Clone, Debug)]
@@ -55,6 +59,18 @@ pub async fn by_category(db: &mut PgConnection, month: NaiveDate) -> sqlx::Resul
     .fetch_all(db)
     .await?;
     Ok(rows.into_iter().map(|(category_id, spent_cents, count)| CategorySpend { category_id, spent_cents, count }).collect())
+}
+
+/// What each transaction adds to one category's spending in a month (a split: its lines there).
+pub async fn category_lines(db: &mut PgConnection, category_id: i64, month: NaiveDate) -> sqlx::Result<HashMap<uuid::Uuid, i64>> {
+    let rows: Vec<(uuid::Uuid, i64)> =
+        sqlx::query_as(&format!("SELECT transaction_id, sum(amount_cents)::bigint FROM ({LINES}) l WHERE category_id = $3 GROUP BY 1"))
+            .bind(month)
+            .bind(month_end(month))
+            .bind(category_id)
+            .fetch_all(db)
+            .await?;
+    Ok(rows.into_iter().collect())
 }
 
 /// Total spending for each of the n months ending at end_month (oldest first).

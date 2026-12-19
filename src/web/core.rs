@@ -34,16 +34,40 @@ impl<E: Into<anyhow::Error>> From<E> for AppError {
     }
 }
 
+/// The message behind an error page, so `headers` can answer the React app in JSON instead.
+#[derive(Clone)]
+pub struct ErrorMessage(pub String);
+
+/// Database errors a person can cause (odd input, two tabs at once) get a plain answer, not a 500.
+fn user_error(e: &anyhow::Error) -> Option<&'static str> {
+    let db = e.downcast_ref::<sqlx::Error>()?.as_database_error()?;
+    Some(match db.code()?.as_ref() {
+        "22021" => "Text can't contain control characters",
+        "22008" | "22007" => "That date is out of range",
+        "23505" => "That already exists",
+        "23503" => "Something this uses was just changed or removed. Reload and try again.",
+        _ => return None,
+    })
+}
+
 impl IntoResponse for AppError {
     fn into_response(self) -> Response {
-        match self {
-            AppError::NotFound => (StatusCode::NOT_FOUND, Html(simple_page("Not found", "That page doesn't exist."))).into_response(),
-            AppError::Internal(e) => {
-                tracing::error!("request failed: {e:#}");
-                (StatusCode::INTERNAL_SERVER_ERROR, Html(simple_page("Something went wrong", "The error was logged. Try again in a moment.")))
-                    .into_response()
-            }
-        }
+        let (status, title, text) = match &self {
+            AppError::NotFound => (StatusCode::NOT_FOUND, "Not found", "That page doesn't exist."),
+            AppError::Internal(e) => match user_error(e) {
+                Some(text) => {
+                    tracing::warn!("request refused: {e:#}");
+                    (StatusCode::UNPROCESSABLE_ENTITY, "That didn't work", text)
+                }
+                None => {
+                    tracing::error!("request failed: {e:#}");
+                    (StatusCode::INTERNAL_SERVER_ERROR, "Something went wrong", "The error was logged. Try again in a moment.")
+                }
+            },
+        };
+        let mut res = (status, Html(simple_page(title, text))).into_response();
+        res.extensions_mut().insert(ErrorMessage(text.to_string()));
+        res
     }
 }
 
@@ -352,7 +376,12 @@ pub async fn headers(req: Request, next: Next) -> Response {
     let had_flash = CookieJar::from_headers(req.headers()).get(FLASH_COOKIE).is_some();
     let is_static = is_static_path(req.uri().path());
     let secure = req.uri().scheme_str() == Some("https") || req.headers().get("x-forwarded-proto").is_some_and(|v| v == "https");
+    let wants_json = req.headers().get(header::ACCEPT).and_then(|v| v.to_str().ok()).is_some_and(|v| v.contains("application/json"));
     let mut res = next.run(req).await;
+    // The React app reads errors as JSON, like every other answer it gets.
+    if wants_json && let Some(ErrorMessage(m)) = res.extensions().get::<ErrorMessage>().cloned() {
+        res = json_error(res.status(), &m);
+    }
     let h = res.headers_mut();
     let set = |h: &mut HeaderMap, k: &'static str, v: &'static str| {
         h.insert(k, HeaderValue::from_static(v));

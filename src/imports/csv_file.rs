@@ -22,7 +22,7 @@ static NUMERIC: LazyLock<Regex> = LazyLock::new(|| re(r"\A(\d{1,2})[-/.](\d{1,2}
 static MON_D_Y: LazyLock<Regex> = LazyLock::new(|| re(r"\A([A-Za-z]{3})[a-z]*\.?\s+(\d{1,2}),?\s+(\d{4})\z"));
 static D_MON_Y: LazyLock<Regex> = LazyLock::new(|| re(r"\A(\d{1,2})[\s-]([A-Za-z]{3})[a-z]*\.?[\s-],?\s*(\d{2}|\d{4})\z"));
 static CRDR: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)\s*\b(CR|DR)\z"));
-static CURRENCY: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)[$€£,\s]|USD"));
+static CURRENCY: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)[$€£\s]|USD"));
 static QTY: LazyLock<Regex> = LazyLock::new(|| re(r"\A-?\d*(\.\d+)?\z"));
 
 pub struct Table {
@@ -94,15 +94,17 @@ pub fn parse(text: &str) -> Vec<Vec<String>> {
     rows.into_iter().filter(|r| r.iter().any(|c| !c.trim().is_empty())).collect()
 }
 
-/// The header is the first row with 2+ non-empty cells followed by data, so bank preamble lines are skipped.
+/// The header is the first row with 2+ non-empty cells followed by data, so bank preamble lines
+/// are skipped. A row followed by one with a date in it wins, so a summary block above the
+/// transactions (Bank of America) isn't taken for the header.
 pub fn split_header(rows: Vec<Vec<String>>) -> Table {
-    let at = (0..rows.len())
-        .find(|&i| {
-            let filled = rows[i].iter().filter(|c| !c.trim().is_empty()).count();
-            let next = rows.get(i + 1).map(|r| r.len()).unwrap_or(0);
-            filled >= 2 && next + 1 >= rows[i].len()
-        })
-        .unwrap_or(0);
+    let fits = |i: usize| {
+        let filled = rows[i].iter().filter(|c| !c.trim().is_empty()).count();
+        let next = rows.get(i + 1).map(|r| r.len()).unwrap_or(0);
+        filled >= 2 && next + 1 >= rows[i].len()
+    };
+    let dated = |i: usize| rows.get(i + 1).is_some_and(|r| r.iter().any(|c| DATE_ORDERS.iter().any(|o| parse_date(c, o).is_some())));
+    let at = (0..rows.len()).find(|&i| fits(i) && dated(i)).or_else(|| (0..rows.len()).find(|&i| fits(i))).unwrap_or(0);
     if rows.is_empty() {
         return Table { header: vec![], data: vec![] };
     }
@@ -169,7 +171,7 @@ pub fn parse_money(cell: &str) -> Result<Option<i64>, String> {
         negative = !negative;
         s.pop();
     }
-    s = CURRENCY.replace_all(&s, "").to_string();
+    s = plain_number(&CURRENCY.replace_all(&s, ""));
     if let Some(rest) = s.strip_prefix('+') {
         s = rest.to_string();
     }
@@ -181,9 +183,29 @@ pub fn parse_money(cell: &str) -> Result<Option<i64>, String> {
     Ok(Some(if negative { -cents } else { cents }))
 }
 
-/// Reads a share count ("1,234.5000" -> 1234.5).
+/// "1,234.56", "1.234,56" (European), "12,50" and "1 234,5" to "1234.56"-style text. With both
+/// marks the last one is the decimal point; a lone comma with one or two digits after it is a
+/// decimal comma; otherwise commas (and repeated dots) group thousands.
+pub fn plain_number(cell: &str) -> String {
+    let s: String = cell.chars().filter(|c| !c.is_whitespace() && *c != '\'' && *c != '\u{a0}').collect();
+    let (comma, dot) = (s.rfind(','), s.rfind('.'));
+    let decimal_comma = match (comma, dot) {
+        (Some(c), Some(d)) => c > d,
+        (Some(c), None) => s.matches(',').count() == 1 && (1..=2).contains(&(s.len() - c - 1)),
+        _ => false,
+    };
+    if decimal_comma {
+        s.replace('.', "").replace(',', ".")
+    } else if s.matches('.').count() > 1 {
+        s.replace([',', '.'], "")
+    } else {
+        s.replace(',', "")
+    }
+}
+
+/// Reads a share count ("1,234.5000" -> 1234.5, "1,5" -> 1.5).
 pub fn parse_quantity(cell: &str) -> Result<Option<Decimal>, String> {
-    let s: String = cell.trim().chars().filter(|c| *c != ',' && !c.is_whitespace()).collect();
+    let s = plain_number(cell.trim());
     if s.is_empty() || s == "-" {
         return Ok(None);
     }
@@ -220,6 +242,14 @@ mod tests {
         assert_eq!(parse_money("45.00-"), Ok(Some(-4500)));
         assert_eq!(parse_money(""), Ok(None));
         assert!(parse_money("abc").is_err());
+        // European exports: decimal commas, dots for thousands.
+        assert_eq!(parse_money("-12,50"), Ok(Some(-1250)));
+        assert_eq!(parse_money("2.500,00"), Ok(Some(250_000)));
+        assert_eq!(parse_money("\"1.234,56\"".trim_matches('"')), Ok(Some(123_456)));
+        assert_eq!(parse_money("0,99"), Ok(Some(99)));
+        assert_eq!(parse_money("1,234"), Ok(Some(123_400)), "a comma before three digits groups thousands");
+        assert_eq!(parse_money("1.234.567"), Ok(Some(123_456_700)));
+        assert_eq!(parse_quantity("1,5").unwrap(), Some(Decimal::new(15, 1)));
         assert_eq!(parse_quantity("1,234.5000"), Ok(Some(Decimal::from_str("1234.5000").unwrap())));
     }
 
@@ -229,5 +259,34 @@ mod tests {
         let t = split_header(rows);
         assert_eq!(t.header, vec!["Date", "Description", "Amount"]);
         assert_eq!(t.data[0][1], "Coffee; large");
+        assert_eq!(parse_money(&t.data[0][2]), Ok(Some(-450)), "a European amount");
+    }
+
+    #[test]
+    fn a_summary_block_above_the_transactions_is_not_the_header() {
+        // Bank of America's checking export.
+        let rows = parse(
+            "Description,,Summary Amt.\nBeginning balance as of 11/01/2026,,\"1,000.00\"\nEnding balance as of 11/30/2026,,\"2,300.00\"\n\n\
+             Date,Description,Amount,Running Bal.\n11/02/2026,PAYROLL,\"2,500.00\",\"3,500.00\"\n11/20/2026,Zelle,\"-1,200.00\",\"2,300.00\"\n",
+        );
+        let t = split_header(rows);
+        assert_eq!(t.header, vec!["Date", "Description", "Amount", "Running Bal."]);
+        assert_eq!(t.data.len(), 2);
+        assert_eq!(crate::imports::mappings::guess_txn(&t.header).balance.as_deref(), Some("Running Bal."));
+    }
+
+    #[test]
+    fn the_balance_comes_from_the_newest_days_last_row() {
+        use crate::imports::{mappings::guess_txn, rows::to_txns};
+        let oldest_first = split_header(parse(
+            "Date,Description,Amount,Balance\n12/01/2026,Opening,100.00,100.00\n12/10/2026,Coffee,-5.00,95.00\n12/10/2026,Pay,1000.00,1095.00\n",
+        ));
+        let p = to_txns(&oldest_first.header, &oldest_first.data, &guess_txn(&oldest_first.header)).unwrap();
+        assert_eq!(p.latest_balance.map(|b| b.1), Some(109_500));
+        let newest_first = split_header(parse(
+            "Date,Description,Amount,Balance\n12/10/2026,Pay,1000.00,1095.00\n12/10/2026,Coffee,-5.00,95.00\n12/01/2026,Opening,100.00,100.00\n",
+        ));
+        let p = to_txns(&newest_first.header, &newest_first.data, &guess_txn(&newest_first.header)).unwrap();
+        assert_eq!(p.latest_balance.map(|b| b.1), Some(109_500));
     }
 }

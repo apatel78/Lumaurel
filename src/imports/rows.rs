@@ -77,6 +77,7 @@ pub fn to_txns(header: &[String], data: &[Vec<String>], m: &TxnMapping) -> Resul
     let get = Getter::new(header);
     let mut out = ParsedTxns { txns: vec![], errors: vec![], latest_balance: None, first: None, last: None };
     let mut seen: HashMap<String, usize> = HashMap::new();
+    let mut balances: Vec<(usize, NaiveDate, i64)> = vec![];
     for (i, row) in data.iter().enumerate() {
         let r: Result<(), String> = (|| {
             let date_cell = get.get(row, &m.date)?;
@@ -119,18 +120,24 @@ pub fn to_txns(header: &[String], data: &[Vec<String>], m: &TxnMapping) -> Resul
             });
             out.first = Some(out.first.map_or(date, |f| f.min(date)));
             out.last = Some(out.last.map_or(date, |l| l.max(date)));
-            if m.balance.is_some() {
-                // Files are newest-first or oldest-first; the newest date wins, and on a tie the row nearest the top.
-                if let Some(b) = csv_file::parse_money(&get.get(row, &m.balance)?)?
-                    && out.latest_balance.is_none_or(|(d, _)| date > d) {
-                        out.latest_balance = Some((date, b));
-                    }
+            if m.balance.is_some()
+                && let Some(b) = csv_file::parse_money(&get.get(row, &m.balance)?)?
+            {
+                balances.push((i, date, b));
             }
             Ok(())
         })();
         if let Err(message) = r {
             out.errors.push(RowError { row: i + 2, message });
         }
+    }
+    // The balance after the newest day's last row: the bottom one in an oldest-first file,
+    // the top one in a newest-first file.
+    let oldest_first = balances.first().zip(balances.last()).is_some_and(|(f, l)| f.1 < l.1);
+    if let Some(newest) = balances.iter().map(|b| b.1).max() {
+        let day = balances.iter().filter(|b| b.1 == newest);
+        let pick = if oldest_first { day.max_by_key(|b| b.0) } else { day.min_by_key(|b| b.0) };
+        out.latest_balance = pick.map(|b| (b.1, b.2));
     }
     Ok(out)
 }

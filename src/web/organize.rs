@@ -5,7 +5,7 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::{Form, Json};
-use chrono::{Duration, NaiveDate};
+use chrono::{Datelike, Duration, NaiveDate};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
@@ -49,7 +49,10 @@ fn date_of(raw: &str) -> Result<Option<NaiveDate>, &'static str> {
     if raw.is_empty() {
         return Ok(None);
     }
-    NaiveDate::parse_from_str(raw, "%Y-%m-%d").map(Some).map_err(|_| "Dates look like 2026-12-31")
+    match crate::util::parse_iso_date(raw) {
+        Some(d) if (1900..=2200).contains(&d.year()) => Ok(Some(d)),
+        _ => Err("Dates look like 2026-12-31"),
+    }
 }
 
 fn ids_of(pairs: &[(String, String)]) -> Vec<Uuid> {
@@ -107,8 +110,8 @@ pub async fn trip(State(st): State<AppState>, Path(id): Path<i64>) -> Res {
                 "{TXN_ROW_SELECT} WHERE t.trip_id IS NULL AND NOT a.hidden AND t.amount_cents < 0 AND t.kind = 'expense'
                    AND t.posted_date BETWEEN $1 AND $2 ORDER BY t.posted_date, t.created_at LIMIT 200"
             ))
-            .bind(from - Duration::days(1))
-            .bind(to + Duration::days(2))
+            .bind(from.checked_sub_signed(Duration::days(1)).unwrap_or(from))
+            .bind(to.checked_add_signed(Duration::days(2)).unwrap_or(to))
             .fetch_all(&mut *conn)
             .await?
         }

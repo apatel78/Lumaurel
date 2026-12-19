@@ -102,7 +102,9 @@ impl Search {
             }
             Some(c) => {
                 let id: i64 = c.parse().unwrap_or(0);
-                b.push(" AND (t.category_id = ").push_bind(id);
+                // A split's own category_id is what it had before splitting; its lines decide.
+                b.push(" AND ((t.category_id = ").push_bind(id);
+                b.push(" AND NOT EXISTS (SELECT 1 FROM transaction_splits s WHERE s.transaction_id = t.id))");
                 b.push(" OR EXISTS (SELECT 1 FROM transaction_splits s WHERE s.transaction_id = t.id AND s.category_id = ").push_bind(id);
                 b.push("))");
             }

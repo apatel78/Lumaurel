@@ -33,8 +33,10 @@ export function confirmDialog(message: string, opts: { confirm?: string; danger?
       d.remove()
       resolve(answer)
     })
+    // The popup itself takes focus, so neither button starts out highlighted; Tab reaches them, Esc cancels.
+    d.autofocus = true
+    d.tabIndex = -1
     document.body.append(d)
     d.showModal()
-    cancel.focus()
   })
 }

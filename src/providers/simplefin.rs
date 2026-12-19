@@ -292,7 +292,9 @@ pub fn normalize(set: &Value, tz: Tz) -> Result<Snapshot, ProviderError> {
                 // purchase_price is cost per share.
                 (None, Some(p)) if shares_text.is_some() => quantities::total_from_per_share(cents(&p)?, &shares),
                 _ => None,
-            };
+            }
+            // Some institutions (Fidelity, Robinhood) send 0 when they don't share the cost: unknown, not free.
+            .filter(|c| *c != 0 || value == 0);
             holdings.push(Holding {
                 source_holding_id: hid,
                 name: desc.or_else(|| symbol.clone()).unwrap_or_else(|| "Unknown holding".into()),
@@ -359,7 +361,10 @@ mod tests {
                     {"id": "T1", "posted": 1_790_000_000, "amount": "-12.34", "description": "SQ *COFFEE", "payee": " Coffee "},
                     {"id": "T2", "posted": 0, "transacted_at": 1_790_000_000, "amount": -5.5, "description": "PENDING THING"}
                 ],
-                "holdings": [{"id": "H1", "symbol": "VTI", "shares": "2", "market_value": "500.00", "purchase_price": "200"}]
+                "holdings": [
+                    {"id": "H1", "symbol": "VTI", "shares": "2", "market_value": "500.00", "purchase_price": "200"},
+                    {"id": "H2", "symbol": "AMD", "shares": "1", "market_value": "150.00", "cost_basis": "0"}
+                ]
             }]
         });
         let s = normalize(&body, chrono_tz::America::New_York).unwrap();
@@ -374,6 +379,8 @@ mod tests {
         assert_eq!(a.transactions[1].amount_cents, -550);
         assert_eq!(a.holdings[0].price_cents, Some(25_000));
         assert_eq!(a.holdings[0].cost_basis_cents, Some(40_000));
+        // 0 means the institution doesn't say, not that it was free.
+        assert_eq!(a.holdings[1].cost_basis_cents, None);
         assert!(normalize(&serde_json::json!({}), chrono_tz::UTC).is_err());
     }
 }

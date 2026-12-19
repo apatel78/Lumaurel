@@ -260,7 +260,8 @@ export interface SpendingCategoryPage {
   limit_cents: Cents | null
   trend: Series
   merchants: { payee: string; name: string; spent_cents: Cents; count: number }[]
-  rows: Txn[]
+  /** in_category_cents: the signed amount counted here (a split's lines in this category). */
+  rows: (Txn & { in_category_cents?: Cents })[]
   more: boolean
 }
 

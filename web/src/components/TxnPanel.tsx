@@ -89,10 +89,27 @@ export function TxnPanel({ t, categories, trips, onClose, run }: Props) {
             </div>
           ) : (
             <>
-              <CategorySelect cats={categories} value={t.category_id} label="Category" onChange={(c) => run(api.setCategory(t.id, c, always && !!t.merchant))} />
+              <CategorySelect
+                cats={categories}
+                value={t.category_id}
+                label="Category"
+                onChange={(c) => {
+                  const forGood = always && !!t.merchant
+                  setAlways(false)
+                  run(api.setCategory(t.id, c, forGood))
+                }}
+              />
               {t.merchant && (
                 <label className="check">
-                  <input type="checkbox" checked={always} onChange={(e) => setAlways(e.target.checked)} />
+                  <input
+                    type="checkbox"
+                    checked={always}
+                    onChange={(e) => {
+                      // With a category already picked, ticking applies it for good right away.
+                      if (e.target.checked && t.category_id != null) run(api.setCategory(t.id, t.category_id, true))
+                      else setAlways(e.target.checked)
+                    }}
+                  />
                   Always use this for {merchant} (makes a rule, and re-files past ones)
                 </label>
               )}
