@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react"
 import { api, type IncomePage as Data, type IncomeSource } from "../api"
 import { dollars, longDate, money } from "../format"
+import { CategoryMark } from "../components/CategoryMark"
 import { Failed, Loading, MonthBars, MonthSwitch, PageHead, Stat } from "../components/Bits"
 import { useHashMonth } from "./Spending"
 import type { PageProps } from "./types"
@@ -44,6 +45,16 @@ function Source({ s, o, run }: { s: IncomeSource; o: PageProps["o"]; run: PagePr
   )
 }
 
+/** Every income category in your order, then any deposits without one. */
+function categoryRows(cats: PageProps["o"]["categories"], totals: Data["by_category"]) {
+  const of = (id: number | null) => totals.find((t) => t.category_id === id) ?? { total_cents: 0, count: 0 }
+  const rows = cats.filter((c) => c.kind === "income").map((c) => ({ c: c as typeof c | undefined, ...of(c.id) }))
+  // An archived category still shows in months it has money in.
+  const listed = new Set(rows.map((r) => r.c?.id))
+  const rest = totals.filter((t) => t.category_id == null || !listed.has(t.category_id))
+  return [...rows, ...rest.map((t) => ({ ...t, c: cats.find((c) => c.id === t.category_id) }))]
+}
+
 export function IncomePage({ o, version, run }: PageProps) {
   const [month, setMonth] = useHashMonth()
   const [d, setD] = useState<Data | null>(null)
@@ -69,7 +80,7 @@ export function IncomePage({ o, version, run }: PageProps) {
         <Stat label={d.month.current ? "So far this month" : d.month.label} value={dollars(sel?.total_cents ?? 0)} tone="good" sub={d.month.label} />
         <Stat label="Monthly average" value={dollars(d.average_cents)} sub="full months only" />
         <Stat label="Last 12 months" value={dollars(year)} />
-        <Stat label="Regular payers" value={String(d.sources.filter((s) => s.status === "confirmed").length)} sub={suggested.length ? `${suggested.length} to review` : "all reviewed"} />
+        <Stat label="Regular payers" value={String(d.sources.filter((s) => s.status === "confirmed").length)} sub={suggested.length ? `${suggested.length} to review` : d.sources.length ? "all reviewed" : "none found yet"} />
       </div>
       <div className="row">
         <section className="card" style={{ flex: "2 1 480px" }}>
@@ -93,13 +104,32 @@ export function IncomePage({ o, version, run }: PageProps) {
         </section>
       </div>
       <section className="card">
+        <h2>By category</h2>
+        <ul className="cat-list">
+          {categoryRows(o.categories, d.by_category).map(({ c, total_cents, count }) => (
+            <li key={c?.id ?? "none"} className="cat-row">
+              <a className="cat-main" href={c ? `#/income/${c.id}?month=${d.month.key}` : "#/transactions?category=none"}>
+                <CategoryMark c={c} />
+                <span className="grow">
+                  <span className="t">{c?.name ?? "Uncategorized"}</span>
+                  <span className="s">
+                    {count} deposit{count === 1 ? "" : "s"}
+                  </span>
+                </span>
+                <span className="num amt">{money(total_cents)}</span>
+              </a>
+            </li>
+          ))}
+        </ul>
+      </section>
+      <section className="card">
         <div className="card-head">
           <h2>Who pays you</h2>
           <span className="muted" style={{ fontSize: 12 }}>
-            Confirming a payer tags its deposits automatically.
+            Confirming a payer tags its deposits automatically
           </span>
         </div>
-        {d.sources.length === 0 && <div className="muted">No regular payers found yet. Try “Find regular payers” after a few months of history.</div>}
+        {d.sources.length === 0 && <div className="empty">No regular payers found yet. Try “Find regular payers” after a few months of history</div>}
         <ul className="rec-list">
           {d.sources.map((s) => (
             <Source key={s.id} s={s} o={o} run={run} />

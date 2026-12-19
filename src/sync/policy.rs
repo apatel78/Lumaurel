@@ -73,7 +73,7 @@ pub fn blocked_reason(
     if let Some(b) = backoff_until
         && b > now && trigger != Trigger::Manual {
             return Some(format!(
-                "SimpleFIN asked us to slow down; scheduled syncs resume after {}.",
+                "SimpleFIN asked us to slow down; scheduled syncs resume after {}",
                 b.with_timezone(&tz).format("%b %-d, %-I:%M %p")
             ));
         }
@@ -95,8 +95,8 @@ pub fn wait_minutes(trigger: Trigger, now: DateTime<Utc>, budget_request_at: Opt
 /// the daily budget is what stopped a connection.
 pub fn wait_message(mins: i64, used: Option<i64>) -> String {
     let why = match used {
-        Some(used) => format!("Used {used} of {DAILY_REQUEST_BUDGET} requests in the last 24 hours."),
-        None => "Already up to date.".into(),
+        Some(used) => format!("Used {used} of {DAILY_REQUEST_BUDGET} requests in the last 24 hours"),
+        None => "Already up to date".into(),
     };
     let plural = |n: i64, unit: &str| format!("{n} {unit}{}", if n == 1 { "" } else { "s" });
     let time = match (mins / 60, mins % 60) {
@@ -104,7 +104,7 @@ pub fn wait_message(mins: i64, used: Option<i64>) -> String {
         (h, 0) => plural(h, "hour"),
         (h, m) => format!("{} {}", plural(h, "hour"), plural(m, "minute")),
     };
-    format!("{why} Try again in {time}.")
+    format!("{why}. Try again in {time}")
 }
 
 pub fn routine_window(last_success_at: Option<DateTime<Utc>>, now: DateTime<Utc>) -> Window {
@@ -169,9 +169,9 @@ mod tests {
         assert_eq!(wait_minutes(Trigger::Cron, now, ago(23 * 60), ago(2)), Some(60));
         assert_eq!(wait_minutes(Trigger::Manual, now, ago(20 * 60), ago(2)), Some(240));
         assert_eq!(wait_minutes(Trigger::Manual, now, ago(24 * 60 - 5), ago(2)), Some(13));
-        assert_eq!(wait_message(13, None), "Already up to date. Try again in 13 minutes.");
-        assert_eq!(wait_message(1, Some(16)), "Used 16 of 16 requests in the last 24 hours. Try again in 1 minute.");
-        assert_eq!(wait_message(125, Some(16)), "Used 16 of 16 requests in the last 24 hours. Try again in 2 hours 5 minutes.");
+        assert_eq!(wait_message(13, None), "Already up to date. Try again in 13 minutes");
+        assert_eq!(wait_message(1, Some(16)), "Used 16 of 16 requests in the last 24 hours. Try again in 1 minute");
+        assert_eq!(wait_message(125, Some(16)), "Used 16 of 16 requests in the last 24 hours. Try again in 2 hours 5 minutes");
     }
 
     #[test]

@@ -93,7 +93,7 @@ pub async fn complete_registration(db: &mut PgConnection, webauthn: &Webauthn, c
 pub async fn authentication_options(db: &mut PgConnection, webauthn: &Webauthn) -> anyhow::Result<(Value, String)> {
     let keys = parsed(&all(db).await?);
     if keys.is_empty() {
-        anyhow::bail!("Sign-in isn't available.");
+        anyhow::bail!("Sign-in isn't available");
     }
     let (rcr, state) = webauthn.start_passkey_authentication(&keys)?;
     let id = save_state(db, "login", serde_json::to_value(&state)?).await?;

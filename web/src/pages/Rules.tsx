@@ -158,7 +158,7 @@ export function RulesPage({ o, version, run, query, search }: PageProps & { quer
         <h2>
           {rules.length} rule{rules.length === 1 ? "" : "s"}
         </h2>
-        {rules.length === 0 && <div className="muted">No rules yet. Pick a category on a transaction with “Always use this” checked, or make one here.</div>}
+        {rules.length === 0 && <div className="empty">No rules yet. Pick a category on a transaction with “Always use this” checked, or make one here</div>}
         <ul className="rec-list">
           {rules.map((r) => {
             const c = o.categories.find((x) => x.id === r.category_id)

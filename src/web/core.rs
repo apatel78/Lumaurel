@@ -45,7 +45,7 @@ fn user_error(e: &anyhow::Error) -> Option<&'static str> {
         "22021" => "Text can't contain control characters",
         "22008" | "22007" => "That date is out of range",
         "23505" => "That already exists",
-        "23503" => "Something this uses was just changed or removed. Reload and try again.",
+        "23503" => "Something this uses was just changed or removed. Reload and try again",
         _ => return None,
     })
 }
@@ -53,7 +53,7 @@ fn user_error(e: &anyhow::Error) -> Option<&'static str> {
 impl IntoResponse for AppError {
     fn into_response(self) -> Response {
         let (status, title, text) = match &self {
-            AppError::NotFound => (StatusCode::NOT_FOUND, "Not found", "That page doesn't exist."),
+            AppError::NotFound => (StatusCode::NOT_FOUND, "Not found", "That page doesn't exist"),
             AppError::Internal(e) => match user_error(e) {
                 Some(text) => {
                     tracing::warn!("request refused: {e:#}");
@@ -61,7 +61,7 @@ impl IntoResponse for AppError {
                 }
                 None => {
                     tracing::error!("request failed: {e:#}");
-                    (StatusCode::INTERNAL_SERVER_ERROR, "Something went wrong", "The error was logged. Try again in a moment.")
+                    (StatusCode::INTERNAL_SERVER_ERROR, "Something went wrong", "The error was logged. Try again in a moment")
                 }
             },
         };
@@ -101,7 +101,7 @@ pub fn json_error(status: StatusCode, message: &str) -> Response {
 // ---- Flash messages -------------------------------------------------------
 
 pub const FLASH_COOKIE: &str = "lumaurel_flash";
-/// Not a secret: just whether to hide amounts. Set by web/src/format.ts.
+/// Not a secret: just whether to show the demo (see crate::demo). Set by web/src/format.ts.
 pub const DEMO_COOKIE: &str = "lumaurel_demo";
 
 #[derive(Clone, Debug)]
@@ -138,7 +138,7 @@ pub struct Ctx {
     pub tz: Tz,
     pub secure: bool,
     pub origin: String,
-    /// Demo mode (set by the React app): pages hide every amount.
+    /// Demo mode (set by the React app): everything shown is made up.
     pub demo: bool,
 }
 

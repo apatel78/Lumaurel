@@ -22,6 +22,8 @@ const COLORS = [
   "#e24d8b", "#c07be8", "#9887ef", "#6366f1", "#78716c", "#8b8f97", "#64748b", "#6b6f78",
 ]
 
+const COLOR_NAMES = ["Blue", "Cyan", "Teal", "Green", "Lime", "Amber", "Orange", "Red", "Pink", "Purple", "Lavender", "Indigo", "Stone", "Gray", "Slate", "Charcoal"]
+
 type Look = { color: string; icon: string }
 
 /**
@@ -37,7 +39,11 @@ export function AppearancePicker({ value, onChange }: { value: Look; onChange: (
   useEffect(() => {
     if (!open) return
     const away = (e: MouseEvent) => box.current && !box.current.contains(e.target as Node) && setOpen(false)
-    const esc = (e: KeyboardEvent) => e.key === "Escape" && setOpen(false)
+    const esc = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return
+      setOpen(false)
+      box.current?.querySelector<HTMLElement>(".look-btn")?.focus()
+    }
     document.addEventListener("mousedown", away)
     document.addEventListener("keydown", esc)
     return () => {
@@ -75,11 +81,12 @@ export function AppearancePicker({ value, onChange }: { value: Look; onChange: (
           </div>
           {tab === "color" ? (
             <div className="look-grid colors">
-              {COLORS.map((c) => (
+              {COLORS.map((c, i) => (
                 <button
                   type="button"
                   key={c}
-                  aria-label={c}
+                  aria-label={COLOR_NAMES[i]}
+                  title={COLOR_NAMES[i]}
                   aria-pressed={!value.icon && value.color.toLowerCase() === c}
                   onClick={() => {
                     pickColor(c)

@@ -4,6 +4,7 @@ import { api, type Category, type SpendingCategoryPage, type SpendingPage as Dat
 import { categoryColor, dollars, money, shortDate, signed, toInput } from "../format"
 import { Failed, Loading, MonthBars, MonthSwitch, PageHead, Stat } from "../components/Bits"
 import { CategoryPill } from "../components/Transactions"
+import { RowPanel } from "../components/TxnPanel"
 import type { PageProps } from "./types"
 
 /** ?month= in the hash, so reloads and back/forward keep it. */
@@ -11,8 +12,11 @@ export function useHashMonth(): [string | undefined, (m: string | undefined) => 
   const read = () => new URLSearchParams(location.hash.split("?")[1] ?? "").get("month") ?? undefined
   const [m, setM] = useState(read)
   const set = (next: string | undefined) => {
-    const [path] = location.hash.split("?")
-    history.replaceState(null, "", next ? `${path}?month=${next}` : path)
+    const [path, query] = location.hash.split("?")
+    const params = new URLSearchParams(query)
+    if (next) params.set("month", next)
+    else params.delete("month")
+    history.replaceState(null, "", params.size ? `${path}?${params}` : path)
     setM(next)
   }
   return [m, set]
@@ -23,6 +27,7 @@ function LimitEditor({ category, month, limit, run, onDone }: { category: Catego
   return (
     <form
       className="inline-form"
+      onKeyDown={(e) => e.key === "Escape" && onDone()}
       onSubmit={async (e) => {
         e.preventDefault()
         if (await run(api.setLimit(category.id, month, v))) onDone()
@@ -69,7 +74,7 @@ export function SpendingPage({ o, version, run }: PageProps) {
       </PageHead>
       <div className="kpis">
         <Stat label={d.month.current ? "Spent so far" : "Spent"} value={dollars(d.total_cents)} sub={`${d.month.label}`} />
-        <Stat label="Last month" value={dollars(d.previous_cents)} sub={<span className={change > 0 ? "bad" : "good"}>{signed(change, dollars)} this month</span>} />
+        <Stat label={d.month.current ? "Last month" : "Month before"} value={dollars(d.previous_cents)} sub={<span className={change > 0 ? "bad" : "good"}>{signed(change, dollars)} {d.month.current ? "this month" : `in ${d.month.label.split(" ")[0]}`}</span>} />
         <Stat label="Soft limits" value={d.budgeted_cents ? dollars(d.budgeted_cents) : "None"} sub={d.budgeted_cents ? `${dollars(limitsLeft(d.rows))} left` : "Set one on any category below"} />
         <Stat label="Daily average" value={dollars(d.total_cents / Math.max(1, d.month.day))} sub={`over ${d.month.day} days`} />
       </div>
@@ -86,15 +91,15 @@ export function SpendingPage({ o, version, run }: PageProps) {
         <div className="card-head">
           <h2>By category</h2>
           <span className="muted" style={{ fontSize: 12 }}>
-            Limits are soft: going over is fine.
+            Limits are soft: going over is fine
           </span>
         </div>
-        {rows.length === 0 && <div className="muted">Nothing spent this month yet.</div>}
+        {rows.length === 0 && <div className="empty">Nothing spent this month yet</div>}
         <ul className="cat-list">
           {rows.map((r) => {
             const c = r.category_id != null ? cats.get(r.category_id) : undefined
             const over = r.limit_cents != null && r.spent_cents > r.limit_cents
-            const href = c ? `#/spending/${c.id}?month=${d.month.key}` : "#/transactions"
+            const href = c ? `#/spending/${c.id}?month=${d.month.key}` : "#/transactions?category=none"
             return (
               <li key={r.category_id ?? "none"} className="cat-row">
                 <a className="cat-main" href={href}>
@@ -150,40 +155,52 @@ export function SpendingPage({ o, version, run }: PageProps) {
   )
 }
 
-export function SpendingCategory({ id, o, version, run }: PageProps & { id: number }) {
+/** One category's month: a spending category, or (kind "income") an income one. */
+export function CategoryDetail({ id, o, version, run, kind }: PageProps & { id: number; kind: "expense" | "income" }) {
+  const income = kind === "income"
   const [month, setMonth] = useHashMonth()
   const [d, setD] = useState<SpendingCategoryPage | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [editing, setEditing] = useState(false)
+  const [openId, setOpenId] = useState<string | null>(null)
   useEffect(() => {
-    api.spendingCategory(id, month).then(setD, (e: Error) => setError(e.message))
-  }, [id, month, version])
+    const load = income ? api.incomeCategory : api.spendingCategory
+    load(id, month).then(setD, (e: Error) => setError(e.message))
+  }, [id, month, version, income])
   if (error) return <Failed error={error} />
   if (!d) return <Loading />
   const c = d.category
   const color = categoryColor(c)
   const avg = d.trend.slice(0, -1).reduce((s, p) => s + p[1], 0) / Math.max(1, d.trend.length - 1)
+  // Opened from Settings → Categories, Back goes there.
+  const back = new URLSearchParams(location.hash.split("?")[1] ?? "").get("from") === "categories"
+    ? { href: "#/settings/categories", label: "Categories" }
+    : { href: `#/${income ? "income" : "spending"}?month=${d.month.key}`, label: income ? "Income" : "Spending" }
   return (
     <>
-      <PageHead title={categoryLabel(c)} back={{ href: `#/spending?month=${d.month.key}`, label: "Spending" }}>
+      <PageHead title={categoryLabel(c)} back={back}>
         <MonthSwitch monthKey={d.month.key} label={d.month.label} current={d.month.current} onChange={(k) => setMonth(k && k >= o.today.slice(0, 7) ? undefined : k)} />
       </PageHead>
       <div className="kpis">
-        <Stat label="Spent" value={dollars(d.spent_cents)} sub={d.month.label} />
+        <Stat label={income ? "Received" : "Spent"} value={dollars(d.spent_cents)} sub={d.month.label} />
         <Stat label="Monthly average" value={dollars(avg)} sub="previous 11 months" />
-        <div className="kpi">
-          <span className="label">Soft limit</span>
-          {editing ? (
-            <LimitEditor category={c} month={d.month.key} limit={d.limit_cents} run={run} onDone={() => setEditing(false)} />
-          ) : (
-            <>
-              <span className="value num">{d.limit_cents != null ? dollars(d.limit_cents) : "None"}</span>
-              <button className="link-btn small" onClick={() => setEditing(true)}>
-                {d.limit_cents != null ? "Change" : "Set a limit"}
-              </button>
-            </>
-          )}
-        </div>
+        {income ? (
+          <Stat label="Last 12 months" value={dollars(d.trend.reduce((sum, p) => sum + p[1], 0))} />
+        ) : (
+          <div className="kpi">
+            <span className="label">Soft limit</span>
+            {editing ? (
+              <LimitEditor category={c} month={d.month.key} limit={d.limit_cents} run={run} onDone={() => setEditing(false)} />
+            ) : (
+              <>
+                <span className="value num">{d.limit_cents != null ? dollars(d.limit_cents) : "None"}</span>
+                <button className="link-btn small" onClick={() => setEditing(true)}>
+                  {d.limit_cents != null ? "Change" : "Set a limit"}
+                </button>
+              </>
+            )}
+          </div>
+        )}
       </div>
       <div className="row">
         <section className="card" style={{ flex: "2 1 480px" }}>
@@ -191,8 +208,8 @@ export function SpendingCategory({ id, o, version, run }: PageProps & { id: numb
           <MonthBars points={d.trend} selected={d.month.key} onPick={(k) => setMonth(k >= o.today.slice(0, 7) ? undefined : k)} color={color} label={`${c.name} by month`} />
         </section>
         <section className="card" style={{ flex: "1 1 300px" }}>
-          <h2>Top merchants</h2>
-          {d.merchants.length === 0 && <div className="muted">None this month.</div>}
+          <h2>{income ? "Who paid" : "Top merchants"}</h2>
+          {d.merchants.length === 0 && <div className="muted">None this month</div>}
           <ul className="legend">
             {d.merchants.slice(0, 8).map((m) => (
               <li key={m.payee}>
@@ -207,17 +224,19 @@ export function SpendingCategory({ id, o, version, run }: PageProps & { id: numb
       </div>
       <section className="tx-card">
         <div className="tx-head">
-          <h2>{d.rows.length} transactions</h2>
+          <h2>{d.rows.length === 1 ? "1 transaction" : `${d.rows.length} transactions`}</h2>
         </div>
-        <table className="tx">
+        <table className="tx tx-mini">
           <tbody>
             {d.rows.map((t) => (
-              <tr key={t.id}>
+              <tr key={t.id} onClick={() => setOpenId(t.id)}>
                 <td className="muted" style={{ width: 80 }}>
                   {shortDate(t.date)}
                 </td>
                 <td>
-                  <div className="merchant">{t.title}</div>
+                  <div className="merchant">
+                    <button className="link-btn">{t.title}</button>
+                  </div>
                   <div className="raw">{t.account}</div>
                 </td>
                 <td style={{ width: 200 }}>
@@ -231,8 +250,9 @@ export function SpendingCategory({ id, o, version, run }: PageProps & { id: numb
             ))}
           </tbody>
         </table>
-        {d.rows.length === 0 && <div className="empty">No {c.name.toLowerCase()} spending in {d.month.label}.</div>}
+        {d.rows.length === 0 && <div className="empty">No {c.name.toLowerCase()} {income ? "income" : "spending"} in {d.month.label}</div>}
       </section>
+      {d.rows.some((t) => t.id === openId) && <RowPanel t={d.rows.find((t) => t.id === openId)!} categories={o.categories} run={run} onClose={() => setOpenId(null)} />}
     </>
   )
 }

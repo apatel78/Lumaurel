@@ -48,12 +48,9 @@ describe("MonthBars", () => {
     const heights = [...el.querySelectorAll<HTMLElement>(".mbar .col")].map((c) => c.style.height)
     expect(heights.map((h) => Math.round(parseFloat(h)))).toEqual([33, 100, 67])
   })
-  it("describes itself for screen readers, hidden in demo mode", () => {
+  it("describes itself for screen readers", () => {
     render(<MonthBars points={points} label="Spending" />)
     expect(el.querySelector(".mbars")?.getAttribute("aria-label")).toContain("Nov $30")
-    setDemo(true)
-    render(<MonthBars points={[...points]} label="Spending" />)
-    expect(el.querySelector(".mbars")?.getAttribute("aria-label")).not.toMatch(/\$\d/)
   })
 })
 

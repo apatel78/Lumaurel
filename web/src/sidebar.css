@@ -15,8 +15,8 @@
 }
 :root[data-theme="light"] .side {
   --side: #ffffff; --hover: #f0f1f4; --chip: #eceef2; --line-soft: #e9ebef; --control: #d5d8de;
-  --text: #15171c; --text-2: #2f333b; --text-3: #4a4f59; --muted: #6b7079;
-  --accent: #4d7c0f; --warn-bg: #fdf0e6; --warn: #b45309; --knob: #ffffff;
+  --text: #15171c; --text-2: #2f333b; --text-3: #4a4f59; --muted: #5f646d;
+  --accent: #4d7c0f; --warn-bg: #fdf0e6; --warn: #a14a08; --knob: #ffffff;
 }
 .side *, .side *::before, .side *::after { box-sizing: border-box; }
 .side a { text-decoration: none; }
@@ -58,6 +58,49 @@
 .side .switch input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 2px; }
 .side :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
+/* Wider than a phone, the wrapper adds nothing and More doesn't exist. */
+.side .side-menu { display: contents; }
+.side .more-btn, .side .more-scrim { display: none; }
+.side .nv[aria-current="page"] { box-shadow: inset 3px 0 0 var(--accent); }
+
+/* Narrow Mac windows: one row of links across the top. */
 @media (max-width: 900px) {
-  .side { width: auto; height: auto; position: static; border-right: 0; border-bottom: 1px solid var(--line-soft); }
+  .side { width: auto; height: auto; position: static; border-right: 0; border-bottom: 1px solid var(--line-soft); padding: 12px; gap: 10px; }
+  .side .nav { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 4px; }
+  .side .nv { position: relative; flex-direction: column; justify-content: center; gap: 4px; min-height: 50px; padding: 6px 2px; font-size: 12px; }
+  .side .nv .grow { flex: none; }
+  .side .nv[aria-current="page"] { box-shadow: inset 0 -2px 0 var(--accent); }
+  .side .nv .badge { position: absolute; top: 2px; left: calc(50% + 6px); font-size: 10px; padding: 0 5px; }
+  .side .sync { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 2px 12px; padding: 10px 6px 0; }
+  .side .demo-toggle { grid-column: 1 / -1; margin-bottom: 6px; padding-top: 0; }
+  .side .sync-status { grid-column: 1; }
+  .side .sync > .muted { grid-column: 1; }
+  .side .btn-outline { grid-column: 2; grid-row: 2 / span 2; margin-top: 0; padding: 0 14px; }
+}
+
+/* Phones: a tab bar at the bottom. More opens the other pages, demo mode and sync above it. */
+@media (max-width: 640px) {
+  .side { padding: calc(10px + env(safe-area-inset-top)) 12px 10px; }
+  .side .theme-btn { width: 44px; height: 44px; margin: -7px 0; }
+  .side .side-menu {
+    display: flex; flex-direction: column-reverse; position: fixed; left: 0; right: 0; bottom: 0; z-index: 15;
+    background: var(--side); border-top: 1px solid var(--line-soft); padding: 6px 8px calc(6px + env(safe-area-inset-bottom));
+    max-height: 100dvh; overflow-y: auto;
+  }
+  .side .nav { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+  .side button.nv { border: 0; background: transparent; }
+  .side .more-btn { display: flex; }
+  .side .more-btn .dots { font-size: 20px; line-height: 16px; height: 16px; }
+  .side .more-btn.here, .side.more .more-btn { background: var(--chip); color: var(--text); }
+  .side .warn-dot { position: absolute; top: 6px; left: calc(50% + 10px); background: #d28e05; }
+  .side .nv.extra, .side .sync { display: none; }
+  .side.more .nv.extra { display: flex; order: -1; }
+  /* The extras fill the row above; Overview starts the bottom row. */
+  .side.more .nv:first-child { grid-column: 1; }
+  .side.more .sync { display: grid; border-top: 0; margin: 0; padding: 8px 6px 10px; }
+  .side.more .more-scrim { display: block; position: fixed; inset: 0; background: rgba(0, 0, 0, 0.45); z-index: 14; }
+}
+@media (max-width: 359px) {
+  .side .side-menu { padding-left: 2px; padding-right: 2px; }
+  .side .nv { font-size: 10.5px; }
 }

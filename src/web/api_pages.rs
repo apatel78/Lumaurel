@@ -14,6 +14,7 @@ use uuid::Uuid;
 
 use super::api_v1::txn_json;
 use super::core::*;
+use crate::categorize::payees;
 use crate::income::{detect, sources};
 use crate::investments::performance::{self, Perf, Series};
 use crate::investments::report::{self, Holding};
@@ -126,8 +127,10 @@ pub async fn income(State(st): State<AppState>, ctx: Ctx, Query(q): Query<MonthQ
     )
     .fetch_all(&mut *conn)
     .await?;
+    let by_category = sources::by_category(&mut conn, month).await?;
     Ok(Json(json!({
         "month": month_json(month, ctx.today),
+        "by_category": by_category.into_iter().map(|(id, total, count)| json!({ "category_id": id, "total_cents": total, "count": count })).collect::<Vec<_>>(),
         "average_cents": average,
         "months": months.iter().map(|m| json!({ "month": m.month, "total_cents": m.total, "paychecks": m.paychecks, "interest": m.interest, "dividends": m.dividends, "other": m.other })).collect::<Vec<_>>(),
         "buckets": sources::BUCKETS.iter().map(|b| json!({ "key": b, "label": sources::bucket_label(b) })).collect::<Vec<_>>(),
@@ -135,6 +138,38 @@ pub async fn income(State(st): State<AppState>, ctx: Ctx, Query(q): Query<MonthQ
             "id": r.0, "name": r.1, "cadence": r.2, "cadence_label": detect::cadence_label(&r.2), "status": r.3, "category_id": r.4,
             "typical_cents": r.5, "deposit_count": r.6, "last_seen": r.7,
         })).collect::<Vec<_>>(),
+    }))
+    .into_response())
+}
+
+/// GET /api/v1/income/{category_id}?month=YYYY-MM: one income category, shaped like a spending one.
+pub async fn income_category(State(st): State<AppState>, ctx: Ctx, Path(id): Path<i64>, Query(q): Query<MonthQuery>) -> Res {
+    let mut conn = st.db.acquire().await?;
+    let month = month_of(&q, ctx.today);
+    let c = Category::find(&mut conn, id).await?.or_404()?;
+    let trend = sources::category_totals(&mut conn, c.id, month, 12).await?;
+    let payers = sources::category_payers(&mut conn, c.id, month).await?;
+    let params = Params { category: Some(c.id.to_string()), from: Some(month.to_string()), to: Some(month_end(month).to_string()), ..Default::default() };
+    let (rows, more) = Search::new(&params).rows(&mut conn).await?;
+    let counted = sources::category_lines(&mut conn, c.id, month).await?;
+    let rows: Vec<Value> = rows
+        .iter()
+        .filter_map(|r| {
+            let cents = *counted.get(&r.id)?;
+            let mut v = serde_json::to_value(txn_json(r)).unwrap_or_default();
+            v["in_category_cents"] = json!(cents);
+            Some(v)
+        })
+        .collect();
+    Ok(Json(json!({
+        "category": { "id": c.id, "key": c.key, "name": c.name, "kind": c.kind, "color": c.color, "icon": c.icon },
+        "month": month_json(month, ctx.today),
+        "spent_cents": trend.last().map(|t| t.1).unwrap_or(0),
+        "limit_cents": null,
+        "trend": series(&trend),
+        "merchants": payers.into_iter().map(|(payee, cents, count)| json!({ "name": payees::display(&payee), "payee": payee, "spent_cents": cents, "count": count })).collect::<Vec<_>>(),
+        "rows": rows,
+        "more": more,
     }))
     .into_response())
 }

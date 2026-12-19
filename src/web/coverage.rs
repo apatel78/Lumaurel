@@ -299,21 +299,21 @@ pub struct WatchForm {
 pub async fn watch(State(st): State<AppState>, ctx: Ctx, Form(f): Form<WatchForm>) -> Res {
     let name = f.name.trim();
     if name.is_empty() || name.chars().count() > 100 || !name.chars().any(char::is_alphanumeric) {
-        return Ok(ctx.redirect_alert("/settings/coverage", "Type the institution's name (up to 100 characters)."));
+        return Ok(ctx.redirect_alert("/settings/coverage", "Type the institution's name (up to 100 characters)"));
     }
     let added = sqlx::query("INSERT INTO watched_institutions (name) VALUES ($1) ON CONFLICT DO NOTHING")
         .bind(name)
         .execute(&st.db)
         .await?
         .rows_affected();
-    let msg = if added == 0 { format!("{name} is already on the list.") } else { format!("Watching for {name}.") };
+    let msg = if added == 0 { format!("{name} is already on the list") } else { format!("Watching for {name}") };
     Ok(ctx.redirect_notice("/settings/coverage", &msg))
 }
 
 /// Takes an institution off the watch list (its accounts, if any, still show).
 pub async fn unwatch(State(st): State<AppState>, ctx: Ctx, Path(id): Path<i64>) -> Res {
     sqlx::query("DELETE FROM watched_institutions WHERE id = $1").bind(id).execute(&st.db).await?;
-    Ok(ctx.redirect_notice("/settings/coverage", "Removed from the watch list."))
+    Ok(ctx.redirect_notice("/settings/coverage", "Removed from the watch list"))
 }
 
 #[cfg(test)]

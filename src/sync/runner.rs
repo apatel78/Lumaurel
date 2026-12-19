@@ -163,7 +163,7 @@ impl Runner {
             }
             "plaid" => {
                 if !self.cfg.plaid_configured() {
-                    return Err("Plaid is not set up. Add PLAID_CLIENT_ID and PLAID_SECRET to the app's environment variables.".into());
+                    return Err("Plaid is not set up. Add PLAID_CLIENT_ID and PLAID_SECRET to the app's environment variables".into());
                 }
                 let item: Item = serde_json::from_str(&secret_box::decrypt(key, &c.secret_encrypted, secret_box::AAD_PLAID)?)
                     .map_err(|_| "Stored Plaid access is unreadable")?;
@@ -353,7 +353,7 @@ impl Runner {
                     self.save_backfill(c.id, &b).await?;
                 }
                 self.save_backfill(c.id, &b).await?;
-                let more = "History download continues on the next sync.".to_string();
+                let more = "History download continues on the next sync".to_string();
                 if b.running() && !notes.contains(&more) {
                     notes.push(more);
                 }
@@ -406,7 +406,7 @@ impl Runner {
             // The same account through two sources counts once (before income, so it isn't doubled either).
             match super::dedupe::link(&mut conn).await {
                 Ok(0) => {}
-                Ok(n) => notes.push(format!("{n} account{} seen through two sources now count{} once (see Accounts → hidden).", if n == 1 { "" } else { "s" }, if n == 1 { "s" } else { "" })),
+                Ok(n) => notes.push(format!("{n} account{} seen through two sources now count{} once (see Accounts → hidden)", if n == 1 { "" } else { "s" }, if n == 1 { "s" } else { "" })),
                 Err(e) => tracing::error!("Duplicate account check failed: {e}"),
             }
             if let Err(e) = income::sources::refresh(&mut conn, self.cfg.local_date(now)).await {
@@ -422,7 +422,7 @@ impl Runner {
         } else {
             "error"
         };
-        let note = if notes.is_empty() { None } else { Some(notes.join(" ")) };
+        let note = if notes.is_empty() { None } else { Some(crate::util::sentences(&notes)) };
         sqlx::query(
             "UPDATE sync_runs SET finished_at = now(), status = $2, accounts_seen = $3, txns_added = $4, txns_updated = $5,
                errors_list = $6, provider_messages = $7, note = $8 WHERE id = $1",

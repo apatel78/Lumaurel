@@ -327,7 +327,7 @@ async fn syncing_too_soon_says_so_once_however_many_logins(db: PgPool) {
     let fake = Arc::new(FakeSimpleFin::new(a.state.cfg.today(), 30, a.state.cfg.tz));
     let r = Runner::new(a.state.db.clone(), a.state.cfg.clone(), fake).run(Trigger::Manual).await.unwrap();
     assert_eq!(r.status, "skipped");
-    assert_eq!(r.note.as_deref(), Some("Already up to date. Try again in 15 minutes."));
+    assert_eq!(r.note.as_deref(), Some("Already up to date. Try again in 15 minutes"));
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -350,7 +350,27 @@ async fn a_login_out_of_requests_gives_one_message_with_the_real_wait(db: PgPool
     let r = Runner::new(a.state.db.clone(), a.state.cfg.clone(), fake).run(Trigger::Manual).await.unwrap();
     // It says when the daily limit is over (4 hours from now), not when the second login's
     // 15 minutes are up.
-    assert_eq!(r.note.as_deref(), Some("Used 16 of 16 requests in the last 24 hours. Try again in 4 hours."));
+    assert_eq!(r.note.as_deref(), Some("Used 16 of 16 requests in the last 24 hours. Try again in 4 hours"));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn categories_can_be_reordered_and_income_ones_have_a_page(db: PgPool) {
+    let mut a = app(db);
+    a.load_fake_bank().await;
+    a.sign_in().await;
+    let paycheck: i64 = a.scalar("SELECT id FROM categories WHERE key = 'paycheck'").await;
+    let page = a.get(&format!("/api/v1/income/{paycheck}")).await.json();
+    let listed = a.get("/api/v1/income").await.json();
+    let row = listed["by_category"].as_array().unwrap().iter().find(|r| r["category_id"] == json!(paycheck)).cloned();
+    assert_eq!(page["spent_cents"], row.map(|r| r["total_cents"].clone()).unwrap_or(json!(0)));
+    assert_eq!(page["trend"].as_array().unwrap().len(), 12);
+    assert!(page["trend"].as_array().unwrap().iter().any(|p| p[1].as_i64().unwrap() > 0), "the fake bank has pay");
+
+    let ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM categories WHERE kind = 'expense' ORDER BY sort_order DESC").fetch_all(&a.state.db).await.unwrap();
+    let r = a.post_json("/settings/categories/arrange", json!({ "ids": ids }), None).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let after: Vec<i64> = sqlx::query_scalar("SELECT id FROM categories WHERE kind = 'expense' ORDER BY sort_order").fetch_all(&a.state.db).await.unwrap();
+    assert_eq!(after, ids);
 }
 
 // ---- Transactions, splits, limits ---------------------------------------------------
@@ -373,7 +393,7 @@ async fn changing_a_category_is_one_tap_and_can_be_reset(db: PgPool) {
     let (cat, locked): (Option<i64>, bool) =
         sqlx::query_as("SELECT category_id, category_locked FROM transactions WHERE id = $1").bind(id).fetch_one(&a.state.db).await.unwrap();
     assert_eq!((cat, locked), (Some(utilities), true));
-    assert_eq!(r.json()["message"], "Saved.");
+    assert_eq!(r.json()["message"], "Saved");
     // Reset hands it back to the rules, which file it where it was.
     let r = a.post_api(&format!("/transactions/{id}/category/clear"), &[]).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
@@ -889,14 +909,51 @@ async fn rules_answer_the_react_app_in_json(db: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn demo_mode_hides_amounts_on_the_server_pages(db: PgPool) {
-    let mut a = signed_in_with_bank(db).await;
-    assert_eq!(a.get("/").await.location(), "/app/", "the React app is the main screen");
-    assert!(!a.get("/settings/connections").await.body.contains("demo-mode"));
-    a.cookie = Some(format!("{}; lumaurel_demo=1", a.cookie.clone().unwrap()));
-    let r = a.get("/settings/connections").await;
-    assert!(r.body.contains(r#"<html lang="en" class="demo-mode">"#));
-    assert!(r.body.contains("Demo mode: amounts are hidden"));
+async fn demo_mode_shows_only_made_up_data(db: PgPool) {
+    let mut a = signed_in_with_bank(db.clone()).await;
+    // Something only the real data has, in every place a name can live.
+    for sql in [
+        "UPDATE accounts SET display_name = 'Zebra Secret Account'",
+        "UPDATE transactions SET display_name = 'Zebra Secret Merchant'",
+        "INSERT INTO trips (name) VALUES ('Zebra Secret Trip')",
+    ] {
+        sqlx::query(sql).execute(&db).await.unwrap();
+    }
+    let pages = ["/api/v1/overview", "/api/v1/transactions", "/api/v1/accounts", "/api/v1/trips", "/api/v1/investments?p=1Y", "/api/v1/sidebar", "/settings/coverage", "/settings/connections", "/settings/export/transactions"];
+    assert!(a.get("/api/v1/transactions").await.body.contains("Zebra Secret"));
+    let real = a.cookie.clone().unwrap();
+    a.cookie = Some(format!("{real}; lumaurel_demo=1"));
+    for page in pages {
+        let r = a.get(page).await;
+        if r.status != StatusCode::OK {
+            let demo = lumaurel::demo::Demo::new(&a.state).prepare().await;
+            panic!("{page}: {:?}", demo.err().map(|e| format!("{e:#}")));
+        }
+        assert!(!r.body.contains("Zebra Secret"), "{page} shows real data");
+    }
+    let accounts = a.get("/api/v1/accounts").await.body;
+    assert!(accounts.contains("Northwind") && accounts.contains("Harbor") && !accounts.contains("Chase"), "{accounts}");
+    let o = a.get("/api/v1/overview").await.json();
+    assert!(o["uncategorized"].is_number() && !o["accounts"].as_array().unwrap().is_empty());
+    assert!(a.get("/settings/connections").await.body.contains("Demo mode: everything here is made up"));
+    assert!(a.get("/settings/security").await.body.contains("Turn off demo mode"));
+    // Changes made while in the demo stay there.
+    assert_eq!(a.post_form("/settings/coverage/watch", &[("name", "Demo Only Bank".to_string())]).await.status, StatusCode::SEE_OTHER);
+    a.cookie = Some(real);
+    assert!(!a.get("/settings/coverage").await.body.contains("Demo Only Bank"));
+    assert!(a.get("/api/v1/transactions").await.body.contains("Zebra Secret"));
+    // Old demo data is rebuilt from scratch.
+    let demo = lumaurel::demo::Demo::new(&a.state);
+    demo.prepare().await.unwrap();
+    let demo_db = demo.state().db;
+    sqlx::query("UPDATE app_settings SET value = to_jsonb('2000-01-01'::text) WHERE key = 'demo_built'").execute(&demo_db).await.unwrap();
+    let again = lumaurel::demo::Demo::new(&a.state);
+    again.prepare().await.unwrap();
+    let watched: i64 = sqlx::query_scalar("SELECT count(*) FROM watched_institutions").fetch_one(&again.state().db).await.unwrap();
+    assert_eq!(watched, 0, "rebuilt");
+    // The test database is dropped by sqlx; the demo one beside it is ours to remove.
+    let name: String = a.scalar("SELECT left(current_database()::text, 58) || '_demo'").await;
+    sqlx::query(&format!("DROP DATABASE IF EXISTS \"{name}\" WITH (FORCE)")).execute(&db).await.unwrap();
 }
 
 // ---- CSV import -----------------------------------------------------------------------
@@ -932,6 +989,7 @@ fn import_req(account_id: Uuid, kind: &str, csv: &str) -> ImportRequest {
         save_mapping: false,
     }
 }
+
 
 #[sqlx::test(migrations = "./migrations")]
 async fn csv_imports_transactions_without_duplicates(db: PgPool) {

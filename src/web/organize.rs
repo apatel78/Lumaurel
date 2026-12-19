@@ -167,7 +167,7 @@ pub async fn create_trip(State(st): State<AppState>, Form(p): Pairs) -> Res {
     let n = sqlx::query("UPDATE transactions SET trip_id = $1, updated_at = now() WHERE id = ANY($2)").bind(id).bind(&ids).execute(&mut *tx).await?.rows_affected();
     tx.commit().await?;
     let extra = if n > 0 { format!(" with {}", pluralize(n as i64, "transaction")) } else { String::new() };
-    Ok(Json(json!({ "ok": true, "id": id, "message": format!("Created {}{extra}.", f.name) })).into_response())
+    Ok(Json(json!({ "ok": true, "id": id, "message": format!("Created {}{extra}", f.name) })).into_response())
 }
 
 /// POST /api/v1/trips/{id}
@@ -188,13 +188,13 @@ pub async fn update_trip(State(st): State<AppState>, Path(id): Path<i64>, Form(p
     if n == 0 {
         return Err(AppError::NotFound);
     }
-    ok("Trip saved.")
+    ok("Trip saved")
 }
 
 /// POST /api/v1/trips/{id}/delete — the transactions stay, just ungrouped.
 pub async fn delete_trip(State(st): State<AppState>, Path(id): Path<i64>) -> Res {
     sqlx::query("DELETE FROM trips WHERE id = $1").bind(id).execute(&st.db).await?;
-    ok("Trip deleted. Its transactions are still in your history.")
+    ok("Trip deleted. Its transactions are still in your history")
 }
 
 /// POST /api/v1/trips/{id}/add — ids. Moves them from any other trip.
@@ -205,7 +205,7 @@ pub async fn add_to_trip(State(st): State<AppState>, Path(id): Path<i64>, Form(p
     }
     let name: String = sqlx::query_scalar("SELECT name FROM trips WHERE id = $1").bind(id).fetch_optional(&st.db).await?.or_404()?;
     let n = sqlx::query("UPDATE transactions SET trip_id = $1, updated_at = now() WHERE id = ANY($2)").bind(id).bind(&ids).execute(&st.db).await?.rows_affected();
-    ok(format!("Added {} to {name}.", pluralize(n as i64, "transaction")))
+    ok(format!("Added {} to {name}", pluralize(n as i64, "transaction")))
 }
 
 /// POST /api/v1/trips/remove — ids. Takes them out of whatever trip they're in.
@@ -216,7 +216,7 @@ pub async fn remove_from_trip(State(st): State<AppState>, Form(p): Pairs) -> Res
         .execute(&st.db)
         .await?
         .rows_affected();
-    ok(format!("Removed {} from the trip.", pluralize(n as i64, "transaction")))
+    ok(format!("Removed {} from the trip", pluralize(n as i64, "transaction")))
 }
 
 // ---- Renaming --------------------------------------------------------------
@@ -238,7 +238,7 @@ pub async fn rename(State(st): State<AppState>, Path(id): Path<Uuid>, Form(p): P
     let mut tx = st.db.begin().await?;
     let message = if field(&p, "scope") == "merchant" {
         if payee.is_empty() {
-            return invalid("This one has no merchant to rename. Rename just this transaction instead.");
+            return invalid("This one has no merchant to rename. Rename just this transaction instead");
         }
         // The per-transaction names from this merchant would hide the new one.
         sqlx::query("UPDATE transactions SET display_name = NULL WHERE payee_normalized = $1 AND display_name IS NOT NULL").bind(&payee).execute(&mut *tx).await?;
@@ -254,16 +254,16 @@ pub async fn rename(State(st): State<AppState>, Path(id): Path<Uuid>, Form(p): P
                 .execute(&mut *tx)
                 .await?;
                 sqlx::query("UPDATE recurring SET name = $2 WHERE payee_normalized = $1").bind(&payee).bind(n).execute(&mut *tx).await?;
-                format!("Renamed {} to {n}.", pluralize(count, "transaction"))
+                format!("Renamed {} to {n}", pluralize(count, "transaction"))
             }
             None => {
                 sqlx::query("DELETE FROM payee_aliases WHERE payee_normalized = $1").bind(&payee).execute(&mut *tx).await?;
-                format!("{} back to the bank's name.", pluralize(count, "transaction"))
+                format!("{} back to the bank's name", pluralize(count, "transaction"))
             }
         }
     } else {
         sqlx::query("UPDATE transactions SET display_name = $2, updated_at = now() WHERE id = $1").bind(id).bind(&name).execute(&mut *tx).await?;
-        if name.is_some() { "Renamed.".to_string() } else { "Back to the bank's name.".to_string() }
+        if name.is_some() { "Renamed".to_string() } else { "Back to the bank's name".to_string() }
     };
     tx.commit().await?;
     ok(message)
@@ -373,7 +373,7 @@ pub async fn create_recurring(State(st): State<AppState>, Form(p): Pairs) -> Res
     .bind(f.category_id)
     .execute(&st.db)
     .await?;
-    ok(format!("Tracking {}.", f.name))
+    ok(format!("Tracking {}", f.name))
 }
 
 /// POST /api/v1/recurring/{id}
@@ -396,13 +396,13 @@ pub async fn update_recurring(State(st): State<AppState>, Path(id): Path<i64>, F
     if n == 0 {
         return Err(AppError::NotFound);
     }
-    ok(if f.active { "Saved." } else { "Paused. It won't show in Upcoming." })
+    ok(if f.active { "Saved" } else { "Paused. It won't show in Upcoming" })
 }
 
 /// POST /api/v1/recurring/{id}/delete
 pub async fn delete_recurring(State(st): State<AppState>, Path(id): Path<i64>) -> Res {
     sqlx::query("DELETE FROM recurring WHERE id = $1").bind(id).execute(&st.db).await?;
-    ok("Stopped tracking it.")
+    ok("Stopped tracking it")
 }
 
 /// POST /api/v1/recurring/dismiss — payee, name. Hides a suggestion for good
@@ -424,7 +424,7 @@ pub async fn dismiss_recurring(State(st): State<AppState>, ctx: Ctx, Form(p): Pa
     .bind(ctx.today)
     .execute(&st.db)
     .await?;
-    ok(format!("Won't suggest {name} again."))
+    ok(format!("Won't suggest {name} again"))
 }
 
 // ---- Rules -------------------------------------------------------------------
@@ -463,5 +463,5 @@ pub async fn toggle_rule(State(st): State<AppState>, Path(id): Path<i64>) -> Res
         .or_404()?;
     let changed = classifier::classify_range(&mut tx, None, None).await?.changed;
     tx.commit().await?;
-    ok(format!("Rule {}. {} recategorized.", if on { "on" } else { "off" }, pluralize(changed as i64, "transaction")))
+    ok(format!("Rule {}. {} recategorized", if on { "on" } else { "off" }, pluralize(changed as i64, "transaction")))
 }

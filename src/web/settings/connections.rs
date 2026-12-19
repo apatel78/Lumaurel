@@ -27,7 +27,7 @@ pub struct ConnView {
     pub paused: Option<String>,
     pub history: Option<String>,
     pub history_running: bool,
-    pub accounts: String,
+    pub accounts: Vec<String>,
 }
 
 pub struct RunView {
@@ -91,7 +91,7 @@ pub async fn connections_page(State(st): State<AppState>, ctx: Ctx) -> Res {
                 }
                 s
             }),
-            accounts: names.join(" · "),
+            accounts: names,
             label,
         });
     }
@@ -106,7 +106,7 @@ pub async fn connections_page(State(st): State<AppState>, ctx: Ctx) -> Res {
             if let Some(n) = note.filter(|n| !n.is_empty()) {
                 parts.push(n);
             }
-            RunView { when: ui::time_label(Some(t), ctx.tz), trigger, status, detail: parts.join(" "), added }
+            RunView { when: ui::time_label(Some(t), ctx.tz), trigger, status, detail: crate::util::sentences(&parts), added }
         })
         .collect();
     render(ConnectionsPage {
@@ -135,16 +135,16 @@ pub async fn connect_simplefin(State(st): State<AppState>, ctx: Ctx, Form(f): Fo
         return Ok(ctx.redirect_alert("/settings/connections", &e));
     }
     let result = runner(&st).run(Trigger::Backfill).await?;
-    let mut notice = format!("SimpleFIN connected. {} found. Check each institution below.", pluralize(result.accounts_seen, "account"));
+    let mut notice = format!("SimpleFIN connected. {} found. Check each institution below", pluralize(result.accounts_seen, "account"));
     if let Some(n) = result.note {
-        notice = format!("{notice} {n}");
+        notice = crate::util::sentences(&[notice, n]);
     }
     Ok(ctx.redirect_notice("/settings/coverage", &notice))
 }
 
 pub async fn remove_connection(State(st): State<AppState>, ctx: Ctx, Path(id): Path<Uuid>) -> Res {
     match connections::remove(&st.db, &st.cfg, st.http.as_ref(), id).await {
-        Ok(()) => Ok(ctx.redirect_notice("/settings/connections", "Connection removed. Its accounts and history are kept.")),
+        Ok(()) => Ok(ctx.redirect_notice("/settings/connections", "Connection removed. Its accounts and history are kept")),
         Err(e) => Ok(ctx.redirect_alert("/settings/connections", &e)),
     }
 }
@@ -152,11 +152,11 @@ pub async fn remove_connection(State(st): State<AppState>, ctx: Ctx, Path(id): P
 /// Fetches older history now (uses the daily request budget).
 pub async fn backfill(State(st): State<AppState>, ctx: Ctx, Path(_id): Path<Uuid>) -> Res {
     let result = runner(&st).run(Trigger::Backfill).await?;
-    let mut parts = vec![if result.status == "error" { result.errors.first().cloned().unwrap_or_default() } else { "History download ran.".into() }];
+    let mut parts = vec![if result.status == "error" { result.errors.first().cloned().unwrap_or_default() } else { "History download ran".into() }];
     if let Some(n) = result.note {
         parts.push(n);
     }
-    Ok(ctx.redirect_notice("/settings/connections", &parts.join(" ")))
+    Ok(ctx.redirect_notice("/settings/connections", &crate::util::sentences(&parts)))
 }
 
 #[derive(Deserialize, Default)]
@@ -185,7 +185,7 @@ pub async fn plaid_exchange(State(st): State<AppState>, ctx: Ctx, Json(b): Json<
         return Ok(json_error(StatusCode::UNPROCESSABLE_ENTITY, &e));
     }
     let result = runner(&st).run(Trigger::Backfill).await?;
-    let msg = format!("{institution} connected. {} found. Check it below.", pluralize(result.accounts_seen, "account"));
+    let msg = format!("{institution} connected. {} found. Check it below", pluralize(result.accounts_seen, "account"));
     Ok(with_flash(Json(json!({ "ok": true, "redirect": "/settings/coverage" })).into_response(), &msg, ctx.secure))
 }
 
@@ -193,7 +193,7 @@ pub async fn reconnected(State(st): State<AppState>, ctx: Ctx, Path(id): Path<Uu
     connections::mark_reconnected(&st.db, id).await?;
     // Fetch now, so accounts just added show up right away.
     let result = runner(&st).run(Trigger::Backfill).await?;
-    let msg = format!("Updated. {} found. Check them below.", pluralize(result.accounts_seen, "account"));
+    let msg = format!("Updated. {} found. Check them below", pluralize(result.accounts_seen, "account"));
     Ok(with_flash(Json(json!({ "ok": true, "redirect": "/settings/coverage" })).into_response(), &msg, ctx.secure))
 }
 

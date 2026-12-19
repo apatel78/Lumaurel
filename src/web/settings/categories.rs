@@ -86,7 +86,7 @@ pub async fn create_category(State(st): State<AppState>, ctx: Ctx, Form(f): Form
         .bind(&icon)
         .execute(&mut *conn)
         .await?;
-    Ok(ctx.redirect_notice(to, &format!("Added {name}.")))
+    Ok(ctx.redirect_notice(to, &format!("Added {name}")))
 }
 
 pub async fn update_category(State(st): State<AppState>, ctx: Ctx, Path(id): Path<i64>, Form(f): Form<CategoryForm>) -> Res {
@@ -114,7 +114,22 @@ pub async fn update_category(State(st): State<AppState>, ctx: Ctx, Path(id): Pat
         .bind(&icon)
         .execute(&mut *conn)
         .await?;
-    Ok(ctx.redirect_notice(to, "Saved."))
+    Ok(ctx.redirect_notice(to, "Saved"))
+}
+
+#[derive(Deserialize)]
+pub struct Order {
+    ids: Vec<i64>,
+}
+
+/// Saves the order you dragged one kind's categories into; pickers and lists follow it.
+pub async fn arrange_categories(State(st): State<AppState>, ctx: Ctx, axum::Json(o): axum::Json<Order>) -> Res {
+    sqlx::query("UPDATE categories c SET sort_order = o.n::int * 10 FROM unnest($1::bigint[]) WITH ORDINALITY AS o(id, n) WHERE c.id = o.id")
+        .bind(&o.ids)
+        .execute(&st.db)
+        .await?;
+    // No message: the rows already show the new order.
+    Ok(ctx.redirect_notice("/settings/categories", ""))
 }
 
 #[derive(Deserialize)]
@@ -129,12 +144,12 @@ pub async fn archive_category(State(st): State<AppState>, ctx: Ctx, Path(id): Pa
     let mut tx = st.db.begin().await?;
     let c = Category::find(&mut tx, id).await?.or_404()?;
     if c.key.as_deref() == Some("transfer") {
-        return Ok(ctx.redirect_alert(to, "Transfers are built in and detected automatically, so they can't be archived."));
+        return Ok(ctx.redirect_alert(to, "Transfers are built in and detected automatically, so they can't be archived"));
     }
     sqlx::query("UPDATE categories SET archived = $2 WHERE id = $1").bind(id).bind(archived).execute(&mut *tx).await?;
     classifier::classify_range(&mut tx, None, None).await?;
     tx.commit().await?;
-    Ok(ctx.redirect_notice(to, &format!("{} {}.", if archived { "Archived" } else { "Restored" }, c.name)))
+    Ok(ctx.redirect_notice(to, &format!("{} {}", if archived { "Archived" } else { "Restored" }, c.name)))
 }
 
 /// Deletes an archived category for good. Its transactions become uncategorized (and are
@@ -144,22 +159,22 @@ pub async fn delete_category(State(st): State<AppState>, ctx: Ctx, Path(id): Pat
     let mut tx = st.db.begin().await?;
     let c = Category::find(&mut tx, id).await?.or_404()?;
     if c.key.as_deref() == Some("transfer") {
-        return Ok(ctx.redirect_alert(to, "Transfers are built in and detected automatically, so they can't be deleted."));
+        return Ok(ctx.redirect_alert(to, "Transfers are built in and detected automatically, so they can't be deleted"));
     }
     if !c.archived {
-        return Ok(ctx.redirect_alert(to, &format!("Archive {} before deleting it.", c.name)));
+        return Ok(ctx.redirect_alert(to, &format!("Archive {} before deleting it", c.name)));
     }
     let splits: i64 = sqlx::query_scalar("SELECT count(DISTINCT transaction_id) FROM transaction_splits WHERE category_id = $1").bind(id).fetch_one(&mut *tx).await?;
     if splits > 0 {
         return Ok(ctx.redirect_alert(
             to,
-            &format!("{} is used in {} split transaction{}. Change those splits first.", c.name, splits, if splits == 1 { "" } else { "s" }),
+            &format!("{} is used in {} split transaction{}. Change those splits first", c.name, splits, if splits == 1 { "" } else { "s" }),
         ));
     }
     let moved = sqlx::query("UPDATE transactions SET category_id = NULL, category_locked = false WHERE category_id = $1").bind(id).execute(&mut *tx).await?.rows_affected();
     sqlx::query("DELETE FROM categories WHERE id = $1").bind(id).execute(&mut *tx).await?;
     classifier::classify_range(&mut tx, None, None).await?;
     tx.commit().await?;
-    let note = if moved == 0 { String::new() } else { format!(" Its {} transaction{} were re-filed.", moved, if moved == 1 { "" } else { "s" }) };
-    Ok(ctx.redirect_notice(to, &format!("Deleted {}.{note}", c.name)))
+    let note = if moved == 0 { String::new() } else { format!(". Its {} transaction{} were re-filed", moved, if moved == 1 { "" } else { "s" }) };
+    Ok(ctx.redirect_notice(to, &format!("Deleted {}{note}", c.name)))
 }

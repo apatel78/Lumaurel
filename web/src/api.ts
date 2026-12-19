@@ -278,6 +278,7 @@ export interface IncomeSource {
 }
 
 export interface IncomePage {
+  by_category: { category_id: number | null; total_cents: Cents; count: number }[]
   month: MonthInfo
   average_cents: Cents
   months: { month: string; total_cents: Cents; paychecks: Cents; interest: Cents; dividends: Cents; other: Cents }[]
@@ -444,6 +445,7 @@ export const api = {
   rerunRules: () => post<Msg>("/settings/rules/rerun", []),
 
   spending: (month?: string) => get<SpendingPage>(`/api/v1/spending${month ? `?month=${month}` : ""}`),
+  incomeCategory: (id: number, month?: string) => get<SpendingCategoryPage>(`/api/v1/income/${id}${month ? `?month=${month}` : ""}`),
   spendingCategory: (id: number, month?: string) => get<SpendingCategoryPage>(`/api/v1/spending/${id}${month ? `?month=${month}` : ""}`),
   /** Empty limit removes it. Applies from this month on. */
   setLimit: (categoryId: number, month: string, limit: string) => post<Done>("/spending/limits", pairs({ category_id: categoryId, month, limit })),
@@ -480,6 +482,18 @@ export const api = {
   },
 
   categories: () => get<{ categories: CategoryFull[] }>("/api/v1/categories"),
+  /** One kind's category ids, in their new order. */
+  arrangeCategories: async (ids: number[]): Promise<Done> => {
+    const res = await fetch("/settings/categories/arrange", {
+      method: "POST",
+      headers: { Accept: "application/json", "Content-Type": "application/json" },
+      credentials: "same-origin",
+      body: JSON.stringify({ ids }),
+    })
+    const body = await res.json().catch(() => ({}))
+    if (!res.ok) throw new Error(body.error ?? `${res.status} ${res.statusText}`)
+    return body as Done
+  },
   createCategory: (f: { name: string; kind: string; color: string; icon: string }) => post<Done>("/settings/categories", pairs(f)),
   updateCategory: (id: number, f: { name: string; color: string; icon: string }) => post<Done>(`/settings/categories/${id}`, pairs(f)),
   deleteCategory: (id: number) => post<Done>(`/settings/categories/${id}/delete`, []),

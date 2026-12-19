@@ -322,14 +322,14 @@ impl Plaid {
                 Ok(()) => {}
                 Err(PostError::Api(e)) if e.code == "PRODUCT_NOT_READY" => messages.push(Message {
                     code: "plaid.not_ready".into(),
-                    message: format!("{}: Plaid is still loading history; it will arrive on a later sync.", self.item.institution),
+                    message: format!("{}: Plaid is still loading history; it will arrive on a later sync", self.item.institution),
                     institution: Some(self.item.institution.clone()),
                     account_source_id: None,
                 }),
                 // Loan-only or HSA-only logins often have no transactions product: balances still sync.
                 Err(PostError::Api(e)) if SKIP_CODES.contains(&e.code.as_str()) => messages.push(Message {
                     code: "plaid.no_transactions".into(),
-                    message: format!("{}: transactions aren't available through Plaid for this login ({}); balances still sync.", self.item.institution, e.code),
+                    message: format!("{}: transactions aren't available through Plaid for this login ({}); balances still sync", self.item.institution, e.code),
                     institution: Some(self.item.institution.clone()),
                     account_source_id: None,
                 }),
@@ -406,7 +406,7 @@ impl Provider for Plaid {
                 (self.on_request)(e.status as i32);
                 if LOGIN_CODES.contains(&e.code.as_str()) {
                     return Err(ProviderError::with_status(
-                        format!("{} needs you to sign in again: on Settings → Connections, press Add more accounts next to it.", self.item.institution),
+                        format!("{} needs you to sign in again: on Settings → Connections, press Add more accounts next to it", self.item.institution),
                         ErrorKind::Auth,
                         e.status,
                     ));

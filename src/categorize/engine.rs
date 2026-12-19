@@ -126,7 +126,7 @@ pub fn compile(pattern: &str) -> Option<Regex> {
 /// None when the pattern is a valid regex, otherwise why not.
 pub fn validate_regex(pattern: &str) -> Option<String> {
     if pattern.chars().count() > 200 {
-        return Some("Pattern is too long (200 characters max).".into());
+        return Some("Pattern is too long (200 characters max)".into());
     }
     match RegexBuilder::new(pattern).size_limit(1 << 20).build() {
         Ok(_) => None,
@@ -209,7 +209,8 @@ pub fn find_transfer_pairs(txns: &[Txn], is_transfer_category: &dyn Fn(Option<i6
     out
 }
 
-pub fn derive_kind(cat: Option<&CategoryInfo>, amount_cents: i64, account_type: &str) -> String {
+/// What a transaction counts as. `description` only matters without a category.
+pub fn derive_kind(cat: Option<&CategoryInfo>, amount_cents: i64, account_type: &str, description: &str) -> String {
     if let Some(c) = cat {
         match c.kind.as_str() {
             "transfer" => return "transfer".into(),
@@ -223,7 +224,13 @@ pub fn derive_kind(cat: Option<&CategoryInfo>, amount_cents: i64, account_type: 
             _ => {}
         }
     }
-    if is_in(&INVEST, account_type) && account_type != "hsa" {
+    // Paying into a loan moves your own money; it isn't income.
+    if account_type == "loan" && amount_cents > 0 {
+        return "transfer".into();
+    }
+    // An HSA also pays medical bills, so money out is spending unless it buys a fund.
+    // Money in is a contribution or a trade (interest gets its own category first).
+    if is_in(&INVEST, account_type) && (account_type != "hsa" || amount_cents > 0 || defaults::SECURITY.is_match(&description.to_uppercase())) {
         return "investment".into();
     }
     if amount_cents > 0 { "income" } else { "expense" }.into()
@@ -299,7 +306,7 @@ pub fn classify_batch(txns: &[Txn], ctx: &Context, new_group_id: &mut dyn FnMut(
             let kind = if t.has_splits {
                 if t.amount_cents > 0 { "refund".into() } else { "expense".into() }
             } else {
-                derive_kind(cat, t.amount_cents, &t.account_type)
+                derive_kind(cat, t.amount_cents, &t.account_type, &t.description_raw)
             };
             let group = if cat.is_some_and(|c| c.kind == "transfer") { t.transfer_group_id } else { None };
             out.insert(t.id, Classification { category_id: t.category_id, kind, transfer_group_id: group, via: "locked", rule_id: None });
@@ -311,7 +318,7 @@ pub fn classify_batch(txns: &[Txn], ctx: &Context, new_group_id: &mut dyn FnMut(
             t.id,
             Classification {
                 category_id: p.category_id,
-                kind: derive_kind(cat, t.amount_cents, &t.account_type),
+                kind: derive_kind(cat, t.amount_cents, &t.account_type, &t.description_raw),
                 transfer_group_id: None,
                 via: p.via,
                 rule_id: p.rule_id,
@@ -323,6 +330,18 @@ pub fn classify_batch(txns: &[Txn], ctx: &Context, new_group_id: &mut dyn FnMut(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn trades_contributions_and_loan_payments_are_not_income() {
+        let kind = |cents, account, text| super::derive_kind(None, cents, account, text);
+        assert_eq!(kind(941_375, "hsa", "VANGUARD S&P 500 ETF"), "investment");
+        assert_eq!(kind(-2_595, "hsa", "VANGUARD S&P 500 ETF"), "investment");
+        assert_eq!(kind(75_000, "hsa", "12/15/2026 Payroll Deduction"), "investment");
+        assert_eq!(kind(-4_000, "hsa", "CVS PHARMACY"), "expense");
+        assert_eq!(kind(4_299, "loan", "09/19/2033"), "transfer");
+        assert_eq!(kind(300_000, "savings", "Acme Payroll"), "income");
+        assert!(super::defaults::INTEREST.is_match("BANK INT 111626-121526 SCHWAB BANK"));
+    }
+
     use super::*;
 
     fn cats() -> HashMap<i64, CategoryInfo> {

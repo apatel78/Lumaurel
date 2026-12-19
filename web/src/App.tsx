@@ -13,7 +13,7 @@ import { AccountPage, AccountsPage } from "./pages/Accounts"
 import { IncomePage } from "./pages/Income"
 import { HsaPage, InvestmentsPage, LoansPage } from "./pages/Investments"
 import { CategoriesPage, SettingsPage } from "./pages/Settings"
-import { SpendingCategory, SpendingPage } from "./pages/Spending"
+import { CategoryDetail, SpendingPage } from "./pages/Spending"
 
 /** #/trips/3?x=1 → ["trips", "3"] */
 const routeOf = () => location.hash.replace(/^#\/?/, "").split("?")[0].split("/").filter(Boolean)
@@ -62,7 +62,7 @@ export default function App() {
     return () => {
       live = false
     }
-  }, [month, version])
+  }, [month, version, demo])
 
   // Keep ?month= in the address bar so reloads and links keep the month.
   useEffect(() => {
@@ -80,13 +80,23 @@ export default function App() {
   const toggleDemo = useCallback(() => {
     setDemo(!isDemo())
     setDemoState(isDemo())
+    // Demo mode is a different set of data, so an open account or trip doesn't exist there.
+    const [section, id] = routeOf()
+    if (id && section !== "settings") location.hash = `#/${section}`
+    setMonth(undefined)
+    tabCache.clear()
+    setData(null)
   }, [])
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault()
-        search.current?.focus()
+        if (search.current) search.current.focus()
+        else {
+          location.hash = "#/transactions"
+          setTimeout(() => search.current?.focus(), 50)
+        }
       }
       // ⌘⇧H hides or shows the numbers.
       if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === "h") {
@@ -103,6 +113,22 @@ export default function App() {
     const t = setTimeout(() => setToast(null), 4000)
     return () => clearTimeout(t)
   }, [toast])
+
+  // A toast is a popover, so it shows above the transaction panel.
+  const toastBox = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (toast) toastBox.current?.showPopover?.()
+  }, [toast])
+
+  // Name the tab after the page, and don't carry a Rules filter into the transaction search.
+  const section = route[0] ?? ""
+  const last = useRef(section)
+  useEffect(() => {
+    const name = section ? (section === "hsa" ? "HSA" : section[0].toUpperCase() + section.slice(1)) : "Overview"
+    document.title = `${name} · Lumaurel`
+    if (last.current !== section && (last.current === "rules" || section === "rules")) setQuery("")
+    last.current = section
+  }, [section])
 
   const refresh = useCallback((message?: string) => {
     if (message) setToast(message)
@@ -198,9 +224,11 @@ export default function App() {
   } else if (page === "trips") {
     body = <TripsPage {...props} />
   } else if (page === "spending" && route[1]) {
-    body = <SpendingCategory id={Number(route[1])} {...props} />
+    body = <CategoryDetail key="expense" kind="expense" id={Number(route[1])} {...props} />
   } else if (page === "spending") {
     body = <SpendingPage {...props} />
+  } else if (page === "income" && route[1]) {
+    body = <CategoryDetail key="income" kind="income" id={Number(route[1])} {...props} />
   } else if (page === "income") {
     body = <IncomePage {...props} />
   } else if (page === "investments") {
@@ -254,15 +282,20 @@ export default function App() {
             )}
           </div>
         </header>
-        <Kpis o={data} />
-        <div className="row">
-          <NetWorthCard o={data} />
-          <MonthCard o={data} />
-        </div>
-        <div className="row">
-          <InvestmentsCard o={data} />
-          <UpcomingCard o={data} />
-        </div>
+        {/* While searching, the results come straight under the search box. */}
+        {!query.trim() && (
+          <>
+            <Kpis o={data} />
+            <div className="row">
+              <NetWorthCard o={data} />
+              <MonthCard o={data} />
+            </div>
+            <div className="row">
+              <InvestmentsCard o={data} />
+              <UpcomingCard o={data} />
+            </div>
+          </>
+        )}
         <Transactions accounts={data.accounts} categories={data.categories} uncategorized={data.uncategorized} query={debounced} version={version} onChanged={refresh} />
       </>
     )
@@ -270,20 +303,23 @@ export default function App() {
 
   return (
     <div className="shell">
+      <button type="button" className="skip" onClick={() => document.getElementById("content")?.focus()}>
+        Skip to content
+      </button>
       <Sidebar page={page} accounts={data.accounts} uncategorized={data.uncategorized} lastSync={data.last_sync_label} syncing={syncing} onSync={sync} demo={demo} onToggleDemo={toggleDemo} />
-      <main className="main" key={demo ? "demo" : "real"}>
+      <main className="main" id="content" tabIndex={-1} key={demo ? "demo" : "real"}>
         {demo && (
           <div className="demo-banner" role="status">
-            Demo mode: amounts are hidden.{" "}
+            Demo mode: everything here is made up.{" "}
             <button className="link-btn" onClick={toggleDemo}>
-              Show numbers
+              Show real numbers
             </button>
           </div>
         )}
         {body}
       </main>
       {toast && (
-        <div className="app-toast" role="status">
+        <div className="app-toast" role="status" popover="manual" ref={toastBox}>
           {toast}
         </div>
       )}

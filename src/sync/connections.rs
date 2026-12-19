@@ -75,7 +75,7 @@ fn require_plaid(cfg: &Config) -> Result<(), String> {
     if cfg.plaid_configured() {
         Ok(())
     } else {
-        Err("Plaid is not set up. Add PLAID_CLIENT_ID and PLAID_SECRET to the app's environment variables.".into())
+        Err("Plaid is not set up. Add PLAID_CLIENT_ID and PLAID_SECRET to the app's environment variables".into())
     }
 }
 

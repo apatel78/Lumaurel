@@ -126,7 +126,7 @@ async fn save_rule(st: &AppState, ctx: &Ctx, id: Option<i64>, form: RuleForm) ->
     }
     let changed = classifier::classify_range(&mut tx, None, None).await?.changed;
     tx.commit().await?;
-    rules_reply(ctx, format!("Rule saved. {} recategorized.", pluralize(changed as i64, "transaction")))
+    rules_reply(ctx, format!("Rule saved. {} recategorized", pluralize(changed as i64, "transaction")))
 }
 
 fn rules_reply(ctx: &Ctx, message: String) -> Res {
@@ -146,12 +146,12 @@ pub async fn delete_rule(State(st): State<AppState>, ctx: Ctx, Path(id): Path<i6
     sqlx::query("DELETE FROM category_rules WHERE id = $1").bind(id).execute(&mut *tx).await?;
     let changed = classifier::classify_range(&mut tx, None, None).await?.changed;
     tx.commit().await?;
-    rules_reply(&ctx, format!("Rule deleted. {} recategorized.", pluralize(changed as i64, "transaction")))
+    rules_reply(&ctx, format!("Rule deleted. {} recategorized", pluralize(changed as i64, "transaction")))
 }
 
 pub async fn rerun_rules(State(st): State<AppState>, ctx: Ctx) -> Res {
     let mut tx = st.db.begin().await?;
     let changed = classifier::classify_range(&mut tx, None, None).await?.changed;
     tx.commit().await?;
-    rules_reply(&ctx, format!("Rules re-applied. {} changed.", pluralize(changed as i64, "transaction")))
+    rules_reply(&ctx, format!("Rules re-applied. {} changed", pluralize(changed as i64, "transaction")))
 }

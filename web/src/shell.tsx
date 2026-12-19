@@ -40,6 +40,7 @@ function Shell({ page }: { page: string }) {
       demo={isDemo()}
       onToggleDemo={() => {
         setDemo(!isDemo())
+        tabCache.clear()
         location.reload()
       }}
     />

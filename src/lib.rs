@@ -8,6 +8,7 @@
 pub mod auth;
 pub mod categorize;
 pub mod config;
+pub mod demo;
 pub mod fake_simplefin;
 pub mod imports;
 pub mod income;

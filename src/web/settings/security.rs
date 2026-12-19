@@ -91,15 +91,15 @@ pub async fn rename_passkey(State(st): State<AppState>, ctx: Ctx, Path(id): Path
     let mut conn = st.db.acquire().await?;
     let label = f.device_label.unwrap_or_default();
     passkeys::rename(&mut conn, id, if label.trim().is_empty() { "Passkey" } else { &label }).await?;
-    Ok(ctx.redirect_notice("/settings/security", "Renamed."))
+    Ok(ctx.redirect_notice("/settings/security", "Renamed"))
 }
 
 pub async fn remove_passkey(State(st): State<AppState>, ctx: Ctx, Path(id): Path<Uuid>) -> Res {
     let mut conn = st.db.acquire().await?;
     if passkeys::remove(&mut conn, id).await? {
-        Ok(ctx.redirect_notice("/settings/security", "Passkey removed."))
+        Ok(ctx.redirect_notice("/settings/security", "Passkey removed"))
     } else {
-        Ok(ctx.redirect_alert("/settings/security", "You can't remove your last passkey."))
+        Ok(ctx.redirect_alert("/settings/security", "You can't remove your last passkey"))
     }
 }
 
@@ -107,14 +107,14 @@ pub async fn revoke_session(State(st): State<AppState>, ctx: Ctx, Path(id): Path
     let current = ctx.session.as_ref().map(|s| s.id.clone()).unwrap_or_default();
     let mut conn = st.db.acquire().await?;
     sqlx::query("DELETE FROM owner_sessions WHERE id = $1 AND id <> $2").bind(&id).bind(&current).execute(&mut *conn).await?;
-    Ok(ctx.redirect_notice("/settings/security", "Signed out that device."))
+    Ok(ctx.redirect_notice("/settings/security", "Signed out that device"))
 }
 
 pub async fn revoke_other_sessions(State(st): State<AppState>, ctx: Ctx) -> Res {
     let current = ctx.session.as_ref().map(|s| s.id.clone()).unwrap_or_default();
     let mut conn = st.db.acquire().await?;
     sqlx::query("DELETE FROM owner_sessions WHERE id <> $1").bind(&current).execute(&mut *conn).await?;
-    Ok(ctx.redirect_notice("/settings/security", "Signed out every other device."))
+    Ok(ctx.redirect_notice("/settings/security", "Signed out every other device"))
 }
 
 #[derive(Template)]

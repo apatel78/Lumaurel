@@ -222,9 +222,9 @@ async fn fail_mapping(
 
 pub fn import_message(r: &ImportResult) -> String {
     if r.kind == "holdings" {
-        format!("Imported {}.", pluralize(r.holdings as i64, "holding"))
+        format!("Imported {}", pluralize(r.holdings as i64, "holding"))
     } else {
-        let skipped = if r.errors.is_empty() { String::new() } else { format!(" {} skipped.", pluralize(r.errors.len() as i64, "row")) };
-        format!("Imported: {} new, {} updated, {} already there.{skipped}", r.added, r.updated, r.unchanged)
+        let skipped = if r.errors.is_empty() { String::new() } else { format!(". {} skipped", pluralize(r.errors.len() as i64, "row")) };
+        format!("Imported: {} new, {} updated, {} already there{skipped}", r.added, r.updated, r.unchanged)
     }
 }

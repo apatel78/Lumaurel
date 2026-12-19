@@ -84,7 +84,7 @@ pub async fn login(State(st): State<AppState>, ctx: Ctx, headers: axum::http::He
     let ok = passkeys::complete_authentication(&mut conn, &st.webauthn, body.credential, &ceremony_id(&headers)).await?;
     rate_limit::record(&mut conn, &ctx.ip, "login", ok.is_some()).await?;
     if ok.is_none() {
-        return Ok(json_error(StatusCode::UNAUTHORIZED, "That passkey was not accepted."));
+        return Ok(json_error(StatusCode::UNAUTHORIZED, "That passkey was not accepted"));
     }
     drop(conn);
     signed_in_reply(&st, &ctx, false, body.remember, "/").await
@@ -95,7 +95,7 @@ pub async fn logout(State(st): State<AppState>, ctx: Ctx) -> Res {
         let mut conn = st.db.acquire().await?;
         sessions::end_token(&mut conn, &st.keys.sessions, t).await?;
     }
-    let mut r = ctx.redirect_notice("/login", "Signed out.");
+    let mut r = ctx.redirect_notice("/login", "Signed out");
     add_cookie(&mut r, &clear_session_cookie(ctx.secure));
     Ok(r)
 }
@@ -151,7 +151,7 @@ async fn setup_open(st: &AppState, ctx: &Ctx, token: Option<&str>) -> Res<Option
     if status == SetupStatus::BadToken && !token.is_empty() {
         rate_limit::record(&mut conn, &ctx.ip, "setup", false).await?;
     }
-    Ok(Some(json_error(StatusCode::FORBIDDEN, "Setup is closed.")))
+    Ok(Some(json_error(StatusCode::FORBIDDEN, "Setup is closed")))
 }
 
 pub async fn setup_options(State(st): State<AppState>, ctx: Ctx, Json(body): Json<SetupOptionsBody>) -> Res {
@@ -171,7 +171,7 @@ pub async fn setup_create(State(st): State<AppState>, ctx: Ctx, headers: axum::h
     let mut tx = st.db.begin().await?;
     let added = passkeys::complete_registration(&mut tx, &st.webauthn, body.credential, &ceremony_id(&headers), &label).await?;
     let Some(added) = added else {
-        return Ok(json_error(StatusCode::UNPROCESSABLE_ENTITY, "Passkey could not be verified. Please try again."));
+        return Ok(json_error(StatusCode::UNPROCESSABLE_ENTITY, "Passkey could not be verified. Please try again"));
     };
     // Break-glass (a new SETUP_TOKEN after setup) means something may be compromised:
     // keep only the passkey just created, so one an attacker added doesn't survive.
@@ -268,7 +268,7 @@ pub async fn recover(State(st): State<AppState>, ctx: Ctx, Form(f): Form<CodeFor
     if !ok {
         return render_status(
             StatusCode::UNPROCESSABLE_ENTITY,
-            RecoverPage { l: ctx.layout("Recovery code"), error: Some("That recovery code is not valid or was already used.".into()) },
+            RecoverPage { l: ctx.layout("Recovery code"), error: Some("That recovery code is not valid or was already used".into()) },
         );
     }
     let token = sessions::start(&mut conn, &st.keys.sessions, ctx.user_agent.as_deref(), true, false).await?;
@@ -323,7 +323,7 @@ pub async fn enroll(State(st): State<AppState>, ctx: Ctx, Form(f): Form<EnrollFo
     if !ok {
         return render_status(
             StatusCode::UNPROCESSABLE_ENTITY,
-            page("That link has expired or was already used. Make a new one on your signed-in device: More → Security."),
+            page("That link has expired or was already used. Make a new one on your signed-in device: More → Security"),
         );
     }
     let token = sessions::start(&mut conn, &st.keys.sessions, ctx.user_agent.as_deref(), true, false).await?;
@@ -348,7 +348,7 @@ pub async fn add_passkey(State(st): State<AppState>, ctx: Ctx, headers: axum::ht
     let label = body.device_label.clone().filter(|l| !l.trim().is_empty()).unwrap_or_else(|| policy::device_label(ctx.user_agent.as_deref()).into());
     let mut conn = st.db.acquire().await?;
     if passkeys::complete_registration(&mut conn, &st.webauthn, body.credential, &ceremony_id(&headers), &label).await?.is_none() {
-        return Ok(json_error(StatusCode::UNPROCESSABLE_ENTITY, "Passkey could not be verified. Please try again."));
+        return Ok(json_error(StatusCode::UNPROCESSABLE_ENTITY, "Passkey could not be verified. Please try again"));
     }
     let mut r = Json(json!({ "ok": true, "redirect": "/settings/security" })).into_response();
     if session.restricted {
@@ -357,5 +357,5 @@ pub async fn add_passkey(State(st): State<AppState>, ctx: Ctx, headers: axum::ht
         let token = sessions::start(&mut conn, &st.keys.sessions, ctx.user_agent.as_deref(), false, false).await?;
         add_cookie(&mut r, &session_cookie(&token, ctx.secure, false));
     }
-    Ok(with_flash(r, "Passkey added.", ctx.secure))
+    Ok(with_flash(r, "Passkey added", ctx.secure))
 }

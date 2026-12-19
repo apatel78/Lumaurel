@@ -36,7 +36,9 @@ pub static KEYWORDS: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
 });
 
 pub static PAYROLL: LazyLock<Regex> = LazyLock::new(|| re(r"\b(PAYROLL|DIR DEP|DIRECT DEP|DIRECT DEPOSIT|SALARY|PAYCHECK|ADP|GUSTO|PAYCHEX)\b"));
-pub static INTEREST: LazyLock<Regex> = LazyLock::new(|| re(r"\b(INTEREST (PAYMENT|PAID|EARNED|CREDIT)|INT PAYMENT|INTEREST$)\b"));
+pub static INTEREST: LazyLock<Regex> = LazyLock::new(|| re(r"\b(INTEREST (PAYMENT|PAID|EARNED|CREDIT)|INT PAYMENT|BANK INT|INTEREST$)\b"));
+/// A fund being bought or sold inside an account.
+pub static SECURITY: LazyLock<Regex> = LazyLock::new(|| re(r"\b(ETF|INDEX|FUND|SHARES)\b"));
 pub static DIVIDEND: LazyLock<Regex> = LazyLock::new(|| re(r"\b(DIVIDEND|DIV REINV|QUAL DIV|CASH DIV)\b"));
 pub static TRANSFER_WORDS: LazyLock<Regex> = LazyLock::new(|| {
     re(r"\b(TRANSFER|XFER|PAYMENT|AUTOPAY|AUTO PAY|ACH|ZELLE|ONLINE PMT|EPAY|E-PAYMENT|MOBILE PMT|THANK YOU|DEPOSIT FROM|WITHDRAWAL TO)\b")

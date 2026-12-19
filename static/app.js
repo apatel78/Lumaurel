@@ -65,7 +65,7 @@
     const error = $("[data-passkey-error]", box)
     const fail = (m) => error && (error.textContent = m)
     if (error) error.textContent = ""
-    if (!window.PublicKeyCredential) return fail("This browser doesn't support passkeys.")
+    if (!window.PublicKeyCredential) return fail("This browser doesn't support passkeys")
     button.disabled = true
     button.setAttribute("aria-busy", "true")
     try {
@@ -83,9 +83,9 @@
       const result = await postJSON(box.dataset.verifyUrl, body)
       window.location.assign(result.redirect || "/")
     } catch (e) {
-      if (e.name === "NotAllowedError") fail("Cancelled or timed out. Try again.")
-      else if (e.name === "InvalidStateError") fail("This device already has a passkey for this app.")
-      else fail(e.message || "Something went wrong.")
+      if (e.name === "NotAllowedError") fail("Cancelled or timed out. Try again")
+      else if (e.name === "InvalidStateError") fail("This device already has a passkey for this app")
+      else fail(e.message || "Something went wrong")
     } finally {
       button.disabled = false
       button.removeAttribute("aria-busy")
@@ -99,7 +99,7 @@
       const s = document.createElement("script")
       s.src = "https://cdn.plaid.com/link/v2/stable/link-initialize.js"
       s.onload = resolve
-      s.onerror = () => reject(new Error("Could not load Plaid Link."))
+      s.onerror = () => reject(new Error("Could not load Plaid Link"))
       document.head.appendChild(s)
     })
   }
@@ -119,7 +119,7 @@
           fail(e.message)
         }
       },
-      onExit: (err) => err && fail(err.display_message || err.error_message || "Plaid closed."),
+      onExit: (err) => err && fail(err.display_message || err.error_message || "Plaid closed"),
     })
     handler.open()
   }
@@ -203,7 +203,7 @@
     }
   }, true)
 
-  const OFFLINE_MESSAGE = "You're offline. Changes need a connection."
+  const OFFLINE_MESSAGE = "You're offline. Changes need a connection"
   function errorToast(message) {
     const toasts = $("#toasts")
     if (!toasts) return
@@ -240,7 +240,7 @@
     if (oauth) {
       let token = null
       try { token = sessionStorage.getItem("plaidLinkToken") } catch (_) {}
-      if (!token) { const e = $("[data-plaid-error]", oauth); if (e) e.textContent = "Start again from Connections." }
+      if (!token) { const e = $("[data-plaid-error]", oauth); if (e) e.textContent = "Start again from Connections" }
       else startPlaid(oauth, token, window.location.href).catch((err) => { const e = $("[data-plaid-error]", oauth); if (e) e.textContent = err.message })
     }
   })

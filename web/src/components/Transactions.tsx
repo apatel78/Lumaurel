@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import { CategoryMark, categoryLabel } from "./CategoryMark"
 import { api, type Account, type Category, type Trip, type Txn, type TxnPage } from "../api"
 import { money, shortDate, signed } from "../format"
@@ -25,7 +25,7 @@ export function CategoryPill({ t, cats }: { t: Txn; cats: Category[] }) {
   return (
     <span className="pill">
       <CategoryMark c={cat} />
-      {cat.name}
+      <span className="pill-name">{cat.name}</span>
     </span>
   )
 }
@@ -110,6 +110,29 @@ export function Transactions({ accounts, categories, uncategorized, query, versi
       return n
     })
 
+  // Shift-click picks everything between the last box and this one; Escape clears.
+  const lastPick = useRef<number | null>(null)
+  const pick = (i: number, shift: boolean) => {
+    const from = lastPick.current
+    lastPick.current = i
+    if (!shift || from == null) return toggle(shown[i].id)
+    const on = !selected.has(shown[i].id)
+    setSelected((s) => {
+      const n = new Set(s)
+      for (const r of shown.slice(Math.min(from, i), Math.max(from, i) + 1)) {
+        if (on) n.add(r.id)
+        else n.delete(r.id)
+      }
+      return n
+    })
+  }
+  useEffect(() => {
+    if (!selected.size || openId) return
+    const esc = (e: KeyboardEvent) => e.key === "Escape" && setSelected(new Set())
+    window.addEventListener("keydown", esc)
+    return () => window.removeEventListener("keydown", esc)
+  }, [selected.size, openId])
+
   const run = async (p: Promise<{ message: string }>) => {
     try {
       const r = await p
@@ -128,7 +151,7 @@ export function Transactions({ accounts, categories, uncategorized, query, versi
 
   return (
     <section className="tx-card">
-      <div className="tx-head">
+      <div className={selected.size ? "tx-head selecting" : "tx-head"}>
         <div>
           <h2>{full && meta ? `${meta.count.toLocaleString()} transactions` : "Transactions"}</h2>
           <div className="seg" role="group" aria-label="Show">
@@ -235,10 +258,10 @@ export function Transactions({ accounts, categories, uncategorized, query, versi
             </tr>
           </thead>
           <tbody>
-            {shown.map((t) => (
+            {shown.map((t, i) => (
               <tr key={t.id} className={openId === t.id ? "open" : undefined} onClick={(e) => (e.target as HTMLElement).closest("input, button") || setOpenId(t.id)}>
                 <td>
-                  <input type="checkbox" aria-label={`Select ${t.title}`} checked={selected.has(t.id)} onChange={() => toggle(t.id)} />
+                  <input type="checkbox" aria-label={`Select ${t.title}`} checked={selected.has(t.id)} onChange={(e) => pick(i, (e.nativeEvent as MouseEvent).shiftKey)} />
                 </td>
                 <td className="muted">{shortDate(t.date)}</td>
                 <td>
@@ -263,7 +286,7 @@ export function Transactions({ accounts, categories, uncategorized, query, versi
           </tbody>
         </table>
         {error && <div className="empty bad">Couldn't load transactions: {error}</div>}
-        {rows && shown.length === 0 && <div className="empty">{show === "review" ? "Nothing to review. Nice." : "No transactions match."}</div>}
+        {rows && shown.length === 0 && <div className="empty">{show === "review" ? "Nothing to review" : "No transactions match"}</div>}
         {!rows && !error && <div className="empty">Loading…</div>}
       </div>
       {meta && (full ? meta.more : meta.count > shown.length) && (

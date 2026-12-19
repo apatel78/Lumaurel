@@ -32,7 +32,45 @@ fn import_limit() -> DefaultBodyLimit {
 /// to descriptive paths (".../remove", ".../archive").
 pub fn router(st: AppState, static_dir: &str) -> Router {
     core::set_asset_version(static_dir);
-    let owner = Router::new()
+    let demo = crate::demo::Demo::new(&st);
+    let demo_app = owner_routes().with_state(demo.state());
+    let owner = owner_routes()
+        .route_layer(from_fn_with_state((demo, demo_app), crate::demo::switch))
+        // Sign-in for every page above. To skip it while developing locally, set
+        // DEV_AUTH_BYPASS=1 in .env (refused in production and off localhost).
+        .route_layer(from_fn_with_state(st.clone(), core::require_owner));
+
+    let public = Router::new()
+        .route("/login", get(auth::login_page).post(auth::login))
+        .route("/login/options", post(auth::login_options))
+        .route("/logout", post(auth::logout))
+        .route("/setup", get(auth::setup_page).post(auth::setup_create))
+        .route("/setup/options", post(auth::setup_options))
+        .route("/setup/done", get(auth::setup_done))
+        .route("/recover", get(auth::recover_page).post(auth::recover))
+        .route("/recover/passkey", get(auth::recover_passkey))
+        .route("/enroll", get(auth::enroll_page).post(auth::enroll))
+        // A recovery session may add a passkey (that's its only purpose); these check the session themselves.
+        .route("/settings/security/passkeys/options", post(auth::passkey_options))
+        .route("/settings/security/passkeys", post(auth::add_passkey))
+        .route("/api/health", get(api::health))
+        .route("/api/sync", post(api::sync))
+        ;
+
+    Router::new()
+        .merge(owner)
+        .merge(public)
+        .fallback_service(ServeDir::new(static_dir))
+        // Small bodies everywhere (sign-in JSON, forms); only CSV imports get the large limit.
+        .layer(DefaultBodyLimit::max(SMALL_BODY_LIMIT))
+        .layer(from_fn_with_state(st.clone(), core::csrf))
+        .layer(axum::middleware::from_fn(core::headers))
+        .with_state(st)
+}
+
+/// Every signed-in page and endpoint.
+fn owner_routes() -> Router<AppState> {
+    Router::new()
         // The React app (web/, served at /app/) is every main screen; the old page addresses open it.
         .route("/", get(|| async { axum::response::Redirect::to("/app/") }))
         .route("/home", get(to_app("")))
@@ -71,6 +109,7 @@ pub fn router(st: AppState, static_dir: &str) -> Router {
         .route("/settings/connections/{id}/reconnected", post(settings::reconnected))
         .route("/plaid-oauth", get(settings::plaid_oauth))
         .route("/settings/categories", get(to_app("settings/categories")).post(settings::create_category))
+        .route("/settings/categories/arrange", post(settings::arrange_categories))
         .route("/settings/categories/{id}", post(settings::update_category))
         .route("/settings/categories/{id}/archive", post(settings::archive_category))
         .route("/settings/categories/{id}/delete", post(settings::delete_category))
@@ -107,6 +146,7 @@ pub fn router(st: AppState, static_dir: &str) -> Router {
         .route("/api/v1/spending", get(api_pages::spending))
         .route("/api/v1/spending/{id}", get(api_pages::spending_category))
         .route("/api/v1/income", get(api_pages::income))
+        .route("/api/v1/income/{id}", get(api_pages::income_category))
         .route("/api/v1/investments", get(api_pages::investments))
         .route("/api/v1/hsa", get(api_pages::hsa))
         .route("/api/v1/loans", get(api_pages::loans))
@@ -117,36 +157,6 @@ pub fn router(st: AppState, static_dir: &str) -> Router {
         .route("/api/v1/settings", get(api_pages::settings))
         .route("/api/v1/sidebar", get(api_v1::sidebar))
         .route("/api/v1/rules/{id}/toggle", post(organize::toggle_rule))
-        // Sign-in for every page above. To skip it while developing locally, set
-        // DEV_AUTH_BYPASS=1 in .env (refused in production and off localhost).
-        .route_layer(from_fn_with_state(st.clone(), core::require_owner));
-
-    let public = Router::new()
-        .route("/login", get(auth::login_page).post(auth::login))
-        .route("/login/options", post(auth::login_options))
-        .route("/logout", post(auth::logout))
-        .route("/setup", get(auth::setup_page).post(auth::setup_create))
-        .route("/setup/options", post(auth::setup_options))
-        .route("/setup/done", get(auth::setup_done))
-        .route("/recover", get(auth::recover_page).post(auth::recover))
-        .route("/recover/passkey", get(auth::recover_passkey))
-        .route("/enroll", get(auth::enroll_page).post(auth::enroll))
-        // A recovery session may add a passkey (that's its only purpose); these check the session themselves.
-        .route("/settings/security/passkeys/options", post(auth::passkey_options))
-        .route("/settings/security/passkeys", post(auth::add_passkey))
-        .route("/api/health", get(api::health))
-        .route("/api/sync", post(api::sync))
-        ;
-
-    Router::new()
-        .merge(owner)
-        .merge(public)
-        .fallback_service(ServeDir::new(static_dir))
-        // Small bodies everywhere (sign-in JSON, forms); only CSV imports get the large limit.
-        .layer(DefaultBodyLimit::max(SMALL_BODY_LIMIT))
-        .layer(from_fn_with_state(st.clone(), core::csrf))
-        .layer(axum::middleware::from_fn(core::headers))
-        .with_state(st)
 }
 
 /// The old server-rendered pages now live in the React app; their addresses

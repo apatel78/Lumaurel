@@ -36,6 +36,7 @@ function RecurringForm({ draft, cats, cadences, submit, onSave, onCancel }: { dr
   return (
     <form
       className="form-grid"
+      onKeyDown={(e) => e.key === "Escape" && onCancel()}
       onSubmit={async (e) => {
         e.preventDefault()
         await onSave(d)
@@ -43,7 +44,7 @@ function RecurringForm({ draft, cats, cadences, submit, onSave, onCancel }: { dr
     >
       <label>
         Name
-        <input className="input" required maxLength={100} value={d.name} onChange={set("name")} />
+        <input className="input" autoFocus required maxLength={100} value={d.name} onChange={set("name")} />
       </label>
       <label>
         Amount
@@ -161,24 +162,6 @@ export function RecurringPage({ o, version, run }: PageProps) {
           </button>
         </div>
       </header>
-      <div className="kpis">
-        <div className="kpi">
-          <span className="label">Bills per month</span>
-          <span className="value num">{dollars(-out)}</span>
-          <span className="sub">{plural(active.filter((i) => i.amount_cents < 0).length, "bill")}</span>
-        </div>
-        <div className="kpi">
-          <span className="label">Deposits per month</span>
-          <span className="value num good">{dollars(inn)}</span>
-          <span className="sub">{plural(active.filter((i) => i.amount_cents > 0).length, "deposit")}</span>
-        </div>
-        <div className="kpi">
-          <span className="label">Left after bills</span>
-          <span className="value num">{dollars(inn + out)}</span>
-          <span className="sub">each month, before everyday spending</span>
-        </div>
-      </div>
-
       {editing === "new" && (
         <section className="card">
           <h2>New recurring item</h2>
@@ -193,9 +176,27 @@ export function RecurringPage({ o, version, run }: PageProps) {
         </section>
       )}
 
+      <div className="kpis">
+        <div className="kpi">
+          <span className="label">Bills per month</span>
+          <span className="value num">{dollars(-out)}</span>
+          <span className="sub">{!active.some((i) => i.amount_cents < 0) && data.suggestions.length ? `${data.suggestions.length} to confirm below` : plural(active.filter((i) => i.amount_cents < 0).length, "bill")}</span>
+        </div>
+        <div className="kpi">
+          <span className="label">Deposits per month</span>
+          <span className="value num good">{dollars(inn)}</span>
+          <span className="sub">{plural(active.filter((i) => i.amount_cents > 0).length, "deposit")}</span>
+        </div>
+        <div className="kpi">
+          <span className="label">Left after bills</span>
+          <span className="value num">{dollars(inn + out)}</span>
+          <span className="sub">each month, before everyday spending</span>
+        </div>
+      </div>
+
       <section className="card">
         <h2>Tracking</h2>
-        {data.items.length === 0 && <div className="muted">Nothing yet. Track a suggestion below or add one yourself.</div>}
+        {data.items.length === 0 && <div className="empty">Nothing yet. Track a suggestion below or add one yourself</div>}
         <ul className="rec-list">{data.items.map(row)}</ul>
       </section>
 

@@ -52,7 +52,7 @@
     <div class="stack">
       <h3>Preview</h3>
       <table class="plain"><tbody>
-        {% for p in r.preview %}<tr><td>{{ self.short(p.date) }}</td><td>{{ p.description }}</td><td class="r">{{ crate::ui::money(p.amount_cents)|safe }}</td></tr>{% endfor %}
+        {% for p in r.preview %}<tr><td>{{ self.short(p.date) }}</td><td>{{ p.description }}</td><td class="r">{{ crate::ui::money(*p.amount_cents)|safe }}</td></tr>{% endfor %}
       </tbody></table>
       <p class="muted">{{ crate::ui::plural(r.rows as i64, "row") }}{% if let Some(rg) = r.range %} · {{ rg.first }} to {{ rg.last }}{% endif %}{% if let Some(b) = r.balance %} · balance <span class="amount">{{ crate::ui::dollars(b.cents) }}</span>{% endif %}</p>
       {% for e in r.errors.iter().take(5) %}<p class="warn">Row {{ e.row }}: {{ e.message }}</p>{% endfor %}

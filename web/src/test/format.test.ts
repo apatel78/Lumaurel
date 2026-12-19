@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it } from "vitest"
-import { addMonths, categoryColor, compact, dateRange, dollars, isDemo, money, pct, setDemo, signed, toInput } from "../format"
+import { addMonths, categoryColor, compact, dateRange, dollars, money, pct, setDemo, signed, toInput } from "../format"
 
 afterEach(() => setDemo(false))
 
@@ -34,14 +34,7 @@ describe("money formatting", () => {
 })
 
 describe("demo mode", () => {
-  it("hides every amount and percentage", () => {
-    setDemo(true)
-    expect(isDemo()).toBe(true)
-    for (const s of [dollars(123456), money(99), compact(11786700), pct(0.3), signed(-2500)]) {
-      expect(s).not.toMatch(/\d/)
-    }
-  })
-  it("remembers the choice and tells the server pages", () => {
+  it("remembers the choice and tells the server", () => {
     setDemo(true)
     expect(localStorage.getItem("lumaurel-demo")).toBe("1")
     expect(document.cookie).toContain("lumaurel_demo=1")

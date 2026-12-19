@@ -5,7 +5,7 @@ use sqlx::PgConnection;
 
 use super::policy;
 
-pub const BLOCKED_MESSAGE: &str = "Too many failed attempts. Try again later.";
+pub const BLOCKED_MESSAGE: &str = "Too many failed attempts. Try again later";
 
 pub async fn blocked(db: &mut PgConnection, ip: &str, kind: &str) -> sqlx::Result<bool> {
     let now = Utc::now();

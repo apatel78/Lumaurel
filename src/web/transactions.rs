@@ -54,7 +54,7 @@ fn edit_failed(ctx: &Ctx, e: EditError) -> Res {
 }
 
 fn saved_message(rule_created: bool) -> &'static str {
-    if rule_created { "Saved. Future transactions from this payee will use it too." } else { "Saved." }
+    if rule_created { "Saved. Future transactions from this payee will use it too" } else { "Saved" }
 }
 
 pub async fn set_category(State(st): State<AppState>, ctx: Ctx, Path(id): Path<Uuid>, Form(pairs): Form<Vec<(String, String)>>) -> Res {
@@ -88,7 +88,7 @@ pub async fn bulk_category(State(st): State<AppState>, ctx: Ctx, Form(pairs): Fo
     match result {
         Ok(()) => {
             tx.commit().await?;
-            change_reply(&ctx, &format!("Updated {}.", pluralize(ids.len() as i64, "transaction")))
+            change_reply(&ctx, &format!("Updated {}", pluralize(ids.len() as i64, "transaction")))
         }
         Err(e) => edit_failed(&ctx, e),
     }
@@ -100,7 +100,7 @@ pub async fn clear_category(State(st): State<AppState>, ctx: Ctx, Path(id): Path
     match edits::clear_category(&mut tx, &[id]).await {
         Ok(()) => {
             tx.commit().await?;
-            change_reply(&ctx, "Category reset; rules decide again.")
+            change_reply(&ctx, "Category reset; rules decide again")
         }
         Err(e) => edit_failed(&ctx, e),
     }
@@ -147,7 +147,7 @@ pub async fn save_splits(State(st): State<AppState>, ctx: Ctx, Path(id): Path<Uu
     match edits::save_splits(&mut tx, id, &lines).await {
         Ok(()) => {
             tx.commit().await?;
-            change_reply(&ctx, &format!("Split into {n} categories."))
+            change_reply(&ctx, &format!("Split into {n} categories"))
         }
         Err(e) => edit_failed(&ctx, e),
     }
@@ -161,7 +161,7 @@ pub struct NoteForm {
 pub async fn note(State(st): State<AppState>, ctx: Ctx, Path(id): Path<Uuid>, Form(f): Form<NoteForm>) -> Res {
     let mut conn = st.db.acquire().await?;
     match edits::set_note(&mut conn, id, f.note.as_deref().unwrap_or("")).await {
-        Ok(()) => change_reply(&ctx, "Note saved."),
+        Ok(()) => change_reply(&ctx, "Note saved"),
         Err(e) => edit_failed(&ctx, e),
     }
 }

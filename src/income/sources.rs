@@ -1,9 +1,10 @@
 //! Regular payers: detected as suggestions, then confirmed or dismissed by you.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use chrono::{Duration, NaiveDate};
 use sqlx::PgConnection;
+use uuid::Uuid;
 
 use super::detect::{self, Deposit};
 use crate::categorize::{classifier, payees};
@@ -104,6 +105,67 @@ pub struct MonthIncome {
     pub other: i64,
 }
 
+/// What counts as income, a line at a time: one row per transaction or split line, between $1 and $2.
+pub const INCOME_LINES: &str = "FROM transactions t
+         JOIN accounts a ON a.id = t.account_id
+         LEFT JOIN transaction_splits s ON s.transaction_id = t.id
+         LEFT JOIN categories c ON c.id = coalesce(s.category_id, t.category_id)
+         WHERE NOT a.hidden
+           -- A split deposit counts its income lines, whatever the rest of it was.
+           AND (CASE WHEN s.transaction_id IS NULL THEN t.kind IN ('income', 'interest') AND coalesce(c.kind, 'income') = 'income'
+                ELSE c.kind = 'income' AND t.amount_cents > 0 END)
+           AND t.posted_date BETWEEN $1 AND $2";
+
+/// Each income category's total and deposit count in a month (None: not categorized).
+pub async fn by_category(db: &mut PgConnection, month: NaiveDate) -> sqlx::Result<Vec<(Option<i64>, i64, i64)>> {
+    sqlx::query_as(&format!("SELECT c.id, sum(coalesce(s.amount_cents, t.amount_cents))::bigint, count(DISTINCT t.id) {INCOME_LINES} GROUP BY 1"))
+        .bind(month)
+        .bind(month_end(month))
+        .fetch_all(db)
+        .await
+}
+
+/// What each transaction adds to one income category in a month (a split: its lines there).
+pub async fn category_lines(db: &mut PgConnection, category_id: i64, month: NaiveDate) -> sqlx::Result<HashMap<Uuid, i64>> {
+    let rows: Vec<(Uuid, i64)> =
+        sqlx::query_as(&format!("SELECT t.id, sum(coalesce(s.amount_cents, t.amount_cents))::bigint {INCOME_LINES} AND c.id = $3 GROUP BY 1"))
+            .bind(month)
+            .bind(month_end(month))
+            .bind(category_id)
+            .fetch_all(db)
+            .await?;
+    Ok(rows.into_iter().collect())
+}
+
+/// One category's income for each of the n months ending at end_month (oldest first).
+pub async fn category_totals(db: &mut PgConnection, category_id: i64, end_month: NaiveDate, n: i32) -> sqlx::Result<Vec<(NaiveDate, i64)>> {
+    let start = add_months(end_month, -(n - 1));
+    let by: HashMap<String, i64> = sqlx::query_as::<_, (String, i64)>(&format!(
+        "SELECT to_char(t.posted_date, 'YYYY-MM'), sum(coalesce(s.amount_cents, t.amount_cents))::bigint {INCOME_LINES} AND c.id = $3 GROUP BY 1"
+    ))
+    .bind(start)
+    .bind(month_end(end_month))
+    .bind(category_id)
+    .fetch_all(db)
+    .await?
+    .into_iter()
+    .collect();
+    Ok((0..n).map(|i| add_months(start, i)).map(|m| (m, by.get(&month_key(m)).copied().unwrap_or(0))).collect())
+}
+
+/// Who paid into one income category in a month: (payee, cents, deposits), largest first.
+pub async fn category_payers(db: &mut PgConnection, category_id: i64, month: NaiveDate) -> sqlx::Result<Vec<(String, i64, i64)>> {
+    sqlx::query_as(&format!(
+        "SELECT t.payee_normalized, sum(coalesce(s.amount_cents, t.amount_cents))::bigint, count(DISTINCT t.id) {INCOME_LINES} AND c.id = $3
+         GROUP BY 1 ORDER BY 2 DESC LIMIT 50"
+    ))
+    .bind(month)
+    .bind(month_end(month))
+    .bind(category_id)
+    .fetch_all(db)
+    .await
+}
+
 /// Income per month, split into paychecks, interest, dividends and other.
 /// Counts income and interest from accounts you have not hidden. Refunds
 /// and transfers are never income. A split counts each line's category.
@@ -115,7 +177,7 @@ pub async fn monthly(db: &mut PgConnection, end_month: NaiveDate, n: i32) -> sql
             (month_key(m), MonthIncome { month: m, ..Default::default() })
         })
         .collect();
-    let rows: Vec<(String, String, i64)> = sqlx::query_as(
+    let rows: Vec<(String, String, i64)> = sqlx::query_as(&format!(
         "SELECT to_char(t.posted_date, 'YYYY-MM') AS month,
            CASE
              WHEN t.kind = 'interest' OR c.key = 'interest' THEN 'interest'
@@ -126,17 +188,9 @@ pub async fn monthly(db: &mut PgConnection, end_month: NaiveDate, n: i32) -> sql
              ELSE 'other'
            END AS bucket,
            sum(coalesce(s.amount_cents, t.amount_cents))::bigint AS cents
-         FROM transactions t
-         JOIN accounts a ON a.id = t.account_id
-         LEFT JOIN transaction_splits s ON s.transaction_id = t.id
-         LEFT JOIN categories c ON c.id = coalesce(s.category_id, t.category_id)
-         WHERE NOT a.hidden
-           -- A split deposit counts its income lines, whatever the rest of it was.
-           AND (CASE WHEN s.transaction_id IS NULL THEN t.kind IN ('income', 'interest') AND coalesce(c.kind, 'income') = 'income'
-                ELSE c.kind = 'income' AND t.amount_cents > 0 END)
-           AND t.posted_date BETWEEN $1 AND $2
-         GROUP BY 1, 2",
-    )
+         {INCOME_LINES}
+         GROUP BY 1, 2"
+    ))
     .bind(start)
     .bind(month_end(end_month))
     .fetch_all(db)

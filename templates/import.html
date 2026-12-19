@@ -4,7 +4,7 @@
 <p class="muted">For institutions SimpleFIN and Plaid can't reach. Download a CSV from the institution's website, then import it into a manual account. Re-importing overlapping files never creates duplicates.</p>
 
 {% if accounts.is_empty() %}
-  <section class="card"><p class="muted">First add a manual account (type Loan for a student loan, HSA for an HSA) on <a href="/accounts">Accounts</a>.</p></section>
+  <section class="card"><p class="muted">First add a manual account (type Loan for a student loan, HSA for an HSA) on <a href="/accounts">Accounts</a></p></section>
 {% else %}
   <form method="post" action="/settings/import/inspect" enctype="multipart/form-data" class="card form-grid">
     <label class="field"><span>Account</span>

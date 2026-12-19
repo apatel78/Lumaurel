@@ -82,6 +82,11 @@ pub fn esc(s: &str) -> String {
     out
 }
 
+/// Several messages as one, ". " between them and no period at the end.
+pub fn sentences<S: AsRef<str>>(parts: &[S]) -> String {
+    parts.iter().map(|p| p.as_ref().trim().trim_end_matches('.')).filter(|p| !p.is_empty()).collect::<Vec<_>>().join(". ")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

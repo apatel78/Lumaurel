@@ -13,7 +13,7 @@ function costGain(o: Overview) {
   if (!known.length) return null
   const value = known.reduce((s, x) => s + x.value_cents, 0)
   const cost = known.reduce((s, x) => s + (x.cost_basis_cents ?? 0), 0)
-  return { gain: value - cost, rate: cost ? (value - cost) / cost : 0 }
+  return { gain: value - cost, cost, rate: cost ? (value - cost) / cost : 0 }
 }
 
 /** "3 cards · 1 loan": the debts with something owed. */
@@ -99,7 +99,7 @@ export function NetWorthCard({ o }: { o: Overview }) {
         </div>
       </div>
       <AreaChart points={points} label={label} />
-      <p className="note">Cash and card history is worked back from transactions; investment history fills in as daily syncs run.</p>
+      <p className="note">Cash and card history is worked back from transactions; investment history fills in as daily syncs run</p>
     </section>
   )
 }
@@ -137,7 +137,7 @@ export function MonthCard({ o }: { o: Overview }) {
       </div>
       <div className="meter-list">
         <div className="section-label">{withLimits.length ? "Soft limits" : "Top categories"}</div>
-        {rows.length === 0 && <div className="muted" style={{ fontSize: 13 }}>Nothing spent yet this month.</div>}
+        {rows.length === 0 && <div className="muted" style={{ fontSize: 13 }}>Nothing spent yet this month</div>}
         {rows.map((c) => {
           const cat = c.category_id != null ? cats.get(c.category_id) : undefined
           const limit = c.limit_cents
@@ -194,7 +194,7 @@ export function InvestmentsCard({ o }: { o: Overview }) {
         </span>
         {gain && (
           <span className={gain.gain >= 0 ? "good" : "bad"} style={{ fontSize: 13 }}>
-            {signed(gain.gain, dollars)} ({pct(gain.rate)}) over cost basis
+            {signed(gain.gain, dollars)} ({pct(gain.rate)}) on {dollars(gain.cost)} with a known cost
           </span>
         )}
       </div>
@@ -210,7 +210,7 @@ export function InvestmentsCard({ o }: { o: Overview }) {
           <li key={p.type}>
             <span className="sw" style={{ background: p.color }} />
             <span className="grow">
-              {securityTypeLabel(p.type)} <span style={{ color: "var(--faint)" }}>{symbols(p.type)}</span>
+              {securityTypeLabel(p.type)} <span className="muted">{securityTypeLabel(p.type) === "Cash" ? "uninvested" : symbols(p.type)}</span>
             </span>
             <span className="num">{dollars(p.value_cents)}</span>
           </li>
@@ -230,7 +230,7 @@ export function UpcomingCard({ o }: { o: Overview }) {
           Next 30 days · Manage
         </a>
       </div>
-      {o.upcoming.length === 0 && <div className="muted" style={{ fontSize: 13, padding: "8px 0" }}>No regular bills or deposits yet. Add them on the Recurring page.</div>}
+      {o.upcoming.length === 0 && <div className="muted" style={{ fontSize: 13, padding: "8px 0" }}>No regular bills or deposits yet. Add them on the Recurring page</div>}
       <ul className="up-list">
         {o.upcoming.map((u, i) => {
           const d = parseDate(u.date)
@@ -244,7 +244,7 @@ export function UpcomingCard({ o }: { o: Overview }) {
               <div className="what">
                 <div className="t">{u.name}</div>
                 <div className="s">
-                  {cat?.name ?? "Uncategorized"} · {u.confirmed ? "scheduled" : <a href="#/recurring">guess, confirm?</a>}
+                  {cat?.name ?? "Uncategorized"} · {u.confirmed ? "scheduled" : <a href="#/recurring">not confirmed</a>}
                 </div>
               </div>
               <div className={`amt num ${u.amount_cents > 0 ? "good" : ""}`}>{signed(u.amount_cents, money)}</div>

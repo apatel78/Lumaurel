@@ -26,6 +26,7 @@ function TripForm({ initial, onSave, onCancel, submit }: { initial?: Partial<Tri
   return (
     <form
       className="form-grid"
+      onKeyDown={(e) => e.key === "Escape" && onCancel?.()}
       onSubmit={async (e) => {
         e.preventDefault()
         const ok = await onSave({ name, start_date: start || undefined, end_date: end || undefined, note: note || undefined })
@@ -39,7 +40,7 @@ function TripForm({ initial, onSave, onCancel, submit }: { initial?: Partial<Tri
     >
       <label>
         Name
-        <input className="input" required maxLength={100} placeholder="Austin long weekend" value={name} onChange={(e) => setName(e.target.value)} />
+        <input className="input" autoFocus={!initial} required maxLength={100} placeholder="Austin long weekend" value={name} onChange={(e) => setName(e.target.value)} />
       </label>
       <label>
         From
@@ -78,7 +79,7 @@ export function TripsPage({ o, version, run }: PageProps) {
       <header className="head">
         <div className="head-left">
           <h1>Trips</h1>
-          <span className="muted">Group the spending from a trip to see what it really cost.</span>
+          <span className="muted">Group the spending from a trip to see what it really cost</span>
         </div>
         <div className="head-right">
           <button className="btn-accent" onClick={() => setAdding((a) => !a)}>
@@ -101,7 +102,7 @@ export function TripsPage({ o, version, run }: PageProps) {
           <p className="hint">Give it dates and the trip page will suggest the transactions from those days. You can also select transactions anywhere and choose “Add to trip”.</p>
         </section>
       )}
-      {trips && trips.length === 0 && !adding && <div className="card empty">No trips yet. Make one, then add the flights, hotel and dinners to it.</div>}
+      {trips && trips.length === 0 && !adding && <div className="card empty">No trips yet. Make one, then add the flights, hotel and dinners to it</div>}
       <div className="trip-grid">
         {trips?.map((t) => (
           <a key={t.id} className="card trip-card" href={`#/trips/${t.id}`}>
@@ -201,7 +202,7 @@ export function TripPage({ id, o, version, run }: PageProps & { id: number }) {
           <button
             className="btn-ghost bad"
             onClick={async () => {
-              if (!(await confirmDialog(`Delete “${t.name}”? Its transactions stay in your history.`, { confirm: "Delete" }))) return
+              if (!(await confirmDialog(`Delete “${t.name}”? Its transactions stay in your history`, { confirm: "Delete" }))) return
               setDeleted(true)
               if (await run(api.deleteTrip(t.id))) location.hash = "#/trips"
               else setDeleted(false)
@@ -269,7 +270,7 @@ export function TripPage({ id, o, version, run }: PageProps & { id: number }) {
             )}
           />
         ) : (
-          <div className="empty">Nothing here yet. Pick from the suggestions below, or select transactions anywhere and choose “Add to trip”.</div>
+          <div className="empty">Nothing here yet. Pick from the suggestions below, or select transactions anywhere and choose “Add to trip”</div>
         )}
       </section>
 
@@ -279,7 +280,7 @@ export function TripPage({ id, o, version, run }: PageProps & { id: number }) {
             <div>
               <h2>From the same days</h2>
               <div className="muted" style={{ fontSize: 13 }}>
-                Spending between a day before and a day after the trip that isn't in any trip yet.
+                Spending between a day before and a day after the trip that isn't in any trip yet
               </div>
             </div>
             <div>

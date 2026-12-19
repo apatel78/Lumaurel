@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react"
+import { useEffect, useMemo, useState } from "react"
 import { compact, parseDate } from "../format"
 
 type Point = [string, number]
@@ -22,9 +22,8 @@ export function Sparkline({ points, width = 84, height = 28 }: { points: Point[]
   )
 }
 
-const W = 670
 const H = 232
-const PAD = { l: 44, r: 20, t: 24, b: 28 }
+const PAD = { l: 52, r: 20, t: 24, b: 28 }
 
 function niceTicks(min: number, max: number, count = 3) {
   const span = max - min || Math.abs(max) || 1
@@ -41,6 +40,15 @@ function niceTicks(min: number, max: number, count = 3) {
 /** Net worth over time with axis, month labels and a hover readout. */
 export function AreaChart({ points, label }: { points: Point[]; label: string }) {
   const [hover, setHover] = useState<number | null>(null)
+  // Drawn at the width it's shown, so the labels stay the same size on a phone.
+  const [svg, setSvg] = useState<SVGSVGElement | null>(null)
+  const [W, setW] = useState(670)
+  useEffect(() => {
+    if (!svg || typeof ResizeObserver === "undefined") return
+    const ro = new ResizeObserver(([e]) => e.contentRect.width > 0 && setW(Math.round(e.contentRect.width)))
+    ro.observe(svg)
+    return () => ro.disconnect()
+  }, [svg])
   const g = useMemo(() => {
     if (points.length < 2) return null
     const vals = points.map((p) => p[1])
@@ -60,11 +68,11 @@ export function AreaChart({ points, label }: { points: Point[]; label: string })
         marks.push({ i, text: days > 70 ? d.toLocaleDateString("en-US", { month: "short" }) : d.toLocaleDateString("en-US", { month: "short", day: "numeric" }) })
       }
     })
-    const every = Math.ceil(marks.length / 12)
+    const every = Math.ceil(marks.length / Math.max(3, Math.min(12, Math.floor(W / 55))))
     return { ticks, x, y, line, area, marks: marks.filter((_, k) => k % every === 0) }
-  }, [points])
+  }, [points, W])
 
-  if (!g) return <div className="empty">Not enough history yet.</div>
+  if (!g) return <div className="empty">Not enough history yet</div>
   const last = points[points.length - 1]
   const h = hover ?? points.length - 1
   const hp = points[h]
@@ -78,6 +86,15 @@ export function AreaChart({ points, label }: { points: Point[]; label: string })
 
   return (
     <svg
+      ref={setSvg}
+      tabIndex={0}
+      onKeyDown={(e) => {
+        const by = e.key === "ArrowLeft" ? -1 : e.key === "ArrowRight" ? 1 : 0
+        if (!by) return
+        e.preventDefault()
+        setHover(Math.max(0, Math.min(points.length - 1, h + by)))
+      }}
+      onBlur={() => setHover(null)}
       viewBox={`0 0 ${W} ${H}`}
       role="img"
       aria-label={label}
@@ -96,7 +113,7 @@ export function AreaChart({ points, label }: { points: Point[]; label: string })
           <line key={t} x1={PAD.l} x2={W - PAD.r} y1={g.y(t)} y2={g.y(t)} />
         ))}
       </g>
-      <g fontSize="11" style={{ fill: "var(--muted)" }} textAnchor="end">
+      <g fontSize="12" style={{ fill: "var(--muted)" }} textAnchor="end">
         {g.ticks.map((t) => (
           <text key={t} x={PAD.l - 8} y={g.y(t) + 4}>
             {compact(t).replace("$", "")}
@@ -105,7 +122,7 @@ export function AreaChart({ points, label }: { points: Point[]; label: string })
       </g>
       <path d={g.area} fill="url(#nwfill)" />
       <path d={g.line} fill="none" style={{ stroke: "var(--chart-line)" }} strokeWidth="2" strokeLinejoin="round" strokeLinecap="round" />
-      <g fontSize="11" style={{ fill: "var(--muted)" }} textAnchor="middle">
+      <g fontSize="12" style={{ fill: "var(--muted)" }} textAnchor="middle">
         {g.marks.map((m) => (
           <text key={m.i} x={g.x(m.i)} y={H - 8}>
             {m.text}

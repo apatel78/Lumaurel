@@ -19,7 +19,7 @@ use crate::money;
 
 static RATE_LIMIT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)rate.?limit|too many requests|quota").unwrap());
 const KNOWN_CODES: [&str; 5] = ["gen.api", "gen.auth", "con.auth", "act.failed", "act.missingdata"];
-pub const BAD_TOKEN: &str = "That does not look like a SimpleFIN setup token.";
+pub const BAD_TOKEN: &str = "That does not look like a SimpleFIN setup token";
 
 pub struct Access {
     pub base: String,
@@ -49,10 +49,10 @@ pub fn decode_setup_token(token: &str) -> Result<url::Url, String> {
         return Err(BAD_TOKEN.into());
     }
     if url.scheme() != "https" {
-        return Err("The setup token must point to an https address.".into());
+        return Err("The setup token must point to an https address".into());
     }
     if !url.host_str().is_some_and(allowed_host) || url.port().is_some_and(|p| p != 443) {
-        return Err("This doesn't look like a SimpleFIN setup token (it points somewhere other than simplefin.org).".into());
+        return Err("This doesn't look like a SimpleFIN setup token (it points somewhere other than simplefin.org)".into());
     }
     Ok(url)
 }
@@ -89,7 +89,7 @@ pub async fn claim_setup_token(token: &str, http: &dyn Http) -> Result<String, P
     let res = http.call("POST", claim.as_str(), vec![], Some(String::new()), Duration::from_secs(30)).await?;
     if res.status == 403 {
         return Err(ProviderError::with_status(
-            "SimpleFIN says this token does not exist or was already claimed. Create a new token in SimpleFIN and try again; if you did not claim it yourself, revoke it there.",
+            "SimpleFIN says this token does not exist or was already claimed. Create a new token in SimpleFIN and try again; if you did not claim it yourself, revoke it there",
             ErrorKind::Auth,
             403,
         ));
@@ -131,13 +131,13 @@ impl Provider for SimpleFin {
         match res.status {
             403 => {
                 return Err(ProviderError::with_status(
-                    "SimpleFIN rejected the saved access. Reconnect SimpleFIN on More → Connections.",
+                    "SimpleFIN rejected the saved access. Reconnect SimpleFIN on More → Connections",
                     ErrorKind::Auth,
                     403,
                 ));
             }
-            402 => return Err(ProviderError::with_status("SimpleFIN says payment is required for your account.", ErrorKind::Payment, 402)),
-            429 => return Err(ProviderError::with_status("SimpleFIN rate limit reached.", ErrorKind::RateLimit, 429)),
+            402 => return Err(ProviderError::with_status("SimpleFIN says payment is required for your account", ErrorKind::Payment, 402)),
+            429 => return Err(ProviderError::with_status("SimpleFIN rate limit reached", ErrorKind::RateLimit, 429)),
             s if !(200..300).contains(&s) => {
                 return Err(ProviderError::with_status(format!("SimpleFIN returned an error ({s})"), ErrorKind::Network, s));
             }

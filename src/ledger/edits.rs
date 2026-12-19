@@ -68,7 +68,7 @@ pub async fn set_category(db: &mut PgConnection, ids: &[Uuid], category_id: i64,
         sqlx::query("UPDATE transactions SET category_id = $2, category_locked = true, kind = $3, transfer_group_id = $4, updated_at = now() WHERE id = $1")
             .bind(id)
             .bind(cat.id)
-            .bind(engine::derive_kind(Some(&cat), *amount, account_type))
+            .bind(engine::derive_kind(Some(&cat), *amount, account_type, ""))
             .bind(if cat.kind == "transfer" { *group } else { None })
             .execute(&mut *db)
             .await?;

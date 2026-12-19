@@ -40,8 +40,8 @@ pub async fn set_limit(State(st): State<AppState>, ctx: Ctx, Form(f): Form<Limit
     };
     spending::set_limit(&mut conn, c.id, month, cents).await?;
     let msg = match cents {
-        Some(v) => format!("{}: {} a month from {} on.", c.name, money::format(v), ui::month_label(month)),
-        None => format!("Removed the {} limit from {} on.", c.name, ui::month_label(month)),
+        Some(v) => format!("{}: {} a month from {} on", c.name, money::format(v), ui::month_label(month)),
+        None => format!("Removed the {} limit from {} on", c.name, ui::month_label(month)),
     };
     Ok(ctx.redirect_notice(&back, &msg))
 }
@@ -60,7 +60,7 @@ pub async fn confirm(State(st): State<AppState>, ctx: Ctx, Path(id): Path<i64>, 
     match sources::confirm(&mut tx, id, f.category_id.and_then(|c| c.parse().ok())).await {
         Ok(()) => {
             tx.commit().await?;
-            Ok(ctx.redirect_notice("/income", &format!("Confirmed. Deposits from {name} are now tagged automatically.")))
+            Ok(ctx.redirect_notice("/income", &format!("Confirmed. Deposits from {name} are now tagged automatically")))
         }
         Err(e) => Ok(ctx.redirect_alert("/income", &e)),
     }
@@ -71,11 +71,11 @@ pub async fn dismiss(State(st): State<AppState>, ctx: Ctx, Path(id): Path<i64>) 
     let name: String = sqlx::query_scalar("SELECT name FROM income_sources WHERE id = $1").bind(id).fetch_optional(&mut *tx).await?.or_404()?;
     sources::dismiss(&mut tx, id).await?;
     tx.commit().await?;
-    Ok(ctx.redirect_notice("/income", &format!("Dismissed {name}.")))
+    Ok(ctx.redirect_notice("/income", &format!("Dismissed {name}")))
 }
 
 pub async fn detect_income(State(st): State<AppState>, ctx: Ctx) -> Res {
     let mut conn = st.db.acquire().await?;
     let found = sources::refresh(&mut conn, ctx.today).await?;
-    Ok(ctx.redirect_notice("/income", &format!("Checked your deposits: {} found.", pluralize(found, "regular payer"))))
+    Ok(ctx.redirect_notice("/income", &format!("Checked your deposits: {} found", pluralize(found, "regular payer"))))
 }

@@ -3,9 +3,7 @@ import type { Category } from "./api"
 const whole = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 0 })
 const exact = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", minimumFractionDigits: 2 })
 
-// Demo mode: every dollar amount and percentage prints as dots, so you can show
-// the app to someone without showing your money. Shared with the server pages
-// (static/app.js) through localStorage.
+// Demo mode: the server answers from a separate set of made-up data (src/demo.rs).
 export const DEMO_KEY = "lumaurel-demo"
 let demo = typeof localStorage !== "undefined" && localStorage.getItem(DEMO_KEY) === "1"
 export const isDemo = () => demo
@@ -13,28 +11,27 @@ export function setDemo(on: boolean) {
   demo = on
   if (on) localStorage.setItem(DEMO_KEY, "1")
   else localStorage.removeItem(DEMO_KEY)
-  // The server pages read this cookie so they render with amounts hidden.
+  // The server reads this cookie to decide which data to answer with.
   document.cookie = `lumaurel_demo=${on ? "1" : "0"}; path=/; max-age=${on ? 31536000 : 0}; SameSite=Lax${location.protocol === "https:" ? "; Secure" : ""}`
   document.documentElement.classList.toggle("demo-mode", on)
 }
 if (typeof document !== "undefined") document.documentElement.classList.toggle("demo-mode", demo)
-const DOTS = "••••"
-
 /** $1,234 */
-export const dollars = (cents: number) => (demo ? `$${DOTS}` : whole.format(Math.round(cents / 100)))
+export const dollars = (cents: number) => whole.format(Math.round(cents / 100) || 0) // never "-$0"
 /** $1,234.56 */
-export const money = (cents: number) => (demo ? `$${DOTS}.••` : exact.format(cents / 100))
+export const money = (cents: number) => exact.format(cents / 100)
 /** +$1,234.56 / −$1,234.56 (true minus sign) */
 export const signed = (cents: number, fmt = money) => (cents < 0 ? "−" : "+") + fmt(Math.abs(cents))
 /** $117.9K */
 export const compact = (cents: number) => {
-  if (demo) return "$••"
   const v = cents / 100
   if (Math.abs(v) >= 1_000_000) return `$${(v / 1_000_000).toFixed(2)}M`
   if (Math.abs(v) >= 1000) return `$${(v / 1000).toFixed(1)}K`
   return `$${Math.round(v)}`
 }
-export const pct = (r: number) => (demo ? "••%" : `${r >= 0 ? "+" : "−"}${Math.abs(r * 100).toFixed(1)}%`)
+export const pct = (r: number) => `${r >= 0 ? "+" : "−"}${Math.abs(r * 100).toFixed(1)}%`
+export const price = (cents: number) => exact.format(cents / 100)
+export const shares = (n: number) => n.toLocaleString("en-US", { maximumFractionDigits: 4 })
 /** Dollars for an <input>: 1234.5 → "1234.50". */
 export const toInput = (cents: number | null | undefined) => (cents == null ? "" : (Math.abs(cents) / 100).toFixed(2))
 

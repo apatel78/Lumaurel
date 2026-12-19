@@ -1,7 +1,10 @@
 import type { Account } from "../api"
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import { getTheme, setTheme, type Theme } from "../theme"
 import { IBank, IEye, IIncome, IList, IOverview, IPie, IPlane, ISettings, ISync, ITrend, IMoon, ISun, Logo } from "./Icons"
+
+/** The four that stay on a phone's bottom bar; the rest are under More. */
+const PHONE = ["", "transactions", "spending", "accounts"]
 
 const NAV: { href: string; page: string; also?: string[]; label: string; icon: (p: { size?: number }) => React.ReactElement; badge?: boolean }[] = [
   { href: "#/", page: "", label: "Overview", icon: IOverview },
@@ -32,8 +35,17 @@ export function Sidebar({ page, accounts, uncategorized, lastSync, syncing, onSy
   const nextTheme: Theme = theme === "light" ? "dark" : "light"
   const stale = accounts.filter((a) => a.stale).length
   const institutions = new Set(accounts.map((a) => a.institution ?? a.name)).size
+  const [more, setMore] = useState(false)
+  useEffect(() => setMore(false), [page])
+  useEffect(() => {
+    if (!more) return
+    const esc = (e: KeyboardEvent) => e.key === "Escape" && setMore(false)
+    window.addEventListener("keydown", esc)
+    return () => window.removeEventListener("keydown", esc)
+  }, [more])
+  const inMore = NAV.some((n) => !PHONE.includes(n.page) && (n.page === page || n.also?.includes(page)))
   return (
-    <aside className="side">
+    <aside className={more ? "side more" : "side"}>
       <div className="brand">
         <Logo />
         <span className="grow">Lumaurel</span>
@@ -50,22 +62,29 @@ export function Sidebar({ page, accounts, uncategorized, lastSync, syncing, onSy
           {theme === "light" ? <IMoon /> : <ISun />}
         </button>
       </div>
+      {more && <div className="more-scrim" onClick={() => setMore(false)} />}
+      <div className="side-menu">
       <nav className="nav" aria-label="Main">
         {NAV.map(({ href, page: p, also, label, icon: Icon, badge }) => (
-          <a key={href} href={base + href} className="nv" aria-current={p === page || also?.includes(page) ? "page" : undefined}>
+          <a key={href} href={base + href} className={PHONE.includes(p) ? "nv" : "nv extra"} onClick={() => setMore(false)} aria-current={p === page || also?.includes(page) ? "page" : undefined}>
             <Icon />
             <span className="grow">{label}</span>
             {badge && uncategorized > 0 && <span className="badge">{uncategorized}</span>}
           </a>
         ))}
+        <button type="button" className={inMore ? "nv more-btn here" : "nv more-btn"} aria-expanded={more} onClick={() => setMore((m) => !m)}>
+          <span className="dots" aria-hidden="true">⋯</span>
+          <span className="grow">More</span>
+          {stale > 0 && <span className="dot warn-dot" />}
+        </button>
       </nav>
 
       <div className="sync">
-        <label className="demo-toggle" title="Hide every amount so you can show the app to someone (⌘⇧H)">
+        <label className="demo-toggle" title="Show made-up amounts so you can show the app to someone (⌘⇧H)">
           <IEye />
           <span className="grow">Demo mode</span>
           <span className="switch">
-            <input type="checkbox" role="switch" aria-label="Demo mode: hide amounts" checked={demo} onChange={onToggleDemo} />
+            <input type="checkbox" role="switch" aria-label="Demo mode: made-up amounts" checked={demo} onChange={onToggleDemo} />
             <span />
           </span>
         </label>
@@ -80,6 +99,7 @@ export function Sidebar({ page, accounts, uncategorized, lastSync, syncing, onSy
           <ISync />
           {syncing ? "Syncing…" : "Sync now"}
         </button>
+      </div>
       </div>
     </aside>
   )

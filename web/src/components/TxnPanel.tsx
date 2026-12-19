@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { api, type Category, type Trip, type Txn } from "../api"
 import { longDate, money, signed } from "../format"
 import { SplitEditor } from "./SplitEditor"
@@ -29,14 +29,33 @@ export function TxnPanel({ t, categories, trips, onClose, run }: Props) {
     return () => window.removeEventListener("keydown", onKey)
   }, [onClose])
 
+  // A modal dialog keeps the keyboard inside, and hands focus back to the row on close.
+  const box = useRef<HTMLDialogElement>(null)
+  useEffect(() => {
+    const d = box.current!
+    if (d.showModal) d.showModal()
+    else d.setAttribute("open", "")
+    d.focus()
+    return () => d.close?.()
+  }, [])
+
   const changed = name.trim() !== t.title
   const renamed = t.display_name != null
   const aliased = t.alias != null
 
   return (
-    <>
-      <div className="scrim" onClick={onClose} />
-      <aside className="panel" role="dialog" aria-label={`Edit ${t.title}`}>
+    <dialog
+      ref={box}
+      className="panel"
+      tabIndex={-1}
+      aria-label={`Edit ${t.title}`}
+      onCancel={(e) => {
+        e.preventDefault()
+        onClose()
+      }}
+      // A click on the dimmed page beside the panel closes it.
+      onClick={(e) => e.target === e.currentTarget && e.clientX < e.currentTarget.getBoundingClientRect().left && onClose()}
+    >
         <div className="panel-head">
           <div>
             <div className="muted" style={{ fontSize: 12 }}>
@@ -53,15 +72,21 @@ export function TxnPanel({ t, categories, trips, onClose, run }: Props) {
           Bank text: {t.description}
         </div>
 
-        <section className="panel-sec">
+        <form
+          className="panel-sec"
+          onSubmit={(e) => {
+            e.preventDefault()
+            if (changed && name.trim()) run(api.rename(t.id, name, "one"))
+          }}
+        >
           <h3>Name</h3>
           <input className="input" aria-label="Name" value={name} maxLength={100} onChange={(e) => setName(e.target.value)} />
           <div className="btn-row">
-            <button className="btn-accent" disabled={!changed || !name.trim()} onClick={() => run(api.rename(t.id, name, "one"))}>
+            <button className="btn-accent" disabled={!changed || !name.trim()}>
               Rename this one
             </button>
             {t.merchant && (
-              <button className="btn-outline" disabled={!name.trim() || name.trim() === t.alias} onClick={() => run(api.rename(t.id, name, "merchant"))}>
+              <button type="button" className="btn-outline" disabled={(!changed && !renamed) || !name.trim() || name.trim() === t.alias} onClick={() => run(api.rename(t.id, name, "merchant"))}>
                 Rename every “{merchant}”
               </button>
             )}
@@ -69,12 +94,12 @@ export function TxnPanel({ t, categories, trips, onClose, run }: Props) {
           {(renamed || aliased) && (
             <div className="hint">
               {renamed ? "You renamed this one. " : `Every ${merchant} transaction shows as “${t.alias}”. `}
-              <button className="link-btn" onClick={() => run(api.rename(t.id, "", renamed ? "one" : "merchant"))}>
+              <button type="button" className="link-btn" onClick={() => run(api.rename(t.id, "", renamed ? "one" : "merchant"))}>
                 Use the bank's name
               </button>
             </div>
           )}
-        </section>
+        </form>
 
         <section className="panel-sec">
           <h3>Category</h3>
@@ -154,7 +179,15 @@ export function TxnPanel({ t, categories, trips, onClose, run }: Props) {
             <div>{t.note}</div>
           </section>
         )}
-      </aside>
-    </>
+    </dialog>
   )
+}
+
+/** The panel for a row on a page that doesn't keep its own list of trips. */
+export function RowPanel(props: Omit<Parameters<typeof TxnPanel>[0], "trips">) {
+  const [trips, setTrips] = useState<Trip[]>([])
+  useEffect(() => {
+    api.trips().then((x) => setTrips(x.trips), () => {})
+  }, [])
+  return <TxnPanel {...props} trips={trips} />
 }

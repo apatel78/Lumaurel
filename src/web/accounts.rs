@@ -74,7 +74,7 @@ pub async fn create(State(st): State<AppState>, ctx: Ctx, Form(f): Form<NewAccou
     .await?;
     record_balance(&mut tx, id, &t, cents.unwrap(), date.unwrap()).await?;
     tx.commit().await?;
-    Ok(ctx.redirect_notice(&format!("/accounts/{id}"), &format!("Added {name}.")))
+    Ok(ctx.redirect_notice(&format!("/accounts/{id}"), &format!("Added {name}")))
 }
 
 #[derive(Deserialize)]
@@ -97,7 +97,7 @@ pub async fn update(State(st): State<AppState>, ctx: Ctx, Path(id): Path<Uuid>, 
     let display = if name.is_empty() || name == a.source_name { None } else { Some(name) };
     let hidden = f.hidden.as_deref() == Some("1");
     if a.duplicate_of.is_some() && !hidden {
-        return Ok(ctx.redirect_alert(&to, "This is a second copy of another account, so it stays hidden to avoid counting it twice. Use \"Count this copy instead\" or \"Not a duplicate\" on the Accounts page."));
+        return Ok(ctx.redirect_alert(&to, "This is a second copy of another account, so it stays hidden to avoid counting it twice. Use \"Count this copy instead\" or \"Not a duplicate\" on the Accounts page"));
     }
     sqlx::query(
         "UPDATE accounts SET display_name = $2, account_type = $3, type_locked = type_locked OR $3 <> account_type, hidden = $4, include_in_spending = $5
@@ -110,7 +110,7 @@ pub async fn update(State(st): State<AppState>, ctx: Ctx, Path(id): Path<Uuid>, 
     .bind(f.include_in_spending.as_deref() == Some("1"))
     .execute(&mut *conn)
     .await?;
-    Ok(ctx.redirect_notice(&to, "Saved."))
+    Ok(ctx.redirect_notice(&to, "Saved"))
 }
 
 #[derive(Deserialize)]
@@ -134,12 +134,12 @@ pub struct Arrangement {
 /// keep their relative order, after the listed ones.
 pub async fn arrange(State(st): State<AppState>, ctx: Ctx, axum::Json(b): axum::Json<Arrangement>) -> Res {
     if b.accounts.is_empty() || b.accounts.len() > 500 {
-        return Ok(ctx.redirect_alert("/accounts", "Nothing to save."));
+        return Ok(ctx.redirect_alert("/accounts", "Nothing to save"));
     }
     let mut seen = std::collections::HashSet::new();
     for a in &b.accounts {
         if !seen.insert(a.id) {
-            return Ok(ctx.redirect_alert("/accounts", "An account was listed twice."));
+            return Ok(ctx.redirect_alert("/accounts", "An account was listed twice"));
         }
         if !ACCOUNT_TYPES.contains(&a.account_type.as_str()) {
             return Ok(ctx.redirect_alert("/accounts", "Unknown account type"));
@@ -164,7 +164,7 @@ pub async fn arrange(State(st): State<AppState>, ctx: Ctx, axum::Json(b): axum::
         .await?
         .rows_affected();
         if n == 0 {
-            return Ok(ctx.redirect_alert("/accounts", "An account no longer exists. Reload and try again."));
+            return Ok(ctx.redirect_alert("/accounts", "An account no longer exists. Reload and try again"));
         }
     }
     let ids: Vec<Uuid> = b.accounts.iter().map(|a| a.id).collect();
@@ -178,7 +178,7 @@ pub async fn arrange(State(st): State<AppState>, ctx: Ctx, axum::Json(b): axum::
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
-    Ok(ctx.redirect_notice("/accounts", "Accounts saved."))
+    Ok(ctx.redirect_notice("/accounts", "Accounts saved"))
 }
 
 /// POST /accounts/{id}/show: bring a hidden account back into the lists and totals.
@@ -186,11 +186,11 @@ pub async fn show(State(st): State<AppState>, ctx: Ctx, Path(id): Path<Uuid>) ->
     let mut conn = st.db.acquire().await?;
     let dup: Option<Option<Uuid>> = sqlx::query_scalar("SELECT duplicate_of FROM accounts WHERE id = $1").bind(id).fetch_optional(&mut *conn).await?;
     match dup {
-        None => Ok(ctx.redirect_alert("/accounts", "That account no longer exists.")),
+        None => Ok(ctx.redirect_alert("/accounts", "That account no longer exists")),
         Some(Some(_)) => Ok(ctx.redirect_alert("/accounts", "This is a second copy of another account, so it stays hidden. Use \"Count this copy instead\" or \"Not a duplicate\".")),
         Some(None) => {
             sqlx::query("UPDATE accounts SET hidden = false WHERE id = $1").bind(id).execute(&mut *conn).await?;
-            Ok(ctx.redirect_notice("/accounts", "Account shown; it counts in totals again."))
+            Ok(ctx.redirect_notice("/accounts", "Account shown; it counts in totals again"))
         }
     }
 }
@@ -200,14 +200,14 @@ pub async fn use_this_copy(State(st): State<AppState>, ctx: Ctx, Path(id): Path<
     let mut tx = st.db.begin().await?;
     let ok = crate::sync::dedupe::swap(&mut tx, id).await?;
     tx.commit().await?;
-    Ok(if ok { ctx.redirect_notice("/accounts", "Now counting this copy; the other one is hidden.") } else { ctx.redirect_alert("/accounts", "That account isn't a duplicate.") })
+    Ok(if ok { ctx.redirect_notice("/accounts", "Now counting this copy; the other one is hidden") } else { ctx.redirect_alert("/accounts", "That account isn't a duplicate") })
 }
 
 /// POST /accounts/{id}/duplicate/separate: they're different accounts after all.
 pub async fn not_a_duplicate(State(st): State<AppState>, ctx: Ctx, Path(id): Path<Uuid>) -> Res {
     let mut conn = st.db.acquire().await?;
     let ok = crate::sync::dedupe::separate(&mut conn, id).await?;
-    Ok(if ok { ctx.redirect_notice("/accounts", "Shown as its own account, and it won't be matched again.") } else { ctx.redirect_alert("/accounts", "That account isn't a duplicate.") })
+    Ok(if ok { ctx.redirect_notice("/accounts", "Shown as its own account, and it won't be matched again") } else { ctx.redirect_alert("/accounts", "That account isn't a duplicate") })
 }
 
 #[derive(Deserialize)]
@@ -229,5 +229,5 @@ pub async fn balances(State(st): State<AppState>, ctx: Ctx, Path(id): Path<Uuid>
     };
     let Some(date) = f.date.as_deref().and_then(parse_iso_date) else { return Ok(ctx.redirect_alert(&to, "Pick a date")) };
     record_balance(&mut conn, id, &a.account_type, cents, date).await?;
-    Ok(ctx.redirect_notice(&to, "Balance saved."))
+    Ok(ctx.redirect_notice(&to, "Balance saved"))
 }

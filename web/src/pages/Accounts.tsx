@@ -4,6 +4,7 @@ import { dollars, longDate, money, shortDate, signed } from "../format"
 import { AreaChart, Sparkline } from "../components/Charts"
 import { Failed, Loading, PageHead, Stat } from "../components/Bits"
 import { CategoryPill } from "../components/Transactions"
+import { RowPanel } from "../components/TxnPanel"
 import type { PageProps } from "./types"
 
 function AddAccount({ types, today, run, onDone }: { types: Data["types"]; today: string; run: PageProps["run"]; onDone: () => void }) {
@@ -17,6 +18,7 @@ function AddAccount({ types, today, run, onDone }: { types: Data["types"]; today
       </p>
       <form
         className="form-grid"
+        onKeyDown={(e) => e.key === "Escape" && onDone()}
         onSubmit={async (e) => {
           e.preventDefault()
           if (await run(api.createAccount(f))) onDone()
@@ -24,7 +26,7 @@ function AddAccount({ types, today, run, onDone }: { types: Data["types"]; today
       >
         <label>
           Name
-          <input className="input" required maxLength={80} placeholder="Direct Loan" value={f.name} onChange={set("name")} />
+          <input className="input" autoFocus required maxLength={80} placeholder="Direct Loan" value={f.name} onChange={set("name")} />
         </label>
         <label>
           Institution
@@ -216,15 +218,15 @@ export function AccountsPage({ version, run }: PageProps) {
           Add manual account
         </button>
       </PageHead>
+      {adding && <AddAccount types={d.types} today={d.today} run={run} onDone={() => setAdding(false)} />}
       <div className="kpis">
         <Stat label="Net worth" value={dollars(assets - owed)} />
         <Stat label="Assets" value={dollars(assets)} tone="good" />
         <Stat label="Owed" value={dollars(owed)} sub="cards and loans" />
         <Stat label="Accounts" value={String(d.groups.reduce((s, g) => s + g.accounts.length, 0))} sub={d.hidden.length ? `${d.hidden.length} hidden` : "none hidden"} />
       </div>
-      {adding && <AddAccount types={d.types} today={d.today} run={run} onDone={() => setAdding(false)} />}
       {editing && <EditAccounts d={d} run={run} onDone={() => setEditing(false)} />}
-      <div className="acct-grid" hidden={editing}>
+      <div className="acct-columns" hidden={editing}>
         {d.groups.map((g) => (
           <section key={g.key} className="card">
             <div className="card-head">
@@ -277,7 +279,7 @@ export function AccountsPage({ version, run }: PageProps) {
           </button>
           {showHidden && (
             <ul className="rec-list">
-              <li className="hint">Hidden accounts don't count toward net worth, spending, income, investments or any other total.</li>
+              <li className="hint">Hidden accounts don't count toward net worth, spending, income, investments or any other total</li>
               {d.hidden.map((a) => (
                 <Row
                   key={a.id}
@@ -302,6 +304,7 @@ export function AccountPage({ id, o, version, run }: PageProps & { id: string })
   const [error, setError] = useState<string | null>(null)
   const [f, setF] = useState<{ display_name: string; account_type: string; hidden: boolean; include_in_spending: boolean } | null>(null)
   const [bal, setBal] = useState({ balance: "", date: "" })
+  const [openId, setOpenId] = useState<string | null>(null)
   useEffect(() => {
     api.account(id).then(
       (x) => {
@@ -316,7 +319,8 @@ export function AccountPage({ id, o, version, run }: PageProps & { id: string })
   if (!d || !f) return <Loading />
   const a = d.account
   const first = d.history[0]?.[1]
-  const change = first != null && a.balance_cents != null ? a.balance_cents - first : null
+  // One day of history can't say anything about change.
+  const change = d.history.length > 1 && first != null && a.balance_cents != null ? a.balance_cents - first : null
   return (
     <>
       <PageHead title={a.name} sub={`${a.institution || "Manual"} · ${a.type_label}`} back={{ href: "#/accounts", label: "Accounts" }}>
@@ -326,14 +330,14 @@ export function AccountPage({ id, o, version, run }: PageProps & { id: string })
       </PageHead>
       <div className="kpis">
         <Stat label={a.group === "credit" || a.group === "loans" ? "Owed" : "Balance"} value={a.balance_cents == null ? "—" : money(a.balance_cents)} sub={a.balance_date ? `as of ${longDate(a.balance_date)}` : "no balance yet"} />
-        <Stat label="Change, last year" value={change == null ? "—" : signed(change, dollars)} sub={first != null ? `from ${dollars(first)}` : undefined} />
+        <Stat label="Change, last year" value={change == null ? "—" : signed(change, dollars)} sub={change != null ? `from ${dollars(first)}` : "Not enough history yet"} />
         <Stat label="Transactions" value={d.txn_count.toLocaleString()} sub={d.oldest ? `since ${longDate(d.oldest)}` : "none yet"} />
         <Stat label="Source" value={a.is_manual ? "Manual" : "Synced"} sub={a.stale ? "No new data in 3+ days" : a.is_manual ? "you enter balances" : "updates on sync"} />
       </div>
       <div className="row">
         <section className="card" style={{ flex: "2 1 520px" }}>
           <h2>Balance history</h2>
-          {d.history.length > 1 ? <AreaChart points={d.history} label={`${a.name} balance history`} /> : <div className="muted">Not enough history yet. It fills in as daily syncs run.</div>}
+          {d.history.length > 1 ? <AreaChart points={d.history} label={`${a.name} balance history`} /> : <div className="empty">Not enough history yet. It fills in as daily syncs run</div>}
         </section>
         <section className="card" style={{ flex: "1 1 320px" }}>
           <h2>Settings</h2>
@@ -401,15 +405,17 @@ export function AccountPage({ id, o, version, run }: PageProps & { id: string })
         <div className="tx-head">
           <h2>Recent transactions</h2>
         </div>
-        <table className="tx">
+        <table className="tx tx-mini">
           <tbody>
             {d.recent.map((t) => (
-              <tr key={t.id}>
+              <tr key={t.id} onClick={() => setOpenId(t.id)}>
                 <td className="muted" style={{ width: 80 }}>
                   {shortDate(t.date)}
                 </td>
                 <td>
-                  <div className="merchant">{t.title}</div>
+                  <div className="merchant">
+                    <button className="link-btn">{t.title}</button>
+                  </div>
                   <div className="raw">{t.description}</div>
                 </td>
                 <td style={{ width: 200 }}>
@@ -422,8 +428,9 @@ export function AccountPage({ id, o, version, run }: PageProps & { id: string })
             ))}
           </tbody>
         </table>
-        {d.recent.length === 0 && <div className="empty">No transactions in this account.</div>}
+        {d.recent.length === 0 && <div className="empty">No transactions in this account</div>}
       </section>
+      {d.recent.some((t) => t.id === openId) && <RowPanel t={d.recent.find((t) => t.id === openId)!} categories={o.categories} run={run} onClose={() => setOpenId(null)} />}
     </>
   )
 }

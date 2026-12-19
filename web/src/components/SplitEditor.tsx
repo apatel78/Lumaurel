@@ -104,7 +104,7 @@ export function SplitEditor({ t, categories, onCancel, run }: Props) {
         + Add a line
       </button>
       <div className={`hint num ${bad || left !== 0 ? "bad" : ""}`} role="status">
-        {bad ? "Each line needs a category and an amount." : few ? "Pick a second category and move some of the amount to it." : left === 0 ? "Adds up exactly." : left > 0 ? `${money(left)} left to assign` : `${money(-left)} too much`}
+        {bad ? "Each line needs a category and an amount" : few ? "Pick a second category and move some of the amount to it" : left === 0 ? "Adds up exactly" : left > 0 ? `${money(left)} left to assign` : `${money(-left)} too much`}
       </div>
       <div className="btn-row">
         <button className="btn-accent" disabled={!ready} onClick={save}>

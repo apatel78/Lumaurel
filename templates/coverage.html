@@ -9,7 +9,7 @@
   {% if institutions.is_empty() %}
   <p>Nothing linked yet. Every institution shows up here on its own once it syncs.</p>
   {% else %}
-  <p><strong>{{ verified }} of {{ institutions.len() }}</strong> institutions verified.</p>
+  <p><strong>{{ verified }} of {{ institutions.len() }}</strong> institutions verified</p>
   {% endif %}
   <p class="muted">Check this right after linking. <em>Verified</em> means every account has a balance from the last {{ crate::web::coverage::STALE_DAYS }} days, card and bank accounts have transactions, and brokerage accounts have holdings. Hidden accounts are left out.</p>
 </section>
@@ -43,18 +43,18 @@
     <tbody>
     {% for a in i.accounts %}
       <tr>
-        <td><a href="/accounts/{{ a.facts.id }}">{{ a.facts.name }}</a><br><small class="muted">{{ crate::models::type_label(a.facts.account_type.as_str()) }}{% if a.facts.has_loan_terms %} · loan terms{% endif %}</small></td>
-        <td>{{ a.facts.source }}<br><small class="muted">synced {{ self.when(a.facts.last_success_at) }}</small></td>
-        <td class="{{ a.balance.css() }}">
+        <td data-label="Account"><a href="/accounts/{{ a.facts.id }}">{{ a.facts.name }}</a><br><small class="muted">{{ crate::models::type_label(a.facts.account_type.as_str()) }}{% if a.facts.has_loan_terms %} · loan terms{% endif %}</small></td>
+        <td data-label="Source">{{ a.facts.source }}<br><small class="muted">synced {{ self.when(a.facts.last_success_at) }}</small></td>
+        <td data-label="Balance" class="{{ a.balance.css() }}">
           {% if let Some(b) = a.facts.balance_cents %}<span class="amount">{{ crate::money::format(**b) }}</span>{% else %}missing{% endif %}
           {% if let Some(d) = a.facts.balance_date %}<br><small class="{% if a.fresh %}muted{% else %}warn{% endif %}">as of {{ d }}</small>{% endif %}
         </td>
-        <td class="{{ a.transactions.css() }}">
+        <td data-label="Transactions" class="{{ a.transactions.css() }}">
           {% if a.facts.txn_count > 0 %}{{ crate::ui::delimit(a.facts.txn_count) }}
             {% if let (Some(f), Some(t)) = (a.facts.first_txn, a.facts.last_txn) %}<br><small class="muted">{{ f }} → {{ t }}</small>{% endif %}
           {% else %}{{ a.transactions.label() }}{% endif %}
         </td>
-        <td class="{{ a.holdings.css() }}">{% if a.facts.holdings > 0 %}{{ a.facts.holdings }}{% else %}{{ a.holdings.label() }}{% endif %}</td>
+        <td data-label="Holdings" class="{{ a.holdings.css() }}">{% if a.facts.holdings > 0 %}{{ a.facts.holdings }}{% else %}{{ a.holdings.label() }}{% endif %}</td>
       </tr>
     {% endfor %}
     </tbody>
@@ -67,7 +67,7 @@
   <h2>Watch for an institution</h2>
   <p class="muted">Institutions show up above on their own once they sync. Add one here only if you're still waiting on it, so it shows as <em>Not linked</em> until it arrives. Capitals, spaces and punctuation don't matter.</p>
   <form method="post" action="/settings/coverage/watch" class="stack">
-    <input name="name" required maxlength="100" placeholder="e.g. Capital One" autocomplete="off" aria-label="Institution name">
+    <input type="text" name="name" required maxlength="100" placeholder="e.g. Capital One" autocomplete="off" aria-label="Institution name">
     <div><button class="btn primary">Watch</button></div>
   </form>
 </section>

@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react"
 import { api, type InvestPage, type LoansPage } from "../api"
-import { ALLOCATION_COLORS, compact, dollars, longDate, money, pct, securityTypeLabel, signed } from "../format"
+import { ALLOCATION_COLORS, compact, dollars, longDate, money, pct, securityTypeLabel, signed, price, shares } from "../format"
 import { AreaChart } from "../components/Charts"
 import { Failed, Loading, MonthBars, PageHead, PERIODS, Stat } from "../components/Bits"
 import type { PageProps } from "./types"
@@ -42,7 +42,7 @@ function Holdings({ d }: { d: InvestPage }) {
     <section className="tx-card">
       <div className="tx-head">
         <h2>Holdings</h2>
-        <div className="alloc" style={{ width: 320 }} role="img" aria-label="Allocation">
+        <div className="alloc" style={{ width: 320, maxWidth: "100%", display: types.length ? undefined : "none" }} role="img" aria-label={`Allocation: ${types.map(([t, v]) => `${securityTypeLabel(t)} ${Math.round((v / total) * 100)}%`).join(", ")}`}>
           {types.map(([t, v], i) => (
             <div key={t} title={securityTypeLabel(t)} style={{ flex: `${v / total} 1 0`, background: ALLOCATION_COLORS[i % ALLOCATION_COLORS.length] }}>
               {v / total > 0.12 ? `${Math.round((v / total) * 100)}%` : ""}
@@ -50,8 +50,18 @@ function Holdings({ d }: { d: InvestPage }) {
           ))}
         </div>
       </div>
+      {types.length > 1 && (
+        <ul className="alloc-key">
+          {types.map(([t, v], i) => (
+            <li key={t}>
+              <span className="sw" style={{ background: ALLOCATION_COLORS[i % ALLOCATION_COLORS.length] }} />
+              {securityTypeLabel(t)} <span className="muted num">{Math.round((v / total) * 100)}%</span>
+            </li>
+          ))}
+        </ul>
+      )}
       <div className="tx-scroll">
-        <table className="tx">
+        <table className="tx tx-hold">
           <thead>
             <tr>
               <th>Holding</th>
@@ -73,8 +83,8 @@ function Holdings({ d }: { d: InvestPage }) {
                   <div className="raw">{h.accounts.join(", ")}</div>
                 </td>
                 <td className="muted">{securityTypeLabel(h.type)}</td>
-                <td className="r num muted">{Number(h.quantity).toLocaleString("en-US", { maximumFractionDigits: 4 })}</td>
-                <td className="r num muted">{h.price_cents != null ? money(h.price_cents) : "—"}</td>
+                <td className="r num muted">{shares(Number(h.quantity))}</td>
+                <td className="r num muted">{h.price_cents != null ? price(h.price_cents) : "—"}</td>
                 <td className="r num">{money(h.value_cents)}</td>
                 <td className={`r num ${h.gain_cents == null ? "muted" : h.gain_cents >= 0 ? "good" : "bad"}`}>{h.gain_cents == null ? "—" : signed(h.gain_cents, dollars)}</td>
                 <td className={`r num ${h.period_change_cents == null ? "muted" : h.period_change_cents >= 0 ? "good" : "bad"}`}>
@@ -84,7 +94,7 @@ function Holdings({ d }: { d: InvestPage }) {
             ))}
           </tbody>
         </table>
-        {d.holdings.length === 0 && <div className="empty">No holdings reported for these accounts.</div>}
+        {d.holdings.length === 0 && <div className="empty">No holdings reported for these accounts</div>}
       </div>
       {!!d.without_holdings?.length && <div className="tx-foot">No holdings detail from: {d.without_holdings.join(", ")}. Their balances still count.</div>}
     </section>
@@ -123,6 +133,7 @@ export function InvestmentsPage({ version }: PageProps) {
   const { d, error, setPeriod, account, setAccount } = useInvest("investments", version)
   if (error) return <Failed error={error} />
   if (!d) return <Loading />
+  const history = d.chart.length > 1
   return (
     <>
       <PageHead title="Investments">
@@ -130,30 +141,31 @@ export function InvestmentsPage({ version }: PageProps) {
         {!d.empty && <PeriodPicker value={d.period.key} onChange={setPeriod} />}
       </PageHead>
       {d.empty ? (
-        <div className="card empty">No investment accounts yet. Connect a brokerage under Settings → Connections.</div>
+        <div className="card empty">No investment accounts yet. Connect a brokerage under Settings → Connections</div>
       ) : (
         <>
           <div className="kpis">
             <Stat label="Value" value={dollars(d.perf!.end_value_cents)} sub={`from ${dollars(d.perf!.start_value_cents)}`} />
-            <Stat label="Market gain" value={signed(d.perf!.gain_cents, dollars)} tone={d.perf!.gain_cents >= 0 ? "good" : "bad"} sub={d.perf!.return_rate != null ? `${pct(d.perf!.return_rate)} return` : "return unknown"} />
-            <Stat label="You added" value={signed(d.perf!.contributions_cents, dollars)} sub="deposits minus withdrawals" />
-            <Stat label="Total change" value={signed(d.perf!.change_cents, dollars)} tone={d.perf!.change_cents >= 0 ? "good" : "bad"} sub={`over ${d.period.key === "ALL" ? "all time" : d.period.key}`} />
+            <Stat label="Market gain" value={history ? signed(d.perf!.gain_cents, dollars) : "—"} tone={!history ? undefined : d.perf!.gain_cents >= 0 ? "good" : "bad"} sub={!history ? "Not enough history yet" : d.perf!.return_rate != null ? `${pct(d.perf!.return_rate)} return` : "return unknown"} />
+            <Stat label="You added" value={history ? signed(d.perf!.contributions_cents, dollars) : "—"} sub="deposits minus withdrawals" />
+            <Stat label="Total change" value={history ? signed(d.perf!.change_cents, dollars) : "—"} tone={!history ? undefined : d.perf!.change_cents >= 0 ? "good" : "bad"} sub={`over ${d.period.key === "ALL" ? "all time" : d.period.key}`} />
           </div>
           <div className="row">
-            <div style={{ flex: "2 1 520px", minWidth: 0, display: "flex", flexDirection: "column" }}>
+            <div className="acct-chart" style={{ flex: "2 1 520px", minWidth: 0, display: "flex", flexDirection: "column" }}>
               <Perf d={d} label={account ? d.accounts.find((a) => a.id === account)?.name ?? "Account" : "All investments"} />
             </div>
-            <section className="card" style={{ flex: "1 1 320px" }}>
+            <section className="card acct-side" style={{ flex: "1 1 320px" }}>
               <h2>Accounts</h2>
+              <div className="acct-scroll">
               <ul className="rec-list">
                 <li className={`rec acct-pick ${!account ? "on" : ""}`}>
-                  <button className="grow link-btn" onClick={() => setAccount(undefined)}>
+                  <button className="grow link-btn" aria-pressed={!account} onClick={() => setAccount(undefined)}>
                     <div className="t">All accounts</div>
                   </button>
                 </li>
                 {d.accounts.map((a) => (
                   <li key={a.id} className={`rec acct-pick ${account === a.id ? "on" : ""}`}>
-                    <button className="grow link-btn" onClick={() => setAccount(a.id)}>
+                    <button className="grow link-btn" aria-pressed={account === a.id} onClick={() => setAccount(a.id)}>
                       <div className="t">{a.name}</div>
                       <div className="s">
                         {a.institution} · {a.type_label}
@@ -161,7 +173,7 @@ export function InvestmentsPage({ version }: PageProps) {
                     </button>
                     <div style={{ textAlign: "right" }}>
                       <div className="num">{a.value_cents != null ? dollars(a.value_cents) : "—"}</div>
-                      {a.gain_cents != null && (
+                      {history && a.gain_cents != null && (
                         <div className={`num ${a.gain_cents >= 0 ? "good" : "bad"}`} style={{ fontSize: 12 }}>
                           {signed(a.gain_cents, dollars)}
                           {a.return_rate != null && ` · ${pct(a.return_rate)}`}
@@ -171,6 +183,7 @@ export function InvestmentsPage({ version }: PageProps) {
                   </li>
                 ))}
               </ul>
+              </div>
             </section>
           </div>
           <Holdings d={d} />
@@ -192,14 +205,14 @@ export function HsaPage({ version }: PageProps) {
         {!d.empty && <PeriodPicker value={d.period.key} onChange={setPeriod} />}
       </PageHead>
       {d.empty || !h ? (
-        <div className="card empty">No HSA account yet. Connect one, or add it by hand on the Accounts page (type “HSA”).</div>
+        <div className="card empty">No HSA account yet. Connect one, or add it by hand on the Accounts page (type “HSA”)</div>
       ) : (
         <>
           <div className="kpis">
             <Stat label="Balance" value={dollars(h.total_cents)} sub={`${dollars(h.invested_cents)} invested · ${dollars(h.cash_cents)} cash`} />
             <Stat label={`Deposits ${h.year}`} value={dollars(h.deposits_ytd_cents)} tone="good" />
             <Stat label={`Withdrawals ${h.year}`} value={dollars(h.withdrawals_ytd_cents)} />
-            <Stat label="Market gain" value={signed(d.perf!.gain_cents, dollars)} tone={d.perf!.gain_cents >= 0 ? "good" : "bad"} sub={d.perf!.return_rate != null ? pct(d.perf!.return_rate) : undefined} />
+            <Stat label="Market gain" value={d.chart.length > 1 ? signed(d.perf!.gain_cents, dollars) : "—"} tone={d.chart.length < 2 ? undefined : d.perf!.gain_cents >= 0 ? "good" : "bad"} sub={d.chart.length < 2 ? "Not enough history yet" : d.perf!.return_rate != null ? pct(d.perf!.return_rate) : undefined} />
           </div>
           <Perf d={d} label="HSA value" />
           <Holdings d={d} />
@@ -223,7 +236,7 @@ export function LoansPage({ version }: PageProps) {
         <Tabs page="loans" />
       </PageHead>
       {d.loans.length === 0 ? (
-        <div className="card empty">No loans yet. Connect your servicer, or add the loan by hand on the Accounts page (type “Loan”).</div>
+        <div className="card empty">No loans yet. Connect your servicer, or add the loan by hand on the Accounts page (type “Loan”)</div>
       ) : (
         <>
           <div className="kpis">
@@ -234,13 +247,13 @@ export function LoansPage({ version }: PageProps) {
           <div className="row">
             <section className="card" style={{ flex: "2 1 480px" }}>
               <h2>Amount owed</h2>
-              {d.owed_series.length > 1 ? <AreaChart points={d.owed_series} label="Amount owed over time" /> : <div className="muted">Not enough balance history yet.</div>}
+              {d.owed_series.length > 1 ? <AreaChart points={d.owed_series} label="Amount owed over time" /> : <div className="empty">Not enough balance history yet</div>}
             </section>
             <section className="card" style={{ flex: "1 1 320px" }}>
               <h2>Payments by month</h2>
               <MonthBars points={d.payments} label="Loan payments by month" color="var(--good)" />
               <p className="note">
-                {d.source === "loan" ? "From the loan accounts' own transactions." : d.source === "category" ? "From payments to your loan servicer." : "No payments found yet."}
+                {d.source === "loan" ? "From the loan accounts' own transactions" : d.source === "category" ? "From payments to your loan servicer" : "No payments found yet"}
               </p>
             </section>
           </div>
