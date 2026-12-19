@@ -88,15 +88,6 @@ pub fn to_decimal(cents: i64) -> String {
     format!("{}{}.{:02}", if cents < 0 { "-" } else { "" }, abs / 100, abs % 100)
 }
 
-/// For form fields: 40000 -> "400", 25050 -> "250.50".
-pub fn to_input(cents: Option<i64>) -> String {
-    match cents {
-        None => String::new(),
-        Some(c) if c % 100 == 0 => (c / 100).to_string(),
-        Some(c) => to_decimal(c),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -124,7 +115,5 @@ mod tests {
         assert!(parse_decimal("1e5").is_err());
         assert_eq!(from_f64(0.1), Ok(10));
         assert_eq!(to_decimal(-123_450), "-1234.50");
-        assert_eq!(to_input(Some(40_000)), "400");
-        assert_eq!(to_input(Some(25_050)), "250.50");
     }
 }

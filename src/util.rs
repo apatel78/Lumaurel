@@ -82,17 +82,6 @@ pub fn esc(s: &str) -> String {
     out
 }
 
-/// Percent-encodes a query value.
-pub fn q(s: &str) -> String {
-    percent_encoding::utf8_percent_encode(s, percent_encoding::NON_ALPHANUMERIC).to_string()
-}
-
-/// Builds "?a=1&b=2" from pairs, skipping empty values.
-pub fn query(pairs: &[(&str, String)]) -> String {
-    let parts: Vec<String> = pairs.iter().filter(|(_, v)| !v.is_empty()).map(|(k, v)| format!("{k}={}", q(v))).collect();
-    if parts.is_empty() { String::new() } else { format!("?{}", parts.join("&")) }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

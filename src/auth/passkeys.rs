@@ -19,7 +19,6 @@ pub const CHALLENGE_SECONDS: i64 = 300;
 #[derive(Clone, Debug, sqlx::FromRow)]
 pub struct PasskeyRow {
     pub id: Uuid,
-    pub credential_id: String,
     pub passkey: Value,
     pub device_label: String,
     pub backed_up: bool,
@@ -28,7 +27,7 @@ pub struct PasskeyRow {
 }
 
 pub async fn all(db: &mut PgConnection) -> sqlx::Result<Vec<PasskeyRow>> {
-    sqlx::query_as("SELECT id, credential_id, passkey, device_label, backed_up, created_at, last_used_at FROM passkeys ORDER BY created_at")
+    sqlx::query_as("SELECT id, passkey, device_label, backed_up, created_at, last_used_at FROM passkeys ORDER BY created_at")
         .fetch_all(db)
         .await
 }
@@ -109,7 +108,7 @@ pub async fn complete_authentication(db: &mut PgConnection, webauthn: &Webauthn,
     let Ok(result) = webauthn.finish_passkey_authentication(&cred, &state) else { return Ok(None) };
     let cid = cred_id_string(result.cred_id().as_ref());
     let row: Option<PasskeyRow> =
-        sqlx::query_as("SELECT id, credential_id, passkey, device_label, backed_up, created_at, last_used_at FROM passkeys WHERE credential_id = $1")
+        sqlx::query_as("SELECT id, passkey, device_label, backed_up, created_at, last_used_at FROM passkeys WHERE credential_id = $1")
             .bind(&cid)
             .fetch_optional(&mut *db)
             .await?;

@@ -1,8 +1,7 @@
 //! Your edits to transactions. Every change locks the transaction's category
-//! so rules never overwrite it, and returns a snapshot that undoes it.
+//! so rules never overwrite it.
 
 use chrono::NaiveDate;
-use serde::{Deserialize, Serialize};
 use sqlx::PgConnection;
 use uuid::Uuid;
 
@@ -20,62 +19,6 @@ pub enum EditError {
 
 fn invalid<T>(m: &str) -> Result<T, EditError> {
     Err(EditError::Invalid(m.into()))
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
-pub struct SplitSnap {
-    pub amount_cents: i64,
-    pub category_id: i64,
-    pub note: Option<String>,
-    pub position: i32,
-}
-
-/// Exactly how a transaction looked before an edit (category, kind, transfer pairing, splits).
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
-pub struct Snap {
-    pub id: Uuid,
-    pub category_id: Option<i64>,
-    pub category_locked: bool,
-    pub kind: String,
-    pub transfer_group_id: Option<Uuid>,
-    pub splits: Vec<SplitSnap>,
-}
-
-pub struct EditResult {
-    pub undo: Vec<Snap>,
-    pub rule_created: bool,
-}
-
-pub async fn snapshot(db: &mut PgConnection, ids: &[Uuid]) -> sqlx::Result<Vec<Snap>> {
-    if ids.is_empty() {
-        return Ok(vec![]);
-    }
-    let rows: Vec<(Uuid, Option<i64>, bool, String, Option<Uuid>)> =
-        sqlx::query_as("SELECT id, category_id, category_locked, kind, transfer_group_id FROM transactions WHERE id = ANY($1)")
-            .bind(ids)
-            .fetch_all(&mut *db)
-            .await?;
-    let splits: Vec<(Uuid, i64, i64, Option<String>, i32)> = sqlx::query_as(
-        "SELECT transaction_id, amount_cents, category_id, note, position FROM transaction_splits WHERE transaction_id = ANY($1) ORDER BY position",
-    )
-    .bind(ids)
-    .fetch_all(&mut *db)
-    .await?;
-    Ok(rows
-        .into_iter()
-        .map(|(id, category_id, category_locked, kind, transfer_group_id)| Snap {
-            id,
-            category_id,
-            category_locked,
-            kind,
-            transfer_group_id,
-            splits: splits
-                .iter()
-                .filter(|s| s.0 == id)
-                .map(|s| SplitSnap { amount_cents: s.1, category_id: s.2, note: s.3.clone(), position: s.4 })
-                .collect(),
-        })
-        .collect())
 }
 
 pub async fn reclassify_around(db: &mut PgConnection, ids: &[Uuid]) -> sqlx::Result<()> {
@@ -105,12 +48,11 @@ pub fn distinct(raw: &[String]) -> Result<Vec<Uuid>, EditError> {
 }
 
 /// Sets one category on transactions (removing any splits). With always_for_payee,
-/// also saves a rule for each payee and re-applies rules to all history.
-/// Call inside a transaction.
-pub async fn set_category(db: &mut PgConnection, ids: &[Uuid], category_id: i64, always_for_payee: bool) -> Result<EditResult, EditError> {
+/// also saves a rule for each payee and re-applies rules to all history; returns
+/// whether a rule was saved. Call inside a transaction.
+pub async fn set_category(db: &mut PgConnection, ids: &[Uuid], category_id: i64, always_for_payee: bool) -> Result<bool, EditError> {
     let ctx = classifier::load_context(&mut *db).await?;
     let Some(cat) = ctx.categories.get(&category_id).cloned() else { return invalid("That category no longer exists") };
-    let undo = snapshot(&mut *db, ids).await?;
     let rows: Vec<(Uuid, i64, String, String, Option<Uuid>)> = sqlx::query_as(
         "SELECT t.id, t.amount_cents, t.payee_normalized, a.account_type, t.transfer_group_id
          FROM transactions t JOIN accounts a ON a.id = t.account_id WHERE t.id = ANY($1)",
@@ -155,49 +97,18 @@ pub async fn set_category(db: &mut PgConnection, ids: &[Uuid], category_id: i64,
         // Re-pair around the edit (e.g. the other side of an un-marked transfer).
         reclassify_around(&mut *db, ids).await?;
     }
-    Ok(EditResult { undo, rule_created })
-}
-
-/// Restores transactions exactly as an edit found them. Call inside a transaction.
-pub async fn restore(db: &mut PgConnection, snaps: &[Snap]) -> sqlx::Result<()> {
-    if snaps.is_empty() {
-        return Ok(());
-    }
-    let ids: Vec<Uuid> = snaps.iter().map(|s| s.id).collect();
-    sqlx::query("DELETE FROM transaction_splits WHERE transaction_id = ANY($1)").bind(&ids).execute(&mut *db).await?;
-    for s in snaps {
-        sqlx::query("UPDATE transactions SET category_id = $2, category_locked = $3, kind = $4, transfer_group_id = $5, updated_at = now() WHERE id = $1")
-            .bind(s.id)
-            .bind(s.category_id)
-            .bind(s.category_locked)
-            .bind(&s.kind)
-            .bind(s.transfer_group_id)
-            .execute(&mut *db)
-            .await?;
-        for p in &s.splits {
-            sqlx::query("INSERT INTO transaction_splits (transaction_id, amount_cents, category_id, note, position) VALUES ($1, $2, $3, $4, $5)")
-                .bind(s.id)
-                .bind(p.amount_cents)
-                .bind(p.category_id)
-                .bind(&p.note)
-                .bind(p.position)
-                .execute(&mut *db)
-                .await?;
-        }
-    }
-    reclassify_around(db, &ids).await
+    Ok(rule_created)
 }
 
 /// Lets rules and merchant memory decide again for these transactions. Call inside a transaction.
-pub async fn clear_category(db: &mut PgConnection, ids: &[Uuid]) -> Result<EditResult, EditError> {
-    let undo = snapshot(&mut *db, ids).await?;
+pub async fn clear_category(db: &mut PgConnection, ids: &[Uuid]) -> Result<(), EditError> {
     sqlx::query("DELETE FROM transaction_splits WHERE transaction_id = ANY($1)").bind(ids).execute(&mut *db).await?;
     sqlx::query("UPDATE transactions SET category_locked = false, category_id = NULL, updated_at = now() WHERE id = ANY($1)")
         .bind(ids)
         .execute(&mut *db)
         .await?;
     reclassify_around(db, ids).await?;
-    Ok(EditResult { undo, rule_created: false })
+    Ok(())
 }
 
 pub struct SplitLine {
@@ -207,7 +118,7 @@ pub struct SplitLine {
 }
 
 /// Replaces a transaction's splits; they must add up exactly. Call inside a transaction.
-pub async fn save_splits(db: &mut PgConnection, id: Uuid, lines: &[SplitLine]) -> Result<EditResult, EditError> {
+pub async fn save_splits(db: &mut PgConnection, id: Uuid, lines: &[SplitLine]) -> Result<(), EditError> {
     if lines.len() < 2 {
         return invalid("A split needs at least two lines");
     }
@@ -228,7 +139,6 @@ pub async fn save_splits(db: &mut PgConnection, id: Uuid, lines: &[SplitLine]) -
     if lines.iter().any(|l| !ctx.categories.contains_key(&l.category_id)) {
         return invalid("Pick a category for each line");
     }
-    let undo = snapshot(&mut *db, &[id]).await?;
     sqlx::query("DELETE FROM transaction_splits WHERE transaction_id = $1").bind(id).execute(&mut *db).await?;
     for (i, l) in lines.iter().enumerate() {
         sqlx::query("INSERT INTO transaction_splits (transaction_id, amount_cents, category_id, note, position) VALUES ($1, $2, $3, $4, $5)")
@@ -245,7 +155,7 @@ pub async fn save_splits(db: &mut PgConnection, id: Uuid, lines: &[SplitLine]) -
         .bind(if amount > 0 { "refund" } else { "expense" })
         .execute(&mut *db)
         .await?;
-    Ok(EditResult { undo, rule_created: false })
+    Ok(())
 }
 
 pub async fn set_note(db: &mut PgConnection, id: Uuid, note: &str) -> Result<(), EditError> {

@@ -41,7 +41,6 @@ pub struct Merchant {
 #[derive(Clone, Copy, Debug)]
 pub enum Filter {
     All,
-    Uncategorized,
     Category(i64),
 }
 
@@ -63,7 +62,6 @@ pub async fn monthly_totals(db: &mut PgConnection, end_month: NaiveDate, n: i32,
     let start = add_months(end_month, -(n - 1));
     let clause = match filter {
         Filter::All => "",
-        Filter::Uncategorized => " WHERE category_id IS NULL",
         Filter::Category(_) => " WHERE category_id = $3",
     };
     let sql = format!("SELECT to_char(posted_date, 'YYYY-MM'), (-sum(amount_cents))::bigint FROM ({LINES}) l{clause} GROUP BY 1");

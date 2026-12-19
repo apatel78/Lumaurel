@@ -365,7 +365,6 @@ code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 1
 .settings-item:hover { color: var(--text); border-color: var(--hover-line); }
 .settings-item strong { font-size: 15px; }
 .settings-item .muted { font-size: 13px; }
-.swatch { width: 34px; height: 32px; padding: 0; border: 1px solid var(--control); border-radius: 8px; background: none; cursor: pointer; }
 a.btn-outline, a.btn-ghost { display: inline-flex; align-items: center; color: var(--text); }
 a.btn-outline:hover, a.btn-ghost:hover { color: var(--text); }
 

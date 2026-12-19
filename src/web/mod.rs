@@ -48,7 +48,6 @@ pub fn router(st: AppState, static_dir: &str) -> Router {
         .route("/loans", get(to_app("loans")))
         .route("/transactions", get(to_app("transactions")))
         .route("/transactions/bulk_category", post(transactions::bulk_category))
-        .route("/transactions/undo", post(transactions::undo))
         .route("/transactions/{id}/category", post(transactions::set_category))
         .route("/transactions/{id}/category/clear", post(transactions::clear_category))
         .route("/transactions/{id}/splits", post(transactions::save_splits))
