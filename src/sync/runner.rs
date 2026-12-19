@@ -265,8 +265,10 @@ impl Runner {
         let mut errors: Vec<String> = vec![];
         let mut messages: Vec<Message> = vec![];
         let mut notes: Vec<String> = vec![];
-        // Minutes left for each connection that "Sync now" is too soon for.
-        let mut waits: Vec<i64> = vec![];
+        // Minutes until connections that "Sync now" is too soon for can be fetched, and, for any
+        // that are out of requests, (minutes until the daily limit is over, requests used).
+        let mut cooldowns: Vec<i64> = vec![];
+        let mut out_of_requests: Option<(i64, i64)> = None;
         let (mut accounts_seen, mut added, mut updated, mut succeeded, mut attempted) = (0i64, 0i64, 0i64, 0, 0);
         let deadline = Instant::now() + self.backfill_time_budget;
         let conns: Vec<Conn> =
@@ -278,22 +280,28 @@ impl Runner {
         }
 
         for c in &conns {
-            let (mut used, last_at): (i64, Option<DateTime<Utc>>) = sqlx::query_as(
-                "SELECT count(*), max(requested_at) FROM provider_requests WHERE connection_id = $1 AND requested_at >= $2",
+            let (mut used, last_at, budget_at): (i64, Option<DateTime<Utc>>, Option<DateTime<Utc>>) = sqlx::query_as(
+                "SELECT count(*), max(requested_at), (array_agg(requested_at ORDER BY requested_at DESC))[$3]
+                 FROM provider_requests WHERE connection_id = $1 AND requested_at >= $2",
             )
             .bind(c.id)
             .bind(now - Duration::days(1))
+            .bind(policy::DAILY_REQUEST_BUDGET as i32)
             .fetch_one(&self.db)
             .await?;
-            if let Some(blocked) = policy::blocked_reason(trigger, now, used, c.backoff_until, self.cfg.tz) {
+            if let Some(blocked) = policy::blocked_reason(trigger, now, c.backoff_until, self.cfg.tz) {
                 // Several connections blocked for the same reason say it once.
                 if !notes.contains(&blocked) {
                     notes.push(blocked);
                 }
                 continue;
             }
-            if let Some(mins) = policy::cooldown_minutes(trigger, now, last_at) {
-                waits.push(mins);
+            if let Some(mins) = policy::wait_minutes(trigger, now, budget_at, last_at) {
+                if budget_at.is_some() {
+                    out_of_requests = out_of_requests.max(Some((mins, used)));
+                } else {
+                    cooldowns.push(mins);
+                }
                 continue;
             }
             attempted += 1;
@@ -385,11 +393,12 @@ impl Runner {
             }
         }
 
-        // Only worth saying when nothing could be fetched at all.
-        if attempted == 0
-            && let Some(&mins) = waits.iter().min()
-        {
-            notes.push(policy::cooldown_message(mins));
+        // A used-up daily limit is always worth saying, with when it's over. The short
+        // cooldown only matters when nothing could be fetched.
+        match (out_of_requests, cooldowns.iter().min()) {
+            (Some((mins, used)), _) => notes.push(policy::wait_message(mins, Some(used))),
+            (None, Some(&mins)) if attempted == 0 => notes.push(policy::wait_message(mins, None)),
+            _ => {}
         }
 
         if succeeded > 0 {

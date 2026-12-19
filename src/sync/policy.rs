@@ -67,7 +67,6 @@ pub fn backfill_key(connection_id: uuid::Uuid) -> String {
 pub fn blocked_reason(
     trigger: Trigger,
     now: DateTime<Utc>,
-    requests_last_24h: i64,
     backoff_until: Option<DateTime<Utc>>,
     tz: Tz,
 ) -> Option<String> {
@@ -78,20 +77,34 @@ pub fn blocked_reason(
                 b.with_timezone(&tz).format("%b %-d, %-I:%M %p")
             ));
         }
-    if requests_last_24h >= DAILY_REQUEST_BUDGET {
-        return Some(format!("Used {requests_last_24h} of {DAILY_REQUEST_BUDGET} requests in the last 24 hours. Try again later."));
-    }
     None
 }
 
-/// "Sync now" waits 15 minutes between fetches: the whole minutes still to go, if any.
-pub fn cooldown_minutes(trigger: Trigger, now: DateTime<Utc>, last_request_at: Option<DateTime<Utc>>) -> Option<i64> {
-    let left = Duration::minutes(MANUAL_COOLDOWN_MIN) - (now - last_request_at?);
-    (trigger == Trigger::Manual && left > Duration::zero()).then(|| (left.num_seconds() as f64 / 60.0).ceil() as i64)
+/// How many whole minutes until this connection may be fetched, if it can't be now:
+/// the daily budget frees up a day after its oldest counted request, and "Sync now"
+/// also waits 15 minutes after the last one. `budget_request_at` is the
+/// DAILY_REQUEST_BUDGET-th newest request in the last 24 hours, if there are that many.
+pub fn wait_minutes(trigger: Trigger, now: DateTime<Utc>, budget_request_at: Option<DateTime<Utc>>, last_request_at: Option<DateTime<Utc>>) -> Option<i64> {
+    let budget = budget_request_at.map(|t| t + Duration::days(1));
+    let cooldown = last_request_at.filter(|_| trigger == Trigger::Manual).map(|t| t + Duration::minutes(MANUAL_COOLDOWN_MIN));
+    let left = budget.max(cooldown)? - now;
+    (left > Duration::zero()).then(|| (left.num_seconds() as f64 / 60.0).ceil() as i64)
 }
 
-pub fn cooldown_message(mins: i64) -> String {
-    format!("Already up to date. Try again in {mins} minute{}.", if mins == 1 { "" } else { "s" })
+/// The one sentence (or two) shown when nothing could be fetched. `used` is set when
+/// the daily budget is what stopped a connection.
+pub fn wait_message(mins: i64, used: Option<i64>) -> String {
+    let why = match used {
+        Some(used) => format!("Used {used} of {DAILY_REQUEST_BUDGET} requests in the last 24 hours."),
+        None => "Already up to date.".into(),
+    };
+    let plural = |n: i64, unit: &str| format!("{n} {unit}{}", if n == 1 { "" } else { "s" });
+    let time = match (mins / 60, mins % 60) {
+        (0, m) => plural(m, "minute"),
+        (h, 0) => plural(h, "hour"),
+        (h, m) => format!("{} {}", plural(h, "hour"), plural(m, "minute")),
+    };
+    format!("{why} Try again in {time}.")
 }
 
 pub fn routine_window(last_success_at: Option<DateTime<Utc>>, now: DateTime<Utc>) -> Window {
@@ -147,12 +160,18 @@ mod tests {
     #[test]
     fn daily_request_budget_blocks_further_syncs() {
         let now = Utc::now();
-        let tz = chrono_tz::UTC;
-        assert!(blocked_reason(Trigger::Cron, now, 16, None, tz).unwrap().contains("16 of 16"));
-        assert!(blocked_reason(Trigger::Cron, now, 3, None, tz).is_none());
-        assert_eq!(cooldown_minutes(Trigger::Manual, now, Some(now - Duration::minutes(2))), Some(13));
-        assert_eq!(cooldown_minutes(Trigger::Manual, now, Some(now - Duration::minutes(15))), None);
-        assert_eq!(cooldown_minutes(Trigger::Cron, now, Some(now - Duration::minutes(2))), None);
+        let ago = |mins| Some(now - Duration::minutes(mins));
+        // The 15-minute wait is for "Sync now" only, and counts down.
+        assert_eq!(wait_minutes(Trigger::Manual, now, None, ago(2)), Some(13));
+        assert_eq!(wait_minutes(Trigger::Manual, now, None, ago(15)), None);
+        assert_eq!(wait_minutes(Trigger::Cron, now, None, ago(2)), None);
+        // Out of requests: until the oldest counted one is a day old, however recent the last one.
+        assert_eq!(wait_minutes(Trigger::Cron, now, ago(23 * 60), ago(2)), Some(60));
+        assert_eq!(wait_minutes(Trigger::Manual, now, ago(20 * 60), ago(2)), Some(240));
+        assert_eq!(wait_minutes(Trigger::Manual, now, ago(24 * 60 - 5), ago(2)), Some(13));
+        assert_eq!(wait_message(13, None), "Already up to date. Try again in 13 minutes.");
+        assert_eq!(wait_message(1, Some(16)), "Used 16 of 16 requests in the last 24 hours. Try again in 1 minute.");
+        assert_eq!(wait_message(125, Some(16)), "Used 16 of 16 requests in the last 24 hours. Try again in 2 hours 5 minutes.");
     }
 
     #[test]

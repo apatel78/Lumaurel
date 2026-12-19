@@ -330,6 +330,29 @@ async fn syncing_too_soon_says_so_once_however_many_logins(db: PgPool) {
     assert_eq!(r.note.as_deref(), Some("Already up to date. Try again in 15 minutes."));
 }
 
+#[sqlx::test(migrations = "./migrations")]
+async fn a_login_out_of_requests_gives_one_message_with_the_real_wait(db: PgPool) {
+    let a = app(db);
+    a.load_fake_bank().await;
+    // The first login used all 16 requests, the oldest 20 hours ago; a second one synced 5 minutes ago.
+    sqlx::query("INSERT INTO connections (provider, label, secret_encrypted) SELECT provider, label, secret_encrypted FROM connections").execute(&a.state.db).await.unwrap();
+    sqlx::query("DELETE FROM provider_requests").execute(&a.state.db).await.unwrap();
+    sqlx::query(
+        "WITH c AS (SELECT id, row_number() OVER (ORDER BY created_at) AS n FROM connections)
+         INSERT INTO provider_requests (connection_id, requested_at, endpoint)
+         SELECT id, now() - interval '20 hours' + (i * interval '1 minute'), 'accounts' FROM c, generate_series(0, 15) i WHERE n = 1
+         UNION ALL SELECT id, now() - interval '5 minutes', 'accounts' FROM c WHERE n = 2",
+    )
+    .execute(&a.state.db)
+    .await
+    .unwrap();
+    let fake = Arc::new(FakeSimpleFin::new(a.state.cfg.today(), 30, a.state.cfg.tz));
+    let r = Runner::new(a.state.db.clone(), a.state.cfg.clone(), fake).run(Trigger::Manual).await.unwrap();
+    // It says when the daily limit is over (4 hours from now), not when the second login's
+    // 15 minutes are up.
+    assert_eq!(r.note.as_deref(), Some("Used 16 of 16 requests in the last 24 hours. Try again in 4 hours."));
+}
+
 // ---- Transactions, splits, limits ---------------------------------------------------
 
 async fn signed_in_with_bank(db: PgPool) -> App {
