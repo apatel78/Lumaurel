@@ -16,6 +16,14 @@ function costGain(o: Overview) {
   return { gain: value - cost, rate: cost ? (value - cost) / cost : 0 }
 }
 
+/** "3 cards · 1 loan": the debts with something owed. */
+export function owedAcross(o: Pick<Overview, "accounts">) {
+  const owing = (g: string) => o.accounts.filter((a) => a.group === g && (a.balance_cents ?? 0) !== 0).length
+  const part = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`
+  const parts = [owing("credit") && part(owing("credit"), "card"), owing("loans") && part(owing("loans"), "loan")].filter(Boolean)
+  return parts.length ? parts.join(" · ") : "Nothing owed"
+}
+
 export function Kpis({ o }: { o: Overview }) {
   const nw = o.net_worth
   const first = nw[0]?.[1] ?? 0
@@ -51,9 +59,9 @@ export function Kpis({ o }: { o: Overview }) {
         )}
       </a>
       <a className="kpi" href="#/accounts">
-        <span className="label">Credit cards</span>
+        <span className="label">Owed</span>
         <span className="value num">{dollars(o.totals.debt_cents)}</span>
-        <span className="sub">owed across {count(["credit", "loans"])} cards</span>
+        <span className="sub">{owedAcross(o)}</span>
       </a>
     </div>
   )
@@ -101,7 +109,7 @@ export function MonthCard({ o }: { o: Overview }) {
   const cats = byId(o.categories)
   const left = m.income_cents - m.spent_cents
   const title = m.current ? `${m.label.split(" ")[0]} so far` : m.label
-  const withLimits = m.by_category.filter((c) => c.limit_cents)
+  const withLimits = m.by_category.filter((c) => c.limit_cents != null)
   const rows = (withLimits.length ? withLimits : m.by_category).slice(0, 6)
   const max = Math.max(1, ...m.by_category.map((c) => c.spent_cents))
   const monthParam = m.start.slice(0, 7)

@@ -368,6 +368,13 @@ code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 1
 a.btn-outline, a.btn-ghost { display: inline-flex; align-items: center; color: var(--text); }
 a.btn-outline:hover, a.btn-ghost:hover { color: var(--text); }
 
+/* Phones: the list fits the screen (date, merchant, category, amount); the account shows in the panel. */
+@media (max-width: 640px) {
+  .tx { min-width: 0; }
+  .tx td, .tx th { padding: 10px 8px; }
+  .tx-list th:nth-child(5), .tx-list td:nth-child(5), .tx-list .raw { display: none; }
+  .tx-list .merchant { overflow-wrap: anywhere; }
+}
 @media (max-width: 900px) {
   .shell { flex-direction: column; }
   .main { padding: 16px; }

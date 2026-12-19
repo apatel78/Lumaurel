@@ -284,7 +284,7 @@ async fn simplefin_sync_stores_accounts_transactions_holdings_and_categories(db:
     .fetch_all(&a.state.db)
     .await
     .unwrap();
-    assert_eq!(rent, vec!["Housing"]);
+    assert_eq!(rent, vec!["Housing & Utilities"]);
     let card: Vec<String> =
         sqlx::query_scalar("SELECT DISTINCT kind FROM transactions WHERE description_raw = 'PAYMENT THANK YOU'").fetch_all(&a.state.db).await.unwrap();
     assert_eq!(card, vec!["transfer"]);
@@ -325,7 +325,7 @@ async fn changing_a_category_is_one_tap_and_can_be_reset(db: PgPool) {
     let a = signed_in_with_bank(db).await;
     let (id, before): (Uuid, Option<i64>) =
         sqlx::query_as("SELECT id, category_id FROM transactions WHERE description_raw = 'CON EDISON PAYMENT' LIMIT 1").fetch_one(&a.state.db).await.unwrap();
-    let utilities = a.category_id("Utilities").await;
+    let utilities = a.category_id("Housing & Utilities").await;
     let r = a.post_api(&format!("/transactions/{id}/category"), &[("category_id", utilities.to_string())]).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
     let (cat, locked): (Option<i64>, bool) =
@@ -344,7 +344,7 @@ async fn changing_a_category_is_one_tap_and_can_be_reset(db: PgPool) {
 async fn always_for_this_payee_remembers_the_merchant(db: PgPool) {
     let a = signed_in_with_bank(db).await;
     let id: Uuid = a.scalar("SELECT id FROM transactions WHERE description_raw = 'CON EDISON PAYMENT' LIMIT 1").await;
-    let utilities = a.category_id("Utilities").await;
+    let utilities = a.category_id("Housing & Utilities").await;
     a.post_form(&format!("/transactions/{id}/category"), &[("category_id", utilities.to_string()), ("always", "1".into())]).await;
     let cats: Vec<Option<i64>> =
         sqlx::query_scalar("SELECT DISTINCT category_id FROM transactions WHERE description_raw = 'CON EDISON PAYMENT'").fetch_all(&a.state.db).await.unwrap();
@@ -378,7 +378,7 @@ async fn splits_must_add_up_to_the_transaction(db: PgPool) {
             .unwrap();
     let total = amount.abs();
     let groceries = a.category_id("Groceries").await.to_string();
-    let shopping = a.category_id("Shopping").await;
+    let shopping = a.category_id("Clothing & Accessories").await;
     let url = format!("/transactions/{id}/splits");
     let bad = [
         ("lines[0][category_id]", groceries.clone()),
@@ -1500,4 +1500,140 @@ async fn categories_can_have_an_emoji(db: PgPool) {
     assert_eq!(icon(&a).await.as_deref(), Some("🐱"));
     save("").await;
     assert_eq!(icon(&a).await, None);
+}
+
+// ---- Found by the QA run ---------------------------------------------------------
+
+async fn month_income(a: &App, month: &str) -> i64 {
+    a.get_api(&format!("/api/v1/income?month={month}")).await["months"].as_array().unwrap().last().unwrap()["total_cents"].as_i64().unwrap()
+}
+
+/// The month's spending, checking the page's total is the sum of the categories it shows.
+async fn month_spending(a: &App, month: &str) -> i64 {
+    let s = a.get_api(&format!("/api/v1/spending?month={month}")).await;
+    let rows: i64 = s["rows"].as_array().unwrap().iter().map(|r| r["spent_cents"].as_i64().unwrap()).sum();
+    assert_eq!(s["total_cents"].as_i64().unwrap(), rows, "the total is the sum of the categories shown");
+    rows
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_split_counts_each_line_where_it_belongs(db: PgPool) {
+    let a = signed_in_with_bank(db).await;
+    let (pay_id, pay, pay_date): (Uuid, i64, chrono::NaiveDate) =
+        sqlx::query_as("SELECT id, amount_cents, posted_date FROM transactions WHERE kind = 'income' AND amount_cents > 10000 ORDER BY posted_date DESC LIMIT 1")
+            .fetch_one(&a.state.db)
+            .await
+            .unwrap();
+    let month = pay_date.format("%Y-%m").to_string();
+    let (income0, spent0) = (month_income(&a, &month).await, month_spending(&a, &month).await);
+    let (paycheck, groceries, transfer) = (a.category_id("Paycheck").await, a.category_id("Groceries").await, a.category_id("Transfer").await);
+    let dollars = |c: i64| format!("{:.2}", c as f64 / 100.0);
+
+    // A paycheck that was partly a refund: the pay stays income, the refund comes off spending.
+    let lines = [
+        ("lines[0][category_id]", paycheck.to_string()),
+        ("lines[0][amount]", dollars(pay - 1000)),
+        ("lines[1][category_id]", groceries.to_string()),
+        ("lines[1][amount]", "10.00".into()),
+    ];
+    let r = a.post_api(&format!("/transactions/{pay_id}/splits"), &lines).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(month_income(&a, &month).await, income0 - 1000);
+    assert_eq!(month_spending(&a, &month).await, spent0 - 1000);
+    let kind: String = sqlx::query_scalar("SELECT kind FROM transactions WHERE id = $1").bind(pay_id).fetch_one(&a.state.db).await.unwrap();
+    assert_eq!(kind, "income");
+
+    // A purchase that was partly a transfer: only the goods are spending, and the category's
+    // own list shows the part counted there.
+    let (buy_id, buy): (Uuid, i64) = sqlx::query_as(
+        "SELECT id, amount_cents FROM transactions WHERE kind = 'expense' AND amount_cents < -3000 AND to_char(posted_date, 'YYYY-MM') = $1 LIMIT 1",
+    )
+    .bind(&month)
+    .fetch_one(&a.state.db)
+    .await
+    .unwrap();
+    let before = month_spending(&a, &month).await;
+    let lines = [
+        ("lines[0][category_id]", transfer.to_string()),
+        ("lines[0][amount]", dollars(-buy - 1500)),
+        ("lines[1][category_id]", groceries.to_string()),
+        ("lines[1][amount]", "15.00".into()),
+    ];
+    assert_eq!(a.post_api(&format!("/transactions/{buy_id}/splits"), &lines).await.status, StatusCode::OK);
+    assert_eq!(month_spending(&a, &month).await, before + buy + 1500, "only the $15 of groceries is still spending");
+    let g = a.get_api(&format!("/api/v1/spending/{groceries}?month={month}")).await;
+    let row = g["rows"].as_array().unwrap().iter().find(|r| r["id"] == buy_id.to_string()).expect("the split is listed under Groceries");
+    assert_eq!(row["in_category_cents"], -1500);
+    let listed: i64 = g["rows"].as_array().unwrap().iter().map(|r| r["in_category_cents"].as_i64().unwrap()).sum();
+    assert_eq!(-listed, g["spent_cents"].as_i64().unwrap(), "the list adds up to the category's total");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn overview_totals_match_the_chart_and_leave_the_period_alone(db: PgPool) {
+    let a = signed_in_with_bank(db).await;
+    let house = manual_account(&a, "other", "House").await;
+    sqlx::query("INSERT INTO balance_snapshots (account_id, as_of_date, balance_cents, source) VALUES ($1, $2, 30000000, 'manual')")
+        .bind(house)
+        .bind(a.state.cfg.today())
+        .execute(&a.state.db)
+        .await
+        .unwrap();
+    let o = a.get_api("/api/v1/overview").await;
+    let last = o["net_worth"].as_array().unwrap().last().unwrap()[1].as_i64().unwrap();
+    assert_eq!(o["totals"]["net_worth_cents"].as_i64().unwrap(), last, "the headline and the chart agree, house included");
+
+    assert_eq!(a.get_api("/api/v1/investments?p=1M").await["period"]["key"], "1M");
+    a.get_api("/api/v1/overview").await;
+    assert_eq!(a.get_api("/api/v1/investments").await["period"]["key"], "1M", "looking at Home doesn't reset the period");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn odd_input_gets_a_message_instead_of_an_error_page(db: PgPool) {
+    let a = signed_in_with_bank(db).await;
+    for (fields, why) in [
+        (vec![("name", "Far trip".to_string()), ("start_date", "+262142-12-30".into()), ("end_date", "+262142-12-31".into())], "a far-future date"),
+        (vec![("name", "Old trip".to_string()), ("start_date", "-4714-11-23".into())], "a date before Postgres's range"),
+        (vec![("name", "a\0b".to_string())], "a NUL character"),
+    ] {
+        let r = a.post_api("/api/v1/trips", &fields).await;
+        assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY, "{why}: {}", r.body);
+        assert!(r.json()["error"].is_string(), "{why}: JSON for the app, not an HTML page");
+    }
+    let r = a.post_api("/settings/rules", &[("field", "payee".into()), ("match", "contains".into()), ("pattern", "a\0b".into()), ("set_category_id", a.category_id("Groceries").await.to_string()), ("enabled", "1".into())]).await;
+    assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY, "{}", r.body);
+    let paycheck = a.category_id("Paycheck").await;
+    let r = a.post_api("/spending/limits", &[("category_id", paycheck.to_string()), ("limit", "500".into())]).await;
+    assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY, "no spending limit on an income category: {}", r.body);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn the_default_categories_are_trimmed_and_have_icons(db: PgPool) {
+    let a = app(db);
+    let names: Vec<(String, Option<String>)> = sqlx::query_as("SELECT name, icon FROM categories ORDER BY sort_order").fetch_all(&a.state.db).await.unwrap();
+    let just: Vec<&str> = names.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(
+        just,
+        vec![
+            "Housing & Utilities", "Groceries", "Dining", "Transportation", "Clothing & Accessories", "Subscriptions", "Health", "Travel",
+            "Entertainment", "Personal Care", "Gifts", "Other", "Paycheck", "Interest", "Dividends", "Transfer"
+        ]
+    );
+    assert!(names.iter().all(|(_, icon)| icon.is_some()), "every default has an icon: {names:?}");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_new_accounts_opening_balance_is_not_market_gain(db: PgPool) {
+    let a = signed_in_with_bank(db).await;
+    let hsa = manual_account(&a, "hsa", "My HSA").await;
+    sqlx::query("INSERT INTO balance_snapshots (account_id, as_of_date, balance_cents, source) VALUES ($1, $2, 432109, 'manual')")
+        .bind(hsa)
+        .bind(a.state.cfg.today() - chrono::Duration::days(10))
+        .execute(&a.state.db)
+        .await
+        .unwrap();
+    for p in ["1M", "1Y", "ALL"] {
+        let v = a.get_api(&format!("/api/v1/investments?p={p}")).await;
+        let mine = v["accounts"].as_array().unwrap().iter().find(|x| x["id"] == hsa.to_string()).expect("the HSA is listed").clone();
+        assert_eq!(mine["gain_cents"], 0, "{p}: its first balance is money arriving, not gain");
+    }
 }

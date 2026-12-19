@@ -198,7 +198,7 @@ async fn demo_extras(db: &sqlx::PgPool, today: chrono::NaiveDate) -> anyhow::Res
     for (desc, name, cadence, key) in [
         ("RENT PAYMENT ZELLE", "Rent", "monthly", "housing"),
         ("ACME CORP PAYROLL", "Paycheck · Acme", "semimonthly", "paycheck"),
-        ("VERIZON WIRELESS", "Phone bill", "monthly", "utilities"),
+        ("VERIZON WIRELESS", "Phone bill", "monthly", "housing"),
     ] {
         sqlx::query(
             "INSERT INTO recurring (name, payee_normalized, amount_cents, cadence, next_date, category_id)

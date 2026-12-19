@@ -70,7 +70,7 @@ export function SpendingPage({ o, version, run }: PageProps) {
       <div className="kpis">
         <Stat label={d.month.current ? "Spent so far" : "Spent"} value={dollars(d.total_cents)} sub={`${d.month.label}`} />
         <Stat label="Last month" value={dollars(d.previous_cents)} sub={<span className={change > 0 ? "bad" : "good"}>{signed(change, dollars)} this month</span>} />
-        <Stat label="Soft limits" value={d.budgeted_cents ? dollars(d.budgeted_cents) : "None"} sub={d.budgeted_cents ? `${dollars(Math.max(0, d.budgeted_cents - d.total_cents))} left` : "Set one on any category below"} />
+        <Stat label="Soft limits" value={d.budgeted_cents ? dollars(d.budgeted_cents) : "None"} sub={d.budgeted_cents ? `${dollars(limitsLeft(d.rows))} left` : "Set one on any category below"} />
         <Stat label="Daily average" value={dollars(d.total_cents / Math.max(1, d.month.day))} sub={`over ${d.month.day} days`} />
       </div>
       <section className="card">
@@ -223,8 +223,9 @@ export function SpendingCategory({ id, o, version, run }: PageProps & { id: numb
                 <td style={{ width: 200 }}>
                   <CategoryPill t={t} cats={o.categories} />
                 </td>
-                <td className={`r num ${t.amount_cents > 0 ? "good" : ""}`} style={{ width: 130 }}>
-                  {signed(t.amount_cents, money)}
+                <td className={`r num ${shown(t) > 0 ? "good" : ""}`} style={{ width: 130 }}>
+                  {signed(shown(t), money)}
+                  {shown(t) !== t.amount_cents && <div className="raw">of {money(Math.abs(t.amount_cents))} (split)</div>}
                 </td>
               </tr>
             ))}
@@ -234,4 +235,12 @@ export function SpendingCategory({ id, o, version, run }: PageProps & { id: numb
       </section>
     </>
   )
+}
+
+/** A split shows the part counted in this category. */
+const shown = (t: SpendingCategoryPage["rows"][number]) => t.in_category_cents ?? t.amount_cents
+
+/** What's left under the limits you set, category by category (going over one doesn't use up another). */
+export function limitsLeft(rows: { spent_cents: number; limit_cents: number | null }[]) {
+  return rows.reduce((s, r) => s + (r.limit_cents == null ? 0 : Math.max(0, r.limit_cents - r.spent_cents)), 0)
 }

@@ -218,7 +218,7 @@ pub fn derive_kind(cat: Option<&CategoryInfo>, amount_cents: i64, account_type: 
                 if amount_cents > 0 {
                     return "refund".into();
                 }
-                return if c.key.as_deref() == Some("fees") { "fee" } else { "expense" }.into();
+                return "expense".into();
             }
             _ => {}
         }

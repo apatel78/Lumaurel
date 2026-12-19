@@ -327,9 +327,13 @@ pub fn guess_security_type(symbol: Option<&str>, name: &str) -> &'static str {
     static MF_N: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b(FUND|INDEX FD|ADMIRAL|INSTL|TARGET|PORTFOLIO)\b").unwrap());
     static STOCK_SYM: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\A[A-Z.]{1,5}\z").unwrap());
     let sym = symbol.unwrap_or("").to_uppercase();
+    // Plaid writes uninvested cash as "CUR:USD" ("U S Dollar").
+    if sym.starts_with("CUR:") {
+        return "cash";
+    }
     let sym = sym.strip_suffix("-USD").unwrap_or(&sym).to_string();
     let n = name.to_uppercase();
-    if CASH.contains(&sym.as_str()) || CASH_N.is_match(&n) {
+    if CASH.contains(&sym.as_str()) || CASH_N.is_match(&n) || n == "U S DOLLAR" || n == "US DOLLAR" {
         "cash"
     } else if CRYPTO.contains(&sym.as_str()) || CRYPTO_N.is_match(&n) {
         "crypto"
@@ -368,5 +372,6 @@ mod tests {
         assert_eq!(guess_security_type(Some("BTC"), "Bitcoin"), "crypto");
         assert_eq!(guess_security_type(None, "Cash & Cash Investments"), "cash");
         assert_eq!(guess_security_type(Some("AAPL"), "Apple Inc"), "stock");
+        assert_eq!(guess_security_type(Some("CUR:USD"), "U S Dollar"), "cash", "Plaid's uninvested cash");
     }
 }

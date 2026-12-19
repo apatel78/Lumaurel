@@ -116,11 +116,9 @@ pub async fn contributions(db: &mut PgConnection, ids: &[Uuid]) -> sqlx::Result<
 
 pub async fn performance(db: &mut PgConnection, ids: &[Uuid], period: &Period, today: NaiveDate) -> sqlx::Result<Group> {
     let series_by = value_series(db, ids).await?;
-    let flows_by = contributions(db, ids).await?;
+    let mut flows_by = contributions(db, ids).await?;
     let lists: Vec<&Series> = ids.iter().filter_map(|id| series_by.get(id)).collect();
     let series = performance::combine(&lists);
-    let mut flows: Series = flows_by.values().flatten().copied().collect();
-    flows.sort_by_key(|(d, _)| *d);
     let last_date = series.last().map(|(d, _)| *d).unwrap_or(today);
     let finish = match period.to {
         Some(to) if period.key == "custom" && to < last_date => to,
@@ -129,6 +127,22 @@ pub async fn performance(db: &mut PgConnection, ids: &[Uuid], period: &Period, t
     let first = series.first().map(|(d, _)| *d);
     let previous = series.iter().rev().find(|(d, _)| *d < finish).map(|(d, _)| *d);
     let start = performance::period_start(&period.key, finish, first, previous, period.from);
+    // An account first seen during the period (just linked, or a new manual one) had no value
+    // at the start; its first balance is money arriving, not market gain.
+    for (id, s) in &series_by {
+        if let Some(&(d, v)) = s.first()
+            && d > start
+            && d <= finish
+        {
+            let f = flows_by.entry(*id).or_default();
+            // Deposits up to that day are already in that first balance.
+            f.retain(|(fd, _)| *fd > d);
+            f.push((d, v));
+            f.sort_by_key(|(d, _)| *d);
+        }
+    }
+    let mut flows: Series = flows_by.values().flatten().copied().collect();
+    flows.sort_by_key(|(d, _)| *d);
     let perf = performance::modified_dietz(
         start,
         finish,

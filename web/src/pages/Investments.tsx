@@ -240,7 +240,7 @@ export function LoansPage({ version }: PageProps) {
               <h2>Payments by month</h2>
               <MonthBars points={d.payments} label="Loan payments by month" color="var(--good)" />
               <p className="note">
-                {d.source === "loan" ? "From the loan accounts' own transactions." : d.source === "category" ? "From transactions in the Loan Payment category." : "No payments found yet."}
+                {d.source === "loan" ? "From the loan accounts' own transactions." : d.source === "category" ? "From payments to your loan servicer." : "No payments found yet."}
               </p>
             </section>
           </div>

@@ -119,7 +119,11 @@ pub async fn overview(State(st): State<AppState>, ctx: Ctx, Query(q): Query<Over
     let investments = if invest_ids.is_empty() {
         Value::Null
     } else {
-        let period = report::period(&mut conn, q.p.as_deref().or(Some("1Y")), None, None).await?;
+        // Home shows the last year unless asked; looking at it doesn't change the period Investments remembers.
+        let period = match q.p.as_deref() {
+            Some(p) => report::period(&mut conn, Some(p), None, None).await?,
+            None => report::Period { key: "1Y".into(), from: None, to: None },
+        };
         let group = report::performance(&mut conn, &invest_ids, &period, today).await?;
         let holdings = report::holdings(&mut conn, &invest_ids, group.perf.start).await?;
         let mut alloc: HashMap<String, i64> = HashMap::new();
@@ -157,7 +161,8 @@ pub async fn overview(State(st): State<AppState>, ctx: Ctx, Query(q): Query<Over
         "month": { "start": month, "label": ui::month_label(month), "current": month == this_month, "as_of": as_of,
                    "days_in_month": month_end(month).day(), "day": if month == this_month { today.day() } else { month_end(month).day() },
                    "income_cents": earned, "spent_cents": spent, "prev_spent_cents": prev_spent, "by_category": by_category },
-        "totals": { "net_worth_cents": cash + invested - debt, "cash_cents": cash, "invested_cents": invested, "debt_cents": debt },
+        // Every visible account, "other" ones (a house, a car) included, the same as the net worth chart.
+        "totals": { "net_worth_cents": accounts.iter().filter_map(|a| a.balance_cents).sum::<i64>(), "cash_cents": cash, "invested_cents": invested, "debt_cents": debt },
         "accounts": accounts.iter().map(|a| AccountJson {
             id: a.id, name: a.name(), institution: Some(a.institution.clone()).filter(|s| !s.is_empty()), group: a.group(),
             group_label: crate::models::group_label(a.group()), type_label: a.type_label(), balance_cents: a.display_cents(), stale: a.stale(chrono::Utc::now()),

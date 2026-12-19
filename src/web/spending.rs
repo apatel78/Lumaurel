@@ -26,6 +26,9 @@ pub async fn set_limit(State(st): State<AppState>, ctx: Ctx, Form(f): Form<Limit
     let back = ctx.back_or(&format!("/spending?month={}", month_key(month)));
     let mut conn = st.db.acquire().await?;
     let c = Category::find(&mut conn, f.category_id.unwrap_or(0)).await?.or_404()?;
+    if c.kind != "expense" {
+        return Ok(ctx.redirect_alert(&back, "Limits are for spending categories"));
+    }
     let raw = f.limit.unwrap_or_default();
     let cents = if raw.trim().is_empty() {
         None

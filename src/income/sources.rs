@@ -130,7 +130,10 @@ pub async fn monthly(db: &mut PgConnection, end_month: NaiveDate, n: i32) -> sql
          JOIN accounts a ON a.id = t.account_id
          LEFT JOIN transaction_splits s ON s.transaction_id = t.id
          LEFT JOIN categories c ON c.id = coalesce(s.category_id, t.category_id)
-         WHERE NOT a.hidden AND t.kind IN ('income', 'interest') AND coalesce(c.kind, 'income') = 'income'
+         WHERE NOT a.hidden
+           -- A split deposit counts its income lines, whatever the rest of it was.
+           AND (CASE WHEN s.transaction_id IS NULL THEN t.kind IN ('income', 'interest') AND coalesce(c.kind, 'income') = 'income'
+                ELSE c.kind = 'income' AND t.amount_cents > 0 END)
            AND t.posted_date BETWEEN $1 AND $2
          GROUP BY 1, 2",
     )

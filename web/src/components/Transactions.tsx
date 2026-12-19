@@ -219,7 +219,7 @@ export function Transactions({ accounts, categories, uncategorized, query, versi
         </div>
       </div>
       <div className="tx-scroll">
-        <table className="tx">
+        <table className="tx tx-list">
           <thead>
             <tr>
               <th scope="col" style={{ width: "4%" }}>

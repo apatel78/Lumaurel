@@ -50,13 +50,14 @@ pub async fn spending(State(st): State<AppState>, ctx: Ctx, Query(q): Query<Mont
     let mut conn = st.db.acquire().await?;
     let month = month_of(&q, ctx.today);
     let rows = spending::by_category(&mut conn, month).await?;
-    let limits = spending::limits_for(&mut conn, month).await?;
+    let mut limits = spending::limits_for(&mut conn, month).await?;
     let trend = spending::monthly_totals(&mut conn, month, 12, spending::Filter::All).await?;
     let cats = Category::all(&mut conn).await?;
-    let income: HashSet<i64> = cats.iter().filter(|c| c.kind == "income").map(|c| c.id).collect();
+    // Limits only mean something on spending categories.
+    let expense: HashSet<i64> = cats.iter().filter(|c| c.kind == "expense").map(|c| c.id).collect();
+    limits.retain(|id, _| expense.contains(id));
     let mut out: Vec<Value> = rows
         .iter()
-        .filter(|r| r.category_id.is_none_or(|id| !income.contains(&id)))
         .map(|r| json!({ "category_id": r.category_id, "spent_cents": r.spent_cents, "count": r.count, "limit_cents": r.category_id.and_then(|i| limits.get(&i)) }))
         .collect();
     // Limits with nothing spent yet still show.
@@ -88,6 +89,17 @@ pub async fn spending_category(State(st): State<AppState>, ctx: Ctx, Path(id): P
     let merchants = spending::merchants(&mut conn, c.id, month).await?;
     let params = Params { category: Some(c.id.to_string()), from: Some(month.to_string()), to: Some(month_end(month).to_string()), ..Default::default() };
     let (rows, more) = Search::new(&params).rows(&mut conn).await?;
+    // Only what counts toward this category's spending, at the part that does (a split's line).
+    let counted = spending::category_lines(&mut conn, c.id, month).await?;
+    let rows: Vec<Value> = rows
+        .iter()
+        .filter_map(|r| {
+            let cents = *counted.get(&r.id)?;
+            let mut v = serde_json::to_value(txn_json(r)).unwrap_or_default();
+            v["in_category_cents"] = json!(cents);
+            Some(v)
+        })
+        .collect();
     Ok(Json(json!({
         "category": { "id": c.id, "key": c.key, "name": c.name, "kind": c.kind, "color": c.color, "icon": c.icon },
         "month": month_json(month, ctx.today),
@@ -95,7 +107,7 @@ pub async fn spending_category(State(st): State<AppState>, ctx: Ctx, Path(id): P
         "limit_cents": limit,
         "trend": series(&trend),
         "merchants": merchants.iter().map(|m| json!({ "payee": m.payee, "name": m.name, "spent_cents": m.spent_cents, "count": m.count })).collect::<Vec<_>>(),
-        "rows": rows.iter().map(txn_json).collect::<Vec<_>>(),
+        "rows": rows,
         "more": more,
     }))
     .into_response())
@@ -229,10 +241,11 @@ pub async fn loans(State(st): State<AppState>, ctx: Ctx) -> Res {
         by = sqlx::query_as::<_, (String, i64)>(
             "SELECT to_char(t.posted_date, 'YYYY-MM'), (-sum(coalesce(s.amount_cents, t.amount_cents)))::bigint
              FROM transactions t LEFT JOIN transaction_splits s ON s.transaction_id = t.id
-             JOIN categories c ON c.id = coalesce(s.category_id, t.category_id)
              JOIN accounts a ON a.id = t.account_id
-             WHERE c.key = 'loan_payment' AND NOT t.pending AND NOT a.hidden GROUP BY 1",
+             WHERE t.amount_cents < 0 AND upper(t.description_raw || ' ' || coalesce(t.payee_raw, '')) ~ $1
+               AND NOT t.pending AND NOT a.hidden GROUP BY 1",
         )
+        .bind(crate::categorize::defaults::LOAN_SERVICERS.replace(r"\b", r"\y"))
         .fetch_all(&mut *conn)
         .await?
         .into_iter()

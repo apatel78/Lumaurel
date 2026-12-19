@@ -182,7 +182,7 @@ fn pick(header: &[String], taken: &mut HashSet<String>, patterns: &[&str]) -> Op
 pub fn guess_txn(header: &[String]) -> TxnMapping {
     let mut taken = HashSet::new();
     let date = pick(header, &mut taken, &["^post(ed|ing)? date$", "^(transaction |trans )?date$", "date"]);
-    let balance = pick(header, &mut taken, &["balance"]);
+    let balance = pick(header, &mut taken, &["balance", r"\bbal\b"]);
     let debit = pick(header, &mut taken, &["^(debit|withdrawal|withdrawals|money out|charge|charges)( amount)?$"]);
     let credit = pick(header, &mut taken, &["^(credit|deposit|deposits|money in|payment|payments)( amount)?$"]);
     let amount = if debit.is_some() || credit.is_some() { None } else { pick(header, &mut taken, &["^(transaction )?amount$", "amount|amt"]) };
