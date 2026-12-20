@@ -635,3 +635,6 @@ html:has(dialog.panel[open]) { overflow: hidden; }
   .tx-list tbody tr { grid-template-columns: 36px auto minmax(0, 1fr) auto; grid-template-areas: "c m m a" "c d p a"; align-items: center; }
   .tx-list td:nth-child(4) { justify-self: start; }
 }
+
+/* Recurring: the amount can read per charge, month or year */
+.rec .amt .unit { font-size: 12px; font-weight: 400; color: var(--muted); margin-left: 2px; }

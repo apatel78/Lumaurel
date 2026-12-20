@@ -94,10 +94,37 @@ function RecurringForm({ draft, cats, cadences, submit, onSave, onCancel }: { dr
   )
 }
 
+const SORTS = [
+  ["next", "Next due"],
+  ["name", "A to Z"],
+  ["high", "Highest to lowest"],
+  ["low", "Lowest to highest"],
+] as const
+type Sort = (typeof SORTS)[number][0]
+const savedSort = (): Sort => {
+  const v = localStorage.getItem("lumaurel-recurring-sort")
+  return SORTS.some(([k]) => k === v) ? (v as Sort) : "next"
+}
+const YEAR_TIMES: Record<string, number> = { weekly: 52, biweekly: 26, semimonthly: 24, quarterly: 4, yearly: 1 }
+const VIEWS = [
+  ["charge", "Each charge"],
+  ["month", "Per month"],
+  ["year", "Per year"],
+] as const
+type View = (typeof VIEWS)[number][0]
+const savedView = (): View => {
+  const v = localStorage.getItem("lumaurel-recurring-view")
+  return VIEWS.some(([k]) => k === v) ? (v as View) : "charge"
+}
+const UNIT: Record<View, string> = { charge: "", month: "/mo", year: "/yr" }
+const perYear = (i: RecurringItem) => Math.abs(i.amount_cents) * (YEAR_TIMES[i.cadence] ?? 12)
+
 export function RecurringPage({ o, version, run }: PageProps) {
   const [data, setData] = useState<Data | null>(null)
   const [editing, setEditing] = useState<number | "new" | null>(null)
   const [tracking, setTracking] = useState<Suggestion | null>(null)
+  const [sort, setSort] = useState<Sort>(savedSort)
+  const [view, setView] = useState<View>(savedView)
   useEffect(() => {
     api.recurring().then(setData)
   }, [version])
@@ -112,6 +139,17 @@ export function RecurringPage({ o, version, run }: PageProps) {
     return ok
   }
   const sum = data.summary
+  const order: Record<Sort, (a: RecurringItem, b: RecurringItem) => number> = {
+    next: (a, b) => a.next_date.localeCompare(b.next_date),
+    name: (a, b) => a.name.localeCompare(b.name),
+    // By the amount on screen: each charge, per month or per year.
+    high: (a, b) => Math.abs(shownCents(b)) - Math.abs(shownCents(a)),
+    low: (a, b) => Math.abs(shownCents(a)) - Math.abs(shownCents(b)),
+  }
+  // The amount each row shows: one charge, or what it comes to a month or a year.
+  const shownCents = (i: RecurringItem) => (view === "month" ? i.monthly_cents : view === "year" ? Math.sign(i.amount_cents) * perYear(i) : i.amount_cents)
+  // Paused ones always go last.
+  const sorted = [...data.items].sort((a, b) => Number(b.active) - Number(a.active) || order[sort](a, b) || a.name.localeCompare(b.name))
   const cat = (id: number | null) => o.categories.find((c) => c.id === id)
 
   const row = (i: RecurringItem) =>
@@ -130,7 +168,10 @@ export function RecurringPage({ o, version, run }: PageProps) {
             {i.last_seen && ` · last seen ${longDate(i.last_seen)}`}
           </div>
         </div>
-        <div className={`num amt ${i.amount_cents > 0 ? "good" : ""}`}>{signed(i.amount_cents, money)}</div>
+        <div className={`num amt ${i.amount_cents > 0 ? "good" : ""}`}>
+          {signed(shownCents(i), money)}
+          {view !== "charge" && <span className="unit">{UNIT[view]}</span>}
+        </div>
         <div className="btn-row">
           <button className="btn-outline" onClick={() => setEditing(i.id)}>
             Edit
@@ -193,9 +234,44 @@ export function RecurringPage({ o, version, run }: PageProps) {
       </div>
 
       <section className="card">
-        <h2>Tracking</h2>
+        <div className="card-head">
+          <h2>Tracking</h2>
+          <div className="btn-row">
+          <div className="seg" role="group" aria-label="Show amounts">
+            {VIEWS.map(([k, label]) => (
+              <button
+                key={k}
+                aria-pressed={view === k}
+                onClick={() => {
+                  setView(k)
+                  localStorage.setItem("lumaurel-recurring-view", k)
+                }}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          {data.items.length > 1 && (
+            <select
+              className="select"
+              aria-label="Sort tracked items"
+              value={sort}
+              onChange={(e) => {
+                setSort(e.target.value as Sort)
+                localStorage.setItem("lumaurel-recurring-sort", e.target.value)
+              }}
+            >
+              {SORTS.map(([k, label]) => (
+                <option key={k} value={k}>
+                  {label}
+                </option>
+              ))}
+            </select>
+          )}
+          </div>
+        </div>
         {data.items.length === 0 && <div className="empty">Nothing yet. Track a suggestion below or add one yourself</div>}
-        <ul className="rec-list">{data.items.map(row)}</ul>
+        <ul className="rec-list">{sorted.map(row)}</ul>
       </section>
 
       {data.suggestions.length > 0 && (
