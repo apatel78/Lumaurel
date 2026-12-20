@@ -34,18 +34,54 @@ pub async fn set_limit(State(st): State<AppState>, ctx: Ctx, Form(f): Form<Limit
         None
     } else {
         match money::parse_dollars(&raw) {
-            Ok(c) if c >= 0 => Some(c),
-            _ => return Ok(ctx.redirect_alert(&back, "Enter the limit as dollars, like 400 or 250.50")),
+            Ok(c) if c > 0 => Some(c),
+            _ => return Ok(ctx.redirect_alert(&back, "Enter a limit above zero, like 400, or leave it empty")),
         }
     };
     spending::set_limit(&mut conn, c.id, month, cents).await?;
+    // A limit set for a later month takes over then, so don't claim "on".
+    let next: Option<chrono::NaiveDate> = sqlx::query_scalar("SELECT min(effective_from) FROM budgets WHERE category_id = $1 AND effective_from > $2")
+        .bind(c.id)
+        .bind(month)
+        .fetch_one(&mut *conn)
+        .await?;
+    let span = match next {
+        Some(n) => format!("from {} until {}, when the next limit starts", ui::month_label(month), ui::month_label(n)),
+        None => format!("from {} on", ui::month_label(month)),
+    };
     let msg = match cents {
-        Some(v) => format!("{}: {} a month from {} on", c.name, money::format(v), ui::month_label(month)),
-        None => format!("Removed the {} limit from {} on", c.name, ui::month_label(month)),
+        Some(v) => format!("{}: {} a month {span}", c.name, money::format(v)),
+        None => format!("Removed the {} limit {span}", c.name),
     };
     Ok(ctx.redirect_notice(&back, &msg))
 }
 
+
+#[derive(Deserialize)]
+pub struct BudgetForm {
+    month: Option<String>,
+    limit: Option<String>,
+}
+
+/// POST /spending/budget: one amount for the whole month (empty removes it).
+pub async fn set_budget(State(st): State<AppState>, ctx: Ctx, Form(f): Form<BudgetForm>) -> Res {
+    let back = ctx.back_or("/spending");
+    let raw = f.limit.unwrap_or_default();
+    let cents = match money::parse_dollars(&raw) {
+        _ if raw.trim().is_empty() => None,
+        Ok(c) if c > 0 => Some(c),
+        Ok(_) => return Ok(ctx.redirect_alert(&back, "Enter a budget above zero, like 3000, or leave it empty")),
+        Err(_) => return Ok(ctx.redirect_alert(&back, "Enter the budget as dollars, like 3000. That one isn't a number or is too large")),
+    };
+    let month = f.month.as_deref().and_then(parse_month).unwrap_or_else(|| month_start(ctx.today));
+    let mut conn = st.db.acquire().await?;
+    spending::set_monthly_budget(&mut conn, month, cents).await?;
+    let msg = match cents {
+        Some(v) => format!("Monthly budget: {} from {} on", money::format(v), ui::month_label(month)),
+        None => format!("Monthly budget removed from {} on", ui::month_label(month)),
+    };
+    Ok(ctx.redirect_notice(&back, &msg))
+}
 
 // ---- Income ---------------------------------------------------------------------
 

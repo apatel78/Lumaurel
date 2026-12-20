@@ -18,7 +18,7 @@ function Source({ s, o, run }: { s: IncomeSource; o: PageProps["o"]; run: PagePr
       <div className="grow">
         <div className="t">{s.name}</div>
         <div className="s">
-          {s.cadence_label} · about {money(s.typical_cents)} · {s.deposit_count} deposits · last {longDate(s.last_seen)}
+          {s.cadence === "irregular" && s.deposit_count < 3 ? "Timing not clear yet" : s.cadence_label} · about {money(s.typical_cents)} · {s.deposit_count} deposits · last {longDate(s.last_seen)}
           {s.status === "confirmed" && catName && ` · tagged ${catName}`}
         </div>
       </div>
@@ -48,7 +48,7 @@ function Source({ s, o, run }: { s: IncomeSource; o: PageProps["o"]; run: PagePr
 /** Every income category in your order, then any deposits without one. */
 function categoryRows(cats: PageProps["o"]["categories"], totals: Data["by_category"]) {
   const of = (id: number | null) => totals.find((t) => t.category_id === id) ?? { total_cents: 0, count: 0 }
-  const rows = cats.filter((c) => c.kind === "income").map((c) => ({ c: c as typeof c | undefined, ...of(c.id) }))
+  const rows = cats.filter((c) => c.kind === "income" && !c.archived).map((c) => ({ c: c as typeof c | undefined, ...of(c.id) }))
   // An archived category still shows in months it has money in.
   const listed = new Set(rows.map((r) => r.c?.id))
   const rest = totals.filter((t) => t.category_id == null || !listed.has(t.category_id))

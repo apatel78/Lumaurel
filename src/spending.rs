@@ -10,6 +10,7 @@ use chrono::NaiveDate;
 use sqlx::PgConnection;
 
 use crate::categorize::payees;
+use crate::models::settings;
 use crate::util::{add_months, month_end, month_key};
 
 const LINES: &str = "SELECT coalesce(s.category_id, t.category_id) AS category_id,
@@ -59,6 +60,30 @@ pub async fn by_category(db: &mut PgConnection, month: NaiveDate) -> sqlx::Resul
     .fetch_all(db)
     .await?;
     Ok(rows.into_iter().map(|(category_id, spent_cents, count)| CategorySpend { category_id, spent_cents, count }).collect())
+}
+
+/// Total spending between two dates, both included.
+pub async fn total_between(db: &mut PgConnection, from: NaiveDate, to: NaiveDate) -> sqlx::Result<i64> {
+    sqlx::query_scalar(&format!("SELECT coalesce(-sum(amount_cents), 0)::bigint FROM ({LINES}) l")).bind(from).bind(to).fetch_one(db).await
+}
+
+type Budgets = std::collections::BTreeMap<String, Option<i64>>;
+
+async fn monthly_budgets(db: &mut PgConnection) -> sqlx::Result<Budgets> {
+    Ok(settings::get(db, "monthly_budgets").await?.and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default())
+}
+
+/// What you wanted to spend in all that month: the latest amount set for it or before.
+pub async fn monthly_budget(db: &mut PgConnection, month: NaiveDate) -> sqlx::Result<Option<i64>> {
+    let key = month.format("%Y-%m").to_string();
+    Ok(monthly_budgets(db).await?.range(..=key).next_back().and_then(|(_, v)| *v))
+}
+
+/// From this month on (None removes it).
+pub async fn set_monthly_budget(db: &mut PgConnection, month: NaiveDate, cents: Option<i64>) -> sqlx::Result<()> {
+    let mut all = monthly_budgets(db).await?;
+    all.insert(month.format("%Y-%m").to_string(), cents);
+    settings::set(db, "monthly_budgets", &serde_json::json!(all)).await
 }
 
 /// What each transaction adds to one category's spending in a month (a split: its lines there).

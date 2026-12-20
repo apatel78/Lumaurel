@@ -4,6 +4,7 @@ import { AppearancePicker, CategoryMark } from "../components/CategoryMark"
 import { api, tabCache, type CategoryFull, type SettingsInfo } from "../api"
 import { Failed, Loading, PageHead } from "../components/Bits"
 import { confirmDialog } from "../confirm"
+import { isRounded, setRounded } from "../format"
 import type { PageProps } from "./types"
 
 export function SettingsPage({ version }: PageProps) {
@@ -38,6 +39,26 @@ export function SettingsPage({ version }: PageProps) {
             <span className="muted">{sub}</span>
           </a>
         ))}
+        <label className="card settings-item rounded-setting">
+          <span className="rounded-title">
+            <strong>Rounded figures</strong>
+            <span className="switch">
+              <input
+                type="checkbox"
+                role="switch"
+                aria-label="Rounded figures"
+                checked={isRounded()}
+                onChange={(e) => {
+                  setRounded(e.target.checked)
+                  // Every amount on screen changes, so draw the app again.
+                  location.reload()
+                }}
+              />
+              <span />
+            </span>
+          </span>
+          <span className="muted">Show amounts to the nearest dollar</span>
+        </label>
       </div>
       <form method="post" action="/logout" onSubmit={() => tabCache.clear()}>
         <button className="btn-ghost bad">Sign out</button>
@@ -188,7 +209,7 @@ function CategoryList({ cats, run }: { cats: CategoryFull[]; run: PageProps["run
       {order.map((id) => {
         const c = byId.get(id)
         if (!c) return null
-        return <CategoryRow key={`${c.id}-${c.name}-${c.color}-${c.archived}`} c={c} run={run} grip={{ onPointerDown: drag(id), onKeyDown: key(id), "aria-label": `Move ${c.name}` }} />
+        return <CategoryRow key={`${c.id}-${c.name}-${c.color}`} c={c} run={run} grip={{ onPointerDown: drag(id), onKeyDown: key(id), "aria-label": `Move ${c.name}` }} />
       })}
     </ul>
   )
@@ -241,7 +262,7 @@ function CategoryRow({ c, run, grip }: { c: CategoryFull; run: PageProps["run"];
           {c.name}
         </a>
         <div className="s">
-          {c.txn_count.toLocaleString()} transactions · {c.rule_count} rule{c.rule_count === 1 ? "" : "s"}
+          {c.txn_count.toLocaleString()} transaction{c.txn_count === 1 ? "" : "s"} · {c.rule_count} rule{c.rule_count === 1 ? "" : "s"}
           {c.archived && " · Archived"}
         </div>
       </div>
@@ -256,7 +277,7 @@ function CategoryRow({ c, run, grip }: { c: CategoryFull; run: PageProps["run"];
           <button
             className="btn-outline bad"
             onClick={async () => {
-              const used = c.txn_count ? ` Its ${c.txn_count.toLocaleString()} transaction${c.txn_count === 1 ? "" : "s"} will be re-filed by your rules, or left uncategorized` : ""
+              const used = c.txn_count ? ` Its ${c.txn_count.toLocaleString()} transaction${c.txn_count === 1 ? "" : "s"} will be re-filed by your rules, or left uncategorized.` : ""
               if (await confirmDialog(`Delete ${c.name} for good?${used} Its rules and limits are deleted too`, { confirm: "Delete" })) run(api.deleteCategory(c.id))
             }}
           >

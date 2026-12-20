@@ -6,6 +6,7 @@ export function confirmDialog(message: string, opts: { confirm?: string; danger?
     d.className = "confirm-dialog"
     const p = document.createElement("p")
     p.textContent = message
+  p.style.whiteSpace = "pre-line"
     const row = document.createElement("div")
     row.className = "confirm-actions"
     const cancel = document.createElement("button")

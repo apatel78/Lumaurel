@@ -2,7 +2,7 @@ import { useEffect, useState } from "react"
 import { CategoryMark } from "../components/CategoryMark"
 import { api, type Category, type RecurringItem, type RecurringPage as Data, type Suggestion } from "../api"
 import { CADENCE_LABEL, dollars, longDate, money, signed, toInput } from "../format"
-import { BackLink } from "../components/Bits"
+import { BackLink, useReturnFocus } from "../components/Bits"
 import { confirmDialog } from "../confirm"
 import type { PageProps } from "./types"
 
@@ -31,6 +31,7 @@ const draftOf = (x: { name: string; amount_cents: number; cadence: string; next_
 })
 
 function RecurringForm({ draft, cats, cadences, submit, onSave, onCancel }: { draft: Draft; cats: Category[]; cadences: Data["cadences"]; submit: string; onSave: (d: Draft) => Promise<boolean>; onCancel: () => void }) {
+  useReturnFocus()
   const [d, setD] = useState(draft)
   const set = (k: keyof Draft) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => setD({ ...d, [k]: e.target.value })
   return (
@@ -103,7 +104,7 @@ export function RecurringPage({ o, version, run }: PageProps) {
     api.recurring().then(setData)
   }, [version])
   if (!data) return <div className="skeleton" style={{ height: 300 }} />
-  const cats = o.categories.filter((c) => c.kind !== "transfer")
+  const cats = o.categories.filter((c) => c.kind !== "transfer" && !c.archived)
   const save = (id: number | null) => async (d: Draft) => {
     const ok = await run(api.saveRecurring(id, { ...d, active: d.active }))
     if (ok) {

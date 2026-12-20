@@ -2,7 +2,7 @@
 {% block content %}
 <header class="page-head">
   <div class="head-title"><a class="back-link" href="/app/#/settings" aria-label="Back to settings" title="Back to settings"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg></a><h1>Connections</h1></div>
-  {% include "sync_button.html" %}
+  {% if !connections.is_empty() %}{% include "sync_button.html" %}{% endif %}
 </header>
 
 {% for c in connections %}
@@ -42,7 +42,7 @@
   <p class="muted">{% if institutions.is_empty() %}Each institution shows up here once it syncs{% else %}Verified means recent balances, plus transactions or holdings{% endif %}</p>
   {% for i in institutions %}
   <details class="inst"{% if i.status.css() != "ok" %} open{% endif %}>
-    <summary><span class="inst-name">{{ i.name }}</span><span class="pill {{ i.status.css() }}">{{ i.status.label() }}</span></summary>
+    <summary><span class="inst-name">{{ i.name }}</span>{% if i.by_hand() %}<span class="pill">Added by hand</span>{% else %}<span class="pill {{ i.status.css() }}">{{ i.status.label() }}</span>{% endif %}</summary>
     {% if let Some(id) = i.watched_id %}
     <div class="spread"><span class="muted">On your watch list</span><form method="post" action="/settings/coverage/watch/{{ id }}/remove" class="inline"><button class="btn small">Stop watching</button></form></div>
     {% endif %}
@@ -55,9 +55,9 @@
     {% for a in i.accounts %}
       <tr>
         <td data-label="Account"><a href="/accounts/{{ a.facts.id }}">{{ a.facts.name }}</a><br><small class="muted">{{ crate::models::type_label(a.facts.account_type.as_str()) }}{% if a.facts.has_loan_terms %} · loan terms{% endif %}</small></td>
-        <td data-label="Source">{{ a.facts.source }}<br><small class="muted">synced {{ self.when(a.facts.last_success_at) }}</small></td>
+        <td data-label="Source">{{ a.facts.source }}<br><small class="muted">{% if a.facts.source == "manual / CSV" %}added by hand{% else %}synced {{ self.when(a.facts.last_success_at) }}{% endif %}</small></td>
         <td data-label="Balance" class="{{ a.balance.css() }}">
-          {% if let Some(b) = a.facts.balance_cents %}<span class="amount">{{ crate::money::format(**b) }}</span>{% else %}missing{% endif %}
+          {% if let Some(b) = a.facts.balance_cents %}<span class="amount">{{ l.money(b) }}</span>{% else %}missing{% endif %}
           {% if let Some(d) = a.facts.balance_date %}<br><small class="{% if a.fresh %}muted{% else %}warn{% endif %}">as of {{ d }}</small>{% endif %}
         </td>
         <td data-label="Transactions" class="{{ a.transactions.css() }}">
@@ -85,7 +85,7 @@
 
 <section class="card">
   <h2>{% if has_simplefin %}Reconnect SimpleFIN{% else %}Connect SimpleFIN{% endif %}</h2>
-  <p class="muted">In SimpleFIN Bridge, go to My Account → Apps → New Connection, create a setup token and paste it here. It works once.</p>
+  <p class="muted"><a href="https://beta-bridge.simplefin.org" rel="noreferrer" target="_blank">SimpleFIN Bridge</a> is a low-cost service that reads your banks for apps like this one; you sign in to your banks there, never here. In SimpleFIN Bridge, go to My Account → Apps → New Connection, create a setup token and paste it here. It works once.</p>
   <form method="post" action="/settings/connections" class="stack">
     <textarea name="setup_token" rows="3" placeholder="aHR0cHM6Ly9..." required autocomplete="off" aria-label="SimpleFIN setup token"></textarea>
     <div><button class="btn primary" data-busy="Connecting…">Connect SimpleFIN</button></div>
@@ -107,9 +107,9 @@
   {% endif %}
 </section>
 
+{% if !runs.is_empty() %}
 <section class="card">
   <h2>Recent syncs</h2>
-  {% if runs.is_empty() %}<p class="muted">None yet</p>{% endif %}
   <div class="scroll-x"><table class="plain">
     <thead><tr><th>When</th><th>How</th><th>Result</th><th class="r">New</th></tr></thead>
     <tbody>
@@ -123,4 +123,5 @@
     </tbody>
   </table></div>
 </section>
+{% endif %}
 {% endblock %}

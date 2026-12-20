@@ -49,26 +49,36 @@ pub fn step(cadence: &str, d: NaiveDate) -> NaiveDate {
     }
 }
 
-/// The first date on or after `today`, walking forward from `next`.
-pub fn next_on_or_after(cadence: &str, mut next: NaiveDate, today: NaiveDate) -> NaiveDate {
-    for _ in 0..2000 {
-        if next >= today {
-            break;
-        }
-        next = step(cadence, next);
+/// The `i`th date counting from `anchor`. Month-based cadences are counted from the
+/// anchor itself, so a bill on the 31st goes back to the 31st after a short month.
+fn occurrence(cadence: &str, anchor: NaiveDate, previous: NaiveDate, i: i32) -> NaiveDate {
+    match cadence {
+        "monthly" => add_months_keep_day(anchor, i),
+        "quarterly" => add_months_keep_day(anchor, 3 * i),
+        "yearly" => add_months_keep_day(anchor, 12 * i),
+        _ => step(cadence, previous),
     }
-    next
+}
+
+/// Every date from `anchor` on.
+fn dates<'a>(cadence: &'a str, anchor: NaiveDate) -> impl Iterator<Item = NaiveDate> + 'a {
+    let mut previous = anchor;
+    (0..2000).map(move |i| {
+        if i > 0 {
+            previous = occurrence(cadence, anchor, previous, i);
+        }
+        previous
+    })
+}
+
+/// The first date on or after `today`, walking forward from `next`.
+pub fn next_on_or_after(cadence: &str, next: NaiveDate, today: NaiveDate) -> NaiveDate {
+    dates(cadence, next).find(|d| *d >= today).unwrap_or(next)
 }
 
 /// Dates in [today, horizon].
 pub fn project(cadence: &str, next: NaiveDate, today: NaiveDate, horizon: NaiveDate) -> Vec<NaiveDate> {
-    let mut d = next_on_or_after(cadence, next, today);
-    let mut out = vec![];
-    while d <= horizon && out.len() < 40 {
-        out.push(d);
-        d = step(cadence, d);
-    }
-    out
+    dates(cadence, next).skip_while(|d| *d < today).take_while(|d| *d <= horizon).take(40).collect()
 }
 
 /// Guesses the cadence from the day gaps between occurrences.
@@ -181,14 +191,7 @@ fn period_days(cadence: &str) -> i64 {
 
 /// The next date that hasn't been paid yet.
 pub fn next_due(cadence: &str, next: NaiveDate, today: NaiveDate, last_seen: Option<NaiveDate>) -> NaiveDate {
-    let mut d = next_on_or_after(cadence, next, today);
-    for _ in 0..50 {
-        if !already_paid(cadence, d, last_seen) {
-            break;
-        }
-        d = step(cadence, d);
-    }
-    d
+    dates(cadence, next).skip_while(|d| *d < today).take(50).find(|d| !already_paid(cadence, *d, last_seen)).unwrap_or(next)
 }
 
 /// A charge that already posted near this date (banks post a few days early
@@ -281,5 +284,11 @@ mod tests {
     fn projection_starts_today_or_later() {
         let got = project("monthly", d("2026-10-08"), d("2026-12-15"), d("2027-01-14"));
         assert_eq!(got, vec![d("2027-01-08")]);
+    }
+
+    #[test]
+    fn a_month_end_bill_stays_on_the_month_end() {
+        let d = |m, day| NaiveDate::from_ymd_opt(2026, m, day).unwrap();
+        assert_eq!(project("monthly", d(1, 31), d(1, 1), d(4, 30)), vec![d(1, 31), d(2, 28), d(3, 31), d(4, 30)]);
     }
 }

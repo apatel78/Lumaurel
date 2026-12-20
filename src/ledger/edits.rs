@@ -6,6 +6,7 @@ use sqlx::PgConnection;
 use uuid::Uuid;
 
 use crate::categorize::{classifier, engine};
+use crate::models::settings;
 
 pub const MAX_IDS: usize = 500;
 
@@ -111,6 +112,61 @@ pub async fn clear_category(db: &mut PgConnection, ids: &[Uuid]) -> Result<(), E
     Ok(())
 }
 
+const BULK_UNDO: &str = "bulk_undo";
+
+/// Notes how everything is filed before a bulk change. Call keep_changes after it, in the same transaction.
+pub async fn remember(db: &mut PgConnection) -> sqlx::Result<()> {
+    sqlx::query(
+        "CREATE TEMP TABLE bulk_before ON COMMIT DROP AS
+         SELECT t.id, t.category_id, t.category_locked, t.kind, t.transfer_group_id,
+                coalesce((SELECT jsonb_agg(to_jsonb(s)) FROM transaction_splits s WHERE s.transaction_id = t.id), '[]') AS splits
+         FROM transactions t",
+    )
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+/// Keeps what the change touched, so it can be taken back: the picked rows, and any that
+/// were re-filed along with them (merchant memory, transfer pairs).
+pub async fn keep_changes(db: &mut PgConnection, ids: &[Uuid]) -> sqlx::Result<()> {
+    let before: Option<serde_json::Value> = sqlx::query_scalar(
+        "SELECT jsonb_agg(to_jsonb(b)) FROM bulk_before b JOIN transactions t ON t.id = b.id
+         WHERE t.id = ANY($1)
+           OR (t.category_id, t.category_locked, t.kind, t.transfer_group_id) IS DISTINCT FROM (b.category_id, b.category_locked, b.kind, b.transfer_group_id)",
+    )
+    .bind(ids)
+    .fetch_one(&mut *db)
+    .await?;
+    settings::set(db, BULK_UNDO, &serde_json::json!(before)).await
+}
+
+/// Puts the last bulk change back. Returns how many transactions that was. Call inside a transaction.
+pub async fn undo_bulk(db: &mut PgConnection) -> Result<u64, EditError> {
+    let Some(before) = settings::get(db, BULK_UNDO).await?.filter(|v| v.is_array()) else { return invalid("Nothing to undo") };
+    let restored: Vec<Uuid> = sqlx::query_scalar(
+        "UPDATE transactions t SET category_id = (SELECT c.id FROM categories c WHERE c.id = b.category_id), category_locked = b.category_locked,
+           kind = b.kind, transfer_group_id = b.transfer_group_id, updated_at = now()
+         FROM jsonb_to_recordset($1) AS b(id uuid, category_id bigint, category_locked boolean, kind text, transfer_group_id uuid)
+         WHERE t.id = b.id RETURNING t.id",
+    )
+    .bind(&before)
+    .fetch_all(&mut *db)
+    .await?;
+    sqlx::query("DELETE FROM transaction_splits WHERE transaction_id = ANY($1)").bind(&restored).execute(&mut *db).await?;
+    sqlx::query(
+        "INSERT INTO transaction_splits
+         SELECT s.* FROM jsonb_to_recordset($1) AS b(id uuid, splits jsonb), jsonb_populate_recordset(NULL::transaction_splits, b.splits) s
+         WHERE b.id = ANY($2)",
+    )
+    .bind(&before)
+    .bind(&restored)
+    .execute(&mut *db)
+    .await?;
+    settings::set(db, BULK_UNDO, &serde_json::json!(null)).await?;
+    Ok(restored.len() as u64)
+}
+
 pub struct SplitLine {
     pub category_id: i64,
     pub amount_cents: i64,
@@ -138,7 +194,15 @@ pub async fn save_splits(db: &mut PgConnection, id: Uuid, lines: &[SplitLine]) -
         return invalid("Each line needs an amount");
     }
     let ctx = classifier::load_context(&mut *db).await?;
-    if lines.iter().any(|l| !ctx.categories.get(&l.category_id).is_some_and(|c| !c.archived)) {
+    // An archived category takes nothing new, but what's already in it can stay.
+    let had: Vec<i64> = sqlx::query_scalar(
+        "SELECT category_id FROM transactions WHERE id = $1 AND category_id IS NOT NULL
+         UNION SELECT category_id FROM transaction_splits WHERE transaction_id = $1 AND category_id IS NOT NULL",
+    )
+    .bind(id)
+    .fetch_all(&mut *db)
+    .await?;
+    if lines.iter().any(|l| !ctx.categories.get(&l.category_id).is_some_and(|c| !c.archived || had.contains(&l.category_id))) {
         return invalid("Pick a category for each line");
     }
     sqlx::query("DELETE FROM transaction_splits WHERE transaction_id = $1").bind(id).execute(&mut *db).await?;

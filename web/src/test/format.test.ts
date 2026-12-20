@@ -1,19 +1,19 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it } from "vitest"
-import { addMonths, categoryColor, compact, dateRange, dollars, money, pct, setDemo, signed, toInput } from "../format"
+import { addMonths, categoryColor, compact, dateRange, dollars, money, pct, setDemo, setRounded, signed, toInput } from "../format"
 
 afterEach(() => setDemo(false))
 
 describe("money formatting", () => {
-  it("formats whole and exact dollars", () => {
-    expect(dollars(123456)).toBe("$1,235")
+  it("shows cents only when there are some", () => {
+    expect(dollars(123456)).toBe("$1,234.56")
     expect(money(123456)).toBe("$1,234.56")
     expect(money(-5)).toBe("-$0.05")
   })
   it("uses a true minus sign for signed amounts", () => {
-    expect(signed(-2500)).toBe("−$25.00")
-    expect(signed(2500)).toBe("+$25.00")
-    expect(signed(0)).toBe("+$0.00")
+    expect(signed(-2500)).toBe("−$25")
+    expect(signed(2500)).toBe("+$25")
+    expect(signed(0)).toBe("+$0")
     expect(signed(-250000, dollars)).toBe("−$2,500")
   })
   it("abbreviates big numbers", () => {
@@ -43,7 +43,7 @@ describe("demo mode", () => {
     expect(localStorage.getItem("lumaurel-demo")).toBeNull()
     expect(document.cookie).not.toContain("lumaurel_demo=1")
     expect(document.documentElement.classList.contains("demo-mode")).toBe(false)
-    expect(dollars(123456)).toBe("$1,235")
+    expect(dollars(123456)).toBe("$1,234.56")
   })
 })
 
@@ -67,5 +67,14 @@ describe("category colors", () => {
     expect(categoryColor({ id: 1, key: "housing", name: "Housing", kind: "expense", color: "#ff0000" })).toBe("#ff0000")
     expect(categoryColor({ id: 99, key: null, name: "Pets", kind: "expense", color: "#22aa66" })).toBe("#22aa66")
     expect(categoryColor(undefined)).toBe("#8b8f97")
+  })
+})
+
+describe("rounded figures", () => {
+  it("rounds to the nearest dollar when switched on", () => {
+    expect(money(123450)).toBe("$1,234.50")
+    setRounded(true)
+    expect([money(123450), money(-123449), money(-40)]).toEqual(["$1,235", "-$1,234", "$0"])
+    setRounded(false)
   })
 })

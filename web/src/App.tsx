@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 import { api, tabCache, type Overview } from "./api"
-import { InvestmentsCard, Kpis, MonthCard, NetWorthCard, UpcomingCard } from "./components/Cards"
+import { InvestmentsCard, Kpis, MonthCard, NetWorthCard, GetStarted, UpcomingCard } from "./components/Cards"
 import { INext, IPrev, ISearch } from "./components/Icons"
 import { Sidebar } from "./components/Sidebar"
 import { Transactions } from "./components/Transactions"
 import { addMonths, isDemo, monthKey, setDemo } from "./format"
+import { confirmDialog } from "./confirm"
 import { RecurringPage } from "./pages/Recurring"
 import { RulesPage } from "./pages/Rules"
 import { TripPage, TripsPage } from "./pages/Trips"
@@ -77,7 +78,18 @@ export default function App() {
     return () => clearTimeout(t)
   }, [query])
 
-  const toggleDemo = useCallback(() => {
+  // Switching demo mode reloads the page's contents; put the focus back on the switch afterwards.
+  const refocus = useRef(false)
+  useEffect(() => {
+    if (!data || !refocus.current) return
+    refocus.current = false
+    document.querySelector<HTMLElement>(".demo-toggle input")?.focus()
+  }, [data])
+
+  const toggleDemo = useCallback(async () => {
+    // Turning it off puts real money on screen, maybe in front of whoever you're showing.
+    if (isDemo() && !(await confirmDialog("Leave demo mode and show your real numbers?", { confirm: "Show them", danger: false }))) return
+    refocus.current = !!document.activeElement?.closest(".demo-toggle")
     setDemo(!isDemo())
     setDemoState(isDemo())
     // Demo mode is a different set of data, so an open account or trip doesn't exist there.
@@ -125,10 +137,10 @@ export default function App() {
   const last = useRef(section)
   useEffect(() => {
     const name = section ? (section === "hsa" ? "HSA" : section[0].toUpperCase() + section.slice(1)) : "Overview"
-    document.title = `${name} · Lumaurel`
+    document.title = `${demo ? "DEMO · " : ""}${name} · Lumaurel`
     if (last.current !== section && (last.current === "rules" || section === "rules")) setQuery("")
     last.current = section
-  }, [section])
+  }, [section, demo])
 
   const refresh = useCallback((message?: string) => {
     if (message) setToast(message)
@@ -195,7 +207,7 @@ export default function App() {
         ref={search}
         type="search"
         aria-label="Search transactions"
-        placeholder={page === "rules" ? "Filter rules" : "Search merchants, notes, trips"}
+        placeholder={page === "rules" ? "Filter rules" : "Search merchants, amounts, trips"}
         value={query}
         onChange={(e) => {
           setQuery(e.target.value)
@@ -255,7 +267,8 @@ export default function App() {
         <header className="head">
           <div className="head-left">
             <h1>Overview</h1>
-            <div className="month-switch">
+            {data.accounts.length > 0 && (
+              <div className="month-switch">
               <button className="icon-btn" aria-label="Previous month" onClick={() => setMonth(addMonths(current, -1))}>
                 <IPrev />
               </button>
@@ -272,9 +285,10 @@ export default function App() {
                 <INext />
               </button>
             </div>
+            )}
           </div>
           <div className="head-right">
-            {searchBox}
+            {data.accounts.length > 0 && searchBox}
             {data.uncategorized > 0 && (
               <a className="btn-accent" href="#/transactions?category=none" onClick={() => setQuery("")}>
                 Review {data.uncategorized} uncategorized
@@ -283,7 +297,8 @@ export default function App() {
           </div>
         </header>
         {/* While searching, the results come straight under the search box. */}
-        {!query.trim() && (
+        {!query.trim() && data.accounts.length === 0 && <GetStarted onDemo={toggleDemo} />}
+        {!query.trim() && data.accounts.length > 0 && (
           <>
             <Kpis o={data} />
             <div className="row">
@@ -296,7 +311,7 @@ export default function App() {
             </div>
           </>
         )}
-        <Transactions accounts={data.accounts} categories={data.categories} uncategorized={data.uncategorized} query={debounced} version={version} onChanged={refresh} />
+        {data.accounts.length > 0 && <Transactions accounts={data.accounts} categories={data.categories} uncategorized={data.uncategorized} query={debounced} version={version} onChanged={refresh} />}
       </>
     )
   }
@@ -314,6 +329,11 @@ export default function App() {
             <button className="link-btn" onClick={toggleDemo}>
               Show real numbers
             </button>
+          </div>
+        )}
+        {data.accounts.length === 0 && ["transactions", "spending", "income"].includes(page) && (
+          <div className="demo-banner" role="status">
+            Nothing to show yet. <a href="#/">Connect a bank or add an account</a> to start.
           </div>
         )}
         {body}

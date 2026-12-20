@@ -1,0 +1,184 @@
+// @vitest-environment jsdom
+import { act } from "react"
+import { createRoot, type Root } from "react-dom/client"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import App from "../App"
+import { api, type Category, type Txn } from "../api"
+import { GetStarted, overWhat } from "../components/Cards"
+import { SplitEditor } from "../components/SplitEditor"
+import { TxnPanel } from "../components/TxnPanel"
+import { confirmDialog } from "../confirm"
+import { costBasis, inCurrency, looksLikeCardPayment, payoff, setDemo } from "../format"
+import { Holdings, payoffLine } from "../pages/Investments"
+import { previewText } from "../pages/Rules"
+import { limitsOver, useHashMonth } from "../pages/Spending"
+
+;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+let el: HTMLDivElement
+let root: Root
+const render = (node: React.ReactNode) => act(async () => root.render(node))
+const button = (text: string) => [...document.querySelectorAll("button")].find((b) => b.textContent === text)!
+beforeEach(() => {
+  el = document.createElement("div")
+  document.body.append(el)
+  root = createRoot(el)
+  // jsdom has dialogs without the modal methods.
+  HTMLDialogElement.prototype.showModal = function () {
+    this.setAttribute("open", "")
+  }
+  HTMLDialogElement.prototype.close = function () {
+    this.removeAttribute("open")
+    this.dispatchEvent(new Event("close"))
+  }
+})
+afterEach(() => {
+  act(() => root.unmount())
+  document.body.innerHTML = ""
+  setDemo(false)
+  location.hash = ""
+  vi.unstubAllGlobals()
+})
+
+const txn = (over: Partial<Txn>): Txn => ({
+  id: "t", date: "2026-12-01", title: "Card", description: "PAYMENT THANK YOU", account: "Card", amount_cents: 5000, pending: false, kind: "income",
+  category_id: null, needs_review: true, split_count: 0, merchant: "Card", display_name: null, alias: null, trip_id: null, trip_name: null,
+  category_locked: false, note: null, ...over,
+})
+const transfer = { id: 9, key: "transfer", name: "Transfer", kind: "transfer", color: "#000", icon: null } as unknown as Category
+
+describe("loan payoff", () => {
+  it("counts months and interest, and says when the payment is too small", () => {
+    expect(payoff(120_000, 0, 10_000)).toEqual({ months: 12, interest_cents: 0 })
+    const p = payoff(1_000_000, 600, 50_000)!
+    expect(p.months).toBe(22)
+    expect(p.interest_cents).toBeGreaterThan(50_000)
+    expect(payoff(1_000_000, 1200, 10_000)).toBeNull()
+  })
+  it("describes it from the typed payment, else the recent average", () => {
+    expect(payoffLine(130_000, { rate_bps: 0, average_payment_cents: 10_000 })).toBe("paid off in 1 year 1 month, $0 more in interest")
+    expect(payoffLine(1_000_000, { rate_bps: 2400, payment_cents: 100 })).toBe("the payment doesn't cover the interest")
+    expect(payoffLine(1000, {})).toBeNull()
+  })
+})
+
+describe("money helpers", () => {
+  it("totals cost basis over holdings that have one, leaving cash out", () => {
+    const h = (type: string, value_cents: number, cost_basis_cents: number | null) => ({ type, value_cents, cost_basis_cents })
+    expect(costBasis([h("stock", 300, 200), h("etf", 500, null), h("cash", 100, null)])).toEqual({ cost_cents: 200, gain_cents: 100, missing: 1 })
+    expect(costBasis([h("cash", 1, 1)])).toBeNull()
+  })
+  it("converts at your own rate", () => expect(inCurrency(10_000, "EUR", 0.92)).toBe("€92.00"))
+  it("adds up what's over the limits", () => expect(limitsOver([{ spent_cents: 150, limit_cents: 100 }, { spent_cents: 50, limit_cents: 100 }, { spent_cents: 9, limit_cents: null }])).toBe(50))
+  it("spots card payments", () => {
+    for (const s of ["AUTOPAY PAYMENT", "Payment - Thank You", "CHASE CREDIT CARD EPAY"]) expect(looksLikeCardPayment(s), s).toBe(true)
+    expect(looksLikeCardPayment("COFFEE SHOP")).toBe(false)
+  })
+  it("lists what a rule would change", () => {
+    const text = previewText(3, [{ date: "2026-01-02", title: "Netflix", amount_cents: -1549, category: "Dining" }])
+    expect(text).toContain("changes 3 transactions")
+    expect(text).toContain("Netflix · −$15.49 → Dining")
+    expect(text).toContain("and 2 more")
+  })
+})
+
+describe("screens", () => {
+  it("says how far back a young net worth goes", () => {
+    expect(overWhat([["2026-10-05", 1]], "2026-12-19")).toBe("since Oct 5")
+    expect(overWhat([["2025-12-19", 1]], "2026-12-19")).toBe("over 12 months")
+  })
+  it("offers a way to start, including the demo", async () => {
+    const demo = vi.fn()
+    await render(<GetStarted onDemo={demo} />)
+    expect(el.querySelector('a[href="/settings/connections"]')).not.toBeNull()
+    await act(async () => button("Try demo").click())
+    expect(demo).toHaveBeenCalled()
+  })
+  it("shows holdings on an account without the period column", async () => {
+    const h = { id: 1, symbol: "VTI", name: "Index", type: "etf", quantity: "1", price_cents: 100, value_cents: 100, cost_basis_cents: 50, gain_cents: 50, period_change_cents: null, accounts: ["IRA"], as_of: "2026-12-01" }
+    await render(<Holdings d={{ holdings: [h] }} period={false} />)
+    expect(el.textContent).toContain("VTI")
+    expect(el.textContent).not.toContain("This period")
+  })
+  it("suggests Transfers for a card payment", async () => {
+    const set = vi.spyOn(api, "setCategory").mockResolvedValue({ message: "ok" } as never)
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("{}")))
+    await render(<TxnPanel t={txn({})} categories={[transfer]} trips={[]} onClose={() => {}} run={async () => true} />)
+    await act(async () => button("File as a transfer").click())
+    expect(set).toHaveBeenCalledWith("t", 9, false)
+  })
+  it("leaves a split with Escape without closing the panel", async () => {
+    const cancel = vi.fn()
+    const outer = vi.fn()
+    window.addEventListener("keydown", outer)
+    await render(<SplitEditor t={txn({})} categories={[transfer]} onCancel={cancel} run={async () => true} />)
+    await act(async () => void el.querySelector("input")!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })))
+    expect(cancel).toHaveBeenCalled()
+    expect(outer).not.toHaveBeenCalled()
+    window.removeEventListener("keydown", outer)
+  })
+  it("goes back to this month when the tab is tapped again", async () => {
+    location.hash = "#/spending?month=2026-01"
+    let month: string | undefined
+    function Probe() {
+      month = useHashMonth()[0]
+      return null
+    }
+    await render(<Probe />)
+    expect(month).toBe("2026-01")
+    await act(async () => {
+      location.hash = "#/spending"
+      window.dispatchEvent(new HashChangeEvent("hashchange"))
+    })
+    expect(month).toBeUndefined()
+  })
+  it("keeps line breaks in a confirmation", async () => {
+    const answer = confirmDialog("one\ntwo")
+    expect(document.querySelector("p")!.style.whiteSpace).toBe("pre-line")
+    button("Cancel").click()
+    expect(await answer).toBe(false)
+  })
+})
+
+describe("sending", () => {
+  it("sends a double-click once, and again after it answers", async () => {
+    const fetch = vi.fn(async () => new Response('{"message":"ok"}'))
+    vi.stubGlobal("fetch", fetch)
+    await Promise.all([api.rerunRules(), api.rerunRules()])
+    expect(fetch).toHaveBeenCalledTimes(1)
+    await api.rerunRules()
+    expect(fetch).toHaveBeenCalledTimes(2)
+  })
+  it("reads a preview's count and rows", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response('{"message":"2","changes":[{"title":"x"}]}')))
+    expect(await api.previewRule(null, { pattern: "x" })).toEqual({ count: 2, changes: [{ title: "x" }] })
+  })
+})
+
+describe("demo mode", () => {
+  it("stays on if only the cookie survived", async () => {
+    localStorage.clear()
+    document.cookie = "lumaurel_demo=1; path=/"
+    vi.resetModules()
+    const fresh = await import("../format")
+    expect(fresh.isDemo()).toBe(true)
+    expect(localStorage.getItem(fresh.DEMO_KEY)).toBe("1")
+    fresh.setDemo(false)
+  })
+  it("names the tab, asks before showing real numbers, and greets an empty app", async () => {
+    const overview = { accounts: [], categories: [], uncategorized: 0, last_sync_label: "never", today: "2026-12-19", month: { start: "2026-12-01", label: "December 2026" } }
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => new Response(JSON.stringify(url.includes("overview") ? overview : { rows: [], trips: [], count: 0 }))))
+    setDemo(true)
+    await render(<App />)
+    await act(async () => new Promise((r) => setTimeout(r, 20)))
+    expect(document.title).toBe("DEMO · Overview · Lumaurel")
+    expect(el.textContent).toContain("Get started")
+    // No empty transaction table or sync box before there's an account.
+    expect(el.querySelector("table")).toBeNull()
+    expect(el.querySelector(".month-switch, input[type=search]")).toBeNull()
+    expect(el.textContent).not.toContain("Sync now")
+    await act(async () => button("Show real numbers").click())
+    expect(document.querySelector(".confirm-dialog")?.textContent).toContain("real numbers")
+    await act(async () => button("Cancel").click())
+    expect(el.querySelector(".demo-banner")).not.toBeNull()
+  })
+})

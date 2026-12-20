@@ -2,7 +2,7 @@ import { useEffect, useState } from "react"
 import { CategoryMark, categoryLabel } from "../components/CategoryMark"
 import { api, type Category, type SpendingCategoryPage, type SpendingPage as Data } from "../api"
 import { categoryColor, dollars, money, shortDate, signed, toInput } from "../format"
-import { Failed, Loading, MonthBars, MonthSwitch, PageHead, Stat } from "../components/Bits"
+import { Failed, Loading, MonthBars, MonthSwitch, PageHead, Stat, useReturnFocus } from "../components/Bits"
 import { CategoryPill } from "../components/Transactions"
 import { RowPanel } from "../components/TxnPanel"
 import type { PageProps } from "./types"
@@ -11,6 +11,12 @@ import type { PageProps } from "./types"
 export function useHashMonth(): [string | undefined, (m: string | undefined) => void] {
   const read = () => new URLSearchParams(location.hash.split("?")[1] ?? "").get("month") ?? undefined
   const [m, setM] = useState(read)
+  // Tapping the tab again goes back to this month.
+  useEffect(() => {
+    const changed = () => setM(read())
+    window.addEventListener("hashchange", changed)
+    return () => window.removeEventListener("hashchange", changed)
+  }, [])
   const set = (next: string | undefined) => {
     const [path, query] = location.hash.split("?")
     const params = new URLSearchParams(query)
@@ -23,6 +29,7 @@ export function useHashMonth(): [string | undefined, (m: string | undefined) => 
 }
 
 function LimitEditor({ category, month, limit, run, onDone }: { category: Category; month: string; limit: number | null; run: PageProps["run"]; onDone: () => void }) {
+  useReturnFocus()
   const [v, setV] = useState(toInput(limit))
   return (
     <form
@@ -62,10 +69,11 @@ export function SpendingPage({ o, version, run }: PageProps) {
   const cats = new Map(o.categories.map((c) => [c.id, c]))
   const rows = [...d.rows].sort((a, b) => b.spent_cents - a.spent_cents)
   const used = new Set(rows.map((r) => r.category_id))
-  const others = o.categories.filter((c) => c.kind === "expense" && !used.has(c.id))
+  const others = o.categories.filter((c) => c.kind === "expense" && !c.archived && !used.has(c.id))
   const pace = d.month.current ? d.month.day / d.month.days_in_month : null
   const max = Math.max(1, ...rows.map((r) => Math.max(r.spent_cents, r.limit_cents ?? 0)))
-  const change = d.total_cents - d.previous_cents
+  const before = d.previous_same_days_cents ?? d.previous_cents
+  const change = d.total_cents - before
 
   return (
     <>
@@ -74,15 +82,25 @@ export function SpendingPage({ o, version, run }: PageProps) {
       </PageHead>
       <div className="kpis">
         <Stat label={d.month.current ? "Spent so far" : "Spent"} value={dollars(d.total_cents)} sub={`${d.month.label}`} />
-        <Stat label={d.month.current ? "Last month" : "Month before"} value={dollars(d.previous_cents)} sub={<span className={change > 0 ? "bad" : "good"}>{signed(change, dollars)} {d.month.current ? "this month" : `in ${d.month.label.split(" ")[0]}`}</span>} />
-        <Stat label="Soft limits" value={d.budgeted_cents ? dollars(d.budgeted_cents) : "None"} sub={d.budgeted_cents ? `${dollars(limitsLeft(d.rows))} left` : "Set one on any category below"} />
+        <Stat
+          label={d.month.current ? "Last month by now" : "Month before"}
+          value={dollars(before)}
+          sub={
+            <>
+              <span className={change > 0 ? "bad" : "good"}>{dollars(Math.abs(change))} {change > 0 ? "more" : "less"} {d.month.current ? "so far this month" : `in ${d.month.label.split(" ")[0]}`}</span>
+              {d.month.current && ` · whole month ${dollars(d.previous_cents)}`}
+            </>
+          }
+        />
+        <Stat label="Soft limits" value={d.budgeted_cents ? dollars(d.budgeted_cents) : "None"} sub={d.budgeted_cents ? [limitsLeft(d.rows) > 0 && `${dollars(limitsLeft(d.rows))} left`, limitsOver(d.rows) > 0 && `${dollars(limitsOver(d.rows))} over`].filter(Boolean).join(", ") || "All used" : "Set one on any category below"} />
         <Stat label="Daily average" value={dollars(d.total_cents / Math.max(1, d.month.day))} sub={`over ${d.month.day} days`} />
       </div>
+      <MonthlyBudget d={d} run={run} />
       <section className="card">
         <div className="card-head">
           <h2>Last 12 months</h2>
           <span className="muted" style={{ fontSize: 12 }}>
-            Click a month to open it
+            Pick a month to open it
           </span>
         </div>
         <MonthBars points={d.trend} selected={d.month.key} onPick={(k) => setMonth(k >= o.today.slice(0, 7) ? undefined : k)} label="Spending by month" />
@@ -91,7 +109,7 @@ export function SpendingPage({ o, version, run }: PageProps) {
         <div className="card-head">
           <h2>By category</h2>
           <span className="muted" style={{ fontSize: 12 }}>
-            Limits are soft: going over is fine
+            Limits are soft: going over is fine · <a href="#/rules">Autosort</a>
           </span>
         </div>
         {rows.length === 0 && <div className="empty">Nothing spent this month yet</div>}
@@ -152,6 +170,82 @@ export function SpendingPage({ o, version, run }: PageProps) {
         </section>
       )}
     </>
+  )
+}
+
+/** One amount for the whole month, and what's safe to spend each remaining day. */
+function MonthlyBudget({ d, run }: { d: Data; run: PageProps["run"] }) {
+  const [editing, setEditing] = useState(false)
+  const [start, setStart] = useState("")
+  const budget = d.budget_cents
+  const left = budget == null ? 0 : budget - d.total_cents
+  const due = d.bills_due_cents ?? 0
+  // Today counts as a day you can still spend on.
+  const days = d.month.days_in_month - d.month.day + 1
+  const save = async (value: string) => (await run(api.setBudget(d.month.key, value))) && setEditing(false)
+  return (
+    <section className="card">
+      <div className="card-head">
+        <h2>Monthly budget</h2>
+        {!editing && (
+          <button
+            className="link-btn small"
+            onClick={() => {
+              setStart(toInput(budget))
+              setEditing(true)
+            }}
+          >
+            {budget == null ? "Set a budget" : "Change"}
+          </button>
+        )}
+      </div>
+      {editing ? (
+        <BudgetForm start={start} removable={budget != null} onSave={save} onCancel={() => setEditing(false)} />
+      ) : budget == null ? (
+        <span className="muted" style={{ fontSize: 13 }}>
+          One number for everything you spend in a month
+        </span>
+      ) : (
+        <>
+          <span style={{ fontSize: 14 }}>
+            <b className={`num ${left < 0 ? "bad" : "good"}`}>{dollars(Math.abs(left))}</b> {left < 0 ? "over your" : "left of"} {dollars(budget)}{left < 0 ? " budget" : ""}
+            {d.month.current && left > 0 && due > 0 && ` · ${dollars(due)} of bills still due`}
+            {d.month.current && left - due > 0 && ` · safe to spend ${dollars((left - due) / Math.max(1, days))} a day`}
+          </span>
+          <div className="bar">
+            <div style={{ width: `${Math.min(100, Math.max(1.5, (d.total_cents / budget) * 100))}%`, background: left < 0 ? "var(--bad)" : "var(--chart-line)" }} />
+          </div>
+        </>
+      )}
+    </section>
+  )
+}
+
+function BudgetForm({ start, removable, onSave, onCancel }: { start: string; removable: boolean; onSave: (value: string) => void; onCancel: () => void }) {
+  useReturnFocus()
+  const [v, setV] = useState(start)
+  return (
+    <form
+      className="inline-form"
+      onKeyDown={(e) => e.key === "Escape" && onCancel()}
+      onSubmit={(e) => {
+        e.preventDefault()
+        onSave(v)
+      }}
+    >
+      <span className="input-prefix">
+        $<input className="input" autoFocus inputMode="decimal" aria-label="Monthly budget" placeholder="3000" value={v} onChange={(e) => setV(e.target.value)} />
+      </span>
+      <button className="btn-accent">Save</button>
+      {removable && (
+        <button type="button" className="btn-ghost" onClick={() => onSave("")}>
+          Remove
+        </button>
+      )}
+      <button type="button" className="btn-ghost" onClick={onCancel}>
+        Cancel
+      </button>
+    </form>
   )
 }
 
@@ -261,6 +355,10 @@ export function CategoryDetail({ id, o, version, run, kind }: PageProps & { id: 
 const shown = (t: SpendingCategoryPage["rows"][number]) => t.in_category_cents ?? t.amount_cents
 
 /** What's left under the limits you set, category by category (going over one doesn't use up another). */
+export function limitsOver(rows: { spent_cents: number; limit_cents: number | null }[]) {
+  return rows.reduce((s, r) => s + (r.limit_cents == null ? 0 : Math.max(0, r.spent_cents - r.limit_cents)), 0)
+}
+
 export function limitsLeft(rows: { spent_cents: number; limit_cents: number | null }[]) {
   return rows.reduce((s, r) => s + (r.limit_cents == null ? 0 : Math.max(0, r.limit_cents - r.spent_cents)), 0)
 }

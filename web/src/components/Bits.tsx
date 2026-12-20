@@ -1,6 +1,6 @@
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import type { Series } from "../api"
-import { addMonths, compact, dollars, parseDate } from "../format"
+import { addMonths, dollars, money, parseDate } from "../format"
 import { INext, IPrev } from "./Icons"
 
 /** ‹ December 2026 › — never past the current month. */
@@ -39,7 +39,7 @@ export function MonthBars({ points, selected, onPick, color = "var(--accent)", l
             onClick={() => onPick?.(key)}
             style={{ cursor: onPick ? "pointer" : "default" }}
           >
-            <span className="tip num">{i === shown ? compact(p[1]) : ""}</span>
+            <span className="tip num">{i === shown ? money(p[1]) : ""}</span>
             <span className="col" style={{ height: `${Math.max(2, (p[1] / max) * 100)}%`, background: on || i === hover ? color : undefined }} />
             <span className="lbl">{parseDate(p[0]).toLocaleDateString("en-US", { month: "short" })[0]}</span>
           </button>
@@ -98,3 +98,21 @@ export function Failed({ error }: { error: string }) {
 }
 
 export const PERIODS = ["1M", "3M", "YTD", "1Y", "ALL"]
+
+/** For a form that replaces or follows the button that opened it: when it closes, focus
+ *  goes back to that button, so keyboard users don't lose their place. */
+export function useReturnFocus() {
+  // Read while first drawing, before the form's own field takes the focus.
+  const [opener] = useState(() => document.activeElement as HTMLElement | null)
+  const [label] = useState(() => opener?.textContent?.trim())
+  useEffect(
+    () => () => {
+      setTimeout(() => {
+        if (!opener || opener === document.body || (document.activeElement && document.activeElement !== document.body)) return
+        const again = opener.isConnected ? opener : [...document.querySelectorAll<HTMLElement>(opener.tagName)].find((e) => e.textContent?.trim() === label)
+        again?.focus()
+      })
+    },
+    [opener, label],
+  )
+}

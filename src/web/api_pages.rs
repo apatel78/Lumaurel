@@ -14,6 +14,7 @@ use uuid::Uuid;
 
 use super::api_v1::txn_json;
 use super::core::*;
+use crate::recurring;
 use crate::categorize::payees;
 use crate::income::{detect, sources};
 use crate::investments::performance::{self, Perf, Series};
@@ -68,11 +69,35 @@ pub async fn spending(State(st): State<AppState>, ctx: Ctx, Query(q): Query<Mont
         }
     }
     let total: i64 = rows.iter().map(|r| r.spent_cents).sum();
+    // For the month under way, last month up to the same day is the fair comparison.
+    let same_days = if month == month_start(ctx.today) {
+        let from = crate::util::add_months(month, -1);
+        let to = from.with_day(ctx.today.day().min(month_end(from).day())).unwrap_or(from);
+        Some(spending::total_between(&mut conn, from, to).await?)
+    } else {
+        None
+    };
+    let budget = spending::monthly_budget(&mut conn, month).await?;
+    // Bills you've confirmed that are still to come this month are already spoken for.
+    let due: i64 = if month == month_start(ctx.today) {
+        let end = month_end(month);
+        recurring::upcoming(&mut conn, ctx.today)
+            .await?
+            .iter()
+            .filter(|u| u.confirmed && u.amount_cents < 0 && u.date <= end && u.category_id.is_none_or(|c| expense.contains(&c)))
+            .map(|u| -u.amount_cents)
+            .sum()
+    } else {
+        0
+    };
     let previous = if trend.len() >= 2 { trend[trend.len() - 2].1 } else { 0 };
     Ok(Json(json!({
         "month": month_json(month, ctx.today),
         "total_cents": total,
         "previous_cents": previous,
+        "previous_same_days_cents": same_days,
+        "budget_cents": budget,
+        "bills_due_cents": due,
         "budgeted_cents": limits.values().sum::<i64>(),
         "trend": series(&trend),
         "rows": out,
@@ -210,7 +235,7 @@ async fn invest_page(st: &AppState, ctx: &Ctx, q: &InvestQuery, hsa: bool) -> Re
     let ids: Vec<Uuid> = accounts.iter().filter(|a| selected.is_none_or(|s| s == a.id)).map(|a| a.id).collect();
     let group = report::performance(&mut conn, &ids, &period, today).await?;
     let all_group = if selected.is_some() { report::performance(&mut conn, &accounts.iter().map(|a| a.id).collect::<Vec<_>>(), &period, today).await? } else { group_clone(&group) };
-    let holdings = report::holdings(&mut conn, &ids, if hsa { today } else { group.perf.start }).await?;
+    let holdings = report::holdings(&mut conn, &ids, group.perf.start).await?;
     let held: HashSet<&String> = holdings.iter().flat_map(|h| h.accounts.iter()).collect();
     let mut body = json!({
         "empty": false,
@@ -291,8 +316,16 @@ pub async fn loans(State(st): State<AppState>, ctx: Ctx) -> Res {
     }
     let start = add_months(month, -11);
     let payments: Vec<(NaiveDate, i64)> = (0..12).map(|i| add_months(start, i)).map(|m| (m, by.get(&month_key(m)).copied().unwrap_or(0))).collect();
+    let mut list = vec![];
+    for a in &loans {
+        let mut v = loan_json(&mut conn, a.id, ctx.today).await?;
+        for (key, value) in [("id", json!(a.id)), ("name", json!(a.name())), ("institution", json!(a.institution)), ("balance_cents", json!(a.display_cents())), ("balance_date", json!(a.balance_date))] {
+            v[key] = value;
+        }
+        list.push(v);
+    }
     Ok(Json(json!({
-        "loans": loans.iter().map(|a| json!({ "id": a.id, "name": a.name(), "institution": a.institution, "balance_cents": a.display_cents(), "balance_date": a.balance_date })).collect::<Vec<_>>(),
+        "loans": list,
         "owed_cents": loans.iter().map(|l| l.display_cents().unwrap_or(0)).sum::<i64>(),
         "paid_12_cents": payments.iter().map(|p| p.1).sum::<i64>(),
         "paid_total_cents": by.values().sum::<i64>(),
@@ -390,7 +423,11 @@ pub async fn account(State(st): State<AppState>, ctx: Ctx, Path(id): Path<Uuid>)
         sqlx::query_as("SELECT count(*), min(posted_date) FROM transactions WHERE account_id = $1").bind(id).fetch_one(&mut *conn).await?;
     let params = Params { account: Some(id.to_string()), ..Default::default() };
     let (recent, _) = Search::new(&params).rows(&mut conn).await?;
+    let loan = if a.account_type == "loan" { Some(loan_json(&mut conn, id, ctx.today).await?) } else { None };
+    let holdings = if a.investment() { report::holdings(&mut conn, &[id], ctx.today - Duration::days(30)).await? } else { vec![] };
     Ok(Json(json!({
+        "loan": loan,
+        "holdings": holdings.iter().map(holding_json).collect::<Vec<_>>(),
         "account": account_json(&a, chrono::Utc::now()),
         "history": series(&history),
         "txn_count": txn_count,
@@ -400,6 +437,21 @@ pub async fn account(State(st): State<AppState>, ctx: Ctx, Path(id): Path<Uuid>)
         "today": ctx.today,
     }))
     .into_response())
+}
+
+/// A loan's typed terms, and what's been paid a month lately.
+async fn loan_json(conn: &mut sqlx::PgConnection, id: Uuid, today: NaiveDate) -> sqlx::Result<Value> {
+    let (rate, payment): (Option<i32>, Option<i64>) =
+        sqlx::query_as("SELECT interest_rate_bps, monthly_payment_cents FROM accounts WHERE id = $1").bind(id).fetch_one(&mut *conn).await?;
+    let paid: Option<i64> = sqlx::query_scalar(
+        "SELECT (sum(amount_cents) / greatest(count(DISTINCT date_trunc('month', posted_date)), 1))::bigint FROM transactions
+         WHERE account_id = $1 AND amount_cents > 0 AND NOT pending AND posted_date > $2",
+    )
+    .bind(id)
+    .bind(today - Duration::days(92))
+    .fetch_one(conn)
+    .await?;
+    Ok(json!({ "rate_bps": rate, "payment_cents": payment, "average_payment_cents": paid }))
 }
 
 // ---- Categories ----------------------------------------------------------------

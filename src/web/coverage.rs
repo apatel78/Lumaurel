@@ -130,6 +130,13 @@ pub struct InstitutionCoverage {
     pub accounts: Vec<AccountCoverage>,
 }
 
+impl InstitutionCoverage {
+    /// Nothing here comes from a bank: it was all typed in or imported.
+    pub fn by_hand(&self) -> bool {
+        !self.accounts.is_empty() && self.accounts.iter().all(|a| a.facts.source == "manual / CSV")
+    }
+}
+
 /// Balance older than this many days counts as stale.
 pub const STALE_DAYS: i64 = 4;
 

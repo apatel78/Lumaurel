@@ -54,7 +54,8 @@ pub async fn ingest(
     for (key, h) in &merged {
         let sec_id: i64 = sqlx::query_scalar(
             "INSERT INTO securities (source_key, symbol, name, security_type) VALUES ($1, $2, $3, $4)
-             ON CONFLICT (source_key) DO UPDATE SET name = excluded.name,
+             -- A file's wording doesn't rename a security your other accounts already hold.
+             ON CONFLICT (source_key) DO UPDATE SET name = CASE WHEN $5 = 'csv' THEN securities.name ELSE excluded.name END,
                security_type = CASE WHEN securities.type_locked THEN securities.security_type ELSE excluded.security_type END
              RETURNING id",
         )
@@ -62,6 +63,7 @@ pub async fn ingest(
         .bind(h.symbol.as_ref().map(|s| s.to_uppercase()))
         .bind(&h.name)
         .bind(guess_security_type(h.symbol.as_deref(), &h.name))
+        .bind(source)
         .fetch_one(&mut *db)
         .await?;
         sqlx::query(

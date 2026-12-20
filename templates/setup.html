@@ -6,12 +6,19 @@
       <h1>Create your passkey</h1>
       <p class="muted">This makes you the app's only user. Your device will ask for Face ID, Touch ID or its PIN.</p>
       <label class="field"><span>Name this device</span>
-        <input type="text" maxlength="60" placeholder="iPhone" data-passkey-label autocomplete="off">
+        <input type="text" maxlength="60" placeholder="My laptop or phone" data-passkey-label autocomplete="off">
       </label>
       <label class="check"><input type="checkbox" data-passkey-remember> Keep me signed in on this device</label>
       <button class="btn primary block" data-passkey-run>Create passkey</button>
       <p class="danger" data-passkey-error role="alert"></p>
     </div>
+  {% else if fresh %}
+    <h1>Setup needs your token</h1>
+    <p class="muted">Enter the <code>SETUP_TOKEN</code> from your settings file. If you just did, the two don't match.</p>
+    <form method="get" action="/setup" class="stack">
+      <label class="field"><span>Setup token</span><input type="text" name="token" required autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+      <button class="btn primary block">Continue</button>
+    </form>
   {% else %}
     <h1>Setup is locked</h1>
     <p class="muted">This link was already used, or the token is wrong. <a href="/login">Sign in</a> with your passkey, or <a href="/recover">use a recovery code</a>.</p>

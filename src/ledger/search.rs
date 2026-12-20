@@ -50,6 +50,16 @@ fn dollars(s: Option<&str>) -> Option<i64> {
     s.filter(|v| !v.trim().is_empty()).and_then(|v| money::parse_dollars(v).ok()).map(i64::abs)
 }
 
+/// The amounts a search like "1850" or "6.68" means: without cents, any cents count.
+fn amount_range(q: &str) -> Option<(i64, i64)> {
+    let q = q.trim_start_matches(['-', '−', '+']);
+    if !q.chars().all(|c| c.is_ascii_digit() || matches!(c, '$' | ',' | '.')) {
+        return None;
+    }
+    let cents = money::parse_dollars(q).ok()?.checked_abs()?;
+    Some((cents, if q.contains('.') { cents } else { cents.saturating_add(99) }))
+}
+
 impl Search {
     /// Filters are parsed leniently from the query string: bad values are ignored.
     pub fn new(p: &Params) -> Self {
@@ -113,10 +123,16 @@ impl Search {
         if let Some(q) = &self.q {
             // Matches the trigram index expression in the migration.
             let escaped = q.to_lowercase().replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
+            b.push(" AND (");
+            // "1850", "$1,850" or "6.68" also finds that amount, in or out.
+            if let Some((from, to)) = amount_range(q) {
+                b.push("abs(t.amount_cents) BETWEEN ").push_bind(from).push(" AND ").push_bind(to).push(" OR ");
+            }
             b.push(
-                " AND lower(t.description_raw || ' ' || coalesce(t.payee_raw, '') || ' ' || t.payee_normalized || ' ' || coalesce(t.memo, '') || ' ' || coalesce(t.note, '') || ' ' || coalesce(t.display_name, '') || ' ' || coalesce(al.display_name, '') || ' ' || coalesce(tr.name, '')) LIKE ",
+                "lower(t.description_raw || ' ' || coalesce(t.payee_raw, '') || ' ' || t.payee_normalized || ' ' || coalesce(t.memo, '') || ' ' || coalesce(t.note, '') || ' ' || coalesce(t.display_name, '') || ' ' || coalesce(al.display_name, '') || ' ' || coalesce(tr.name, '')) LIKE ",
             )
-            .push_bind(format!("%{escaped}%"));
+            .push_bind(format!("%{escaped}%"))
+            .push(")");
         }
     }
 

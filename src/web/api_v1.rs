@@ -31,6 +31,7 @@ struct AccountJson {
     type_label: &'static str,
     balance_cents: Option<i64>,
     stale: bool,
+    is_manual: bool,
 }
 
 #[derive(Serialize)]
@@ -113,6 +114,7 @@ pub async fn overview(State(st): State<AppState>, ctx: Ctx, Query(q): Query<Over
         .collect();
     let prev = spending::by_category(&mut conn, crate::util::add_months(month, -1)).await?;
     let prev_spent: i64 = prev.iter().map(|s| s.spent_cents).sum();
+    let budget = spending::monthly_budget(&mut conn, month).await?;
 
     // Investments.
     let invest_ids: Vec<Uuid> = accounts.iter().filter(|a| a.investment()).map(|a| a.id).collect();
@@ -160,14 +162,14 @@ pub async fn overview(State(st): State<AppState>, ctx: Ctx, Query(q): Query<Over
         "today": today,
         "month": { "start": month, "label": ui::month_label(month), "current": month == this_month, "as_of": as_of,
                    "days_in_month": month_end(month).day(), "day": if month == this_month { today.day() } else { month_end(month).day() },
-                   "income_cents": earned, "spent_cents": spent, "prev_spent_cents": prev_spent, "by_category": by_category },
+                   "income_cents": earned, "spent_cents": spent, "prev_spent_cents": prev_spent, "budget_cents": budget, "by_category": by_category },
         // Every visible account, "other" ones (a house, a car) included, the same as the net worth chart.
         "totals": { "net_worth_cents": accounts.iter().filter_map(|a| a.balance_cents).sum::<i64>(), "cash_cents": cash, "invested_cents": invested, "debt_cents": debt },
         "accounts": accounts.iter().map(|a| AccountJson {
             id: a.id, name: a.name(), institution: Some(a.institution.clone()).filter(|s| !s.is_empty()), group: a.group(),
-            group_label: crate::models::group_label(a.group()), type_label: a.type_label(), balance_cents: a.display_cents(), stale: a.stale(chrono::Utc::now()),
+            group_label: crate::models::group_label(a.group()), type_label: a.type_label(), balance_cents: a.display_cents(), stale: a.stale(chrono::Utc::now()), is_manual: a.is_manual,
         }).collect::<Vec<_>>(),
-        "categories": cats.iter().filter(|c| !c.archived).map(|c| json!({ "id": c.id, "key": c.key, "name": c.name, "kind": c.kind, "color": c.color, "icon": c.icon })).collect::<Vec<_>>(),
+        "categories": cats.iter().map(|c| json!({ "id": c.id, "key": c.key, "name": c.name, "kind": c.kind, "color": c.color, "icon": c.icon, "archived": c.archived })).collect::<Vec<_>>(),
         "net_worth": net_worth.iter().map(|(d, c)| json!([d, c])).collect::<Vec<_>>(),
         "investments": investments,
         "upcoming": upcoming,
@@ -188,7 +190,7 @@ pub async fn sidebar(State(st): State<AppState>, ctx: Ctx) -> Res {
     Ok(Json(json!({
         "accounts": accounts.iter().map(|a| AccountJson {
             id: a.id, name: a.name(), institution: Some(a.institution.clone()).filter(|s| !s.is_empty()), group: a.group(),
-            group_label: crate::models::group_label(a.group()), type_label: a.type_label(), balance_cents: a.display_cents(), stale: a.stale(chrono::Utc::now()),
+            group_label: crate::models::group_label(a.group()), type_label: a.type_label(), balance_cents: a.display_cents(), stale: a.stale(chrono::Utc::now()), is_manual: a.is_manual,
         }).collect::<Vec<_>>(),
         "uncategorized": uncategorized,
         "last_sync_label": ui::time_label(last_sync, ctx.tz),
@@ -216,7 +218,13 @@ pub async fn transactions(State(st): State<AppState>, Query(p): Query<Params>) -
 /// history; everything else is walked back from today's balance using the
 /// transactions posted since (balances keep the provider's sign).
 async fn net_worth_series(conn: &mut sqlx::PgConnection, accounts: &[Account], invest_ids: &[Uuid], today: NaiveDate) -> sqlx::Result<Vec<(NaiveDate, i64)>> {
-    let start = today - Duration::days(365);
+    // Only as far back as there's anything on record.
+    let first: Option<NaiveDate> = sqlx::query_scalar(
+        "SELECT least((SELECT min(posted_date) FROM transactions), (SELECT min(as_of_date) FROM balance_snapshots))",
+    )
+    .fetch_one(&mut *conn)
+    .await?;
+    let start = first.unwrap_or(today).max(today - Duration::days(365)).min(today - Duration::days(1));
     let other: Vec<&Account> = accounts.iter().filter(|a| !a.investment() && a.balance_cents.is_some()).collect();
     let other_ids: Vec<Uuid> = other.iter().map(|a| a.id).collect();
     let now_other: i64 = other.iter().filter_map(|a| a.balance_cents).sum();

@@ -113,8 +113,15 @@ pub fn split_header(rows: Vec<Vec<String>>) -> Table {
     Table { header, data }
 }
 
-fn ymd(y: i32, m: u32, d: u32) -> Option<NaiveDate> {
-    let y = if y < 100 { y + if y >= 70 { 1900 } else { 2000 } } else { y };
+/// Only two-digit years are short for 19xx or 20xx; "0001" is a mistake, not 2001.
+fn ymd(year: &str, m: u32, d: u32) -> Option<NaiveDate> {
+    let mut y: i32 = year.parse().ok()?;
+    if year.len() <= 2 {
+        y += if y >= 70 { 1900 } else { 2000 };
+    }
+    if y < 1900 {
+        return None;
+    }
     NaiveDate::from_ymd_opt(y, m, d)
 }
 
@@ -133,20 +140,20 @@ pub fn parse_date(cell: &str, order: &str) -> Option<NaiveDate> {
     let s = TIME.replace(trimmed, "");
     let s = s.as_ref();
     if let Some(m) = ISO.captures(s).or_else(|| COMPACT.captures(s)) {
-        return ymd(num(&m, 1), num(&m, 2), num(&m, 3));
+        return ymd(&m[1], num(&m, 2), num(&m, 3));
     }
     if let Some(m) = NUMERIC.captures(s) {
         return match order {
             "YMD" => None,
-            "DMY" => ymd(num(&m, 3), num(&m, 2), num(&m, 1)),
-            _ => ymd(num(&m, 3), num(&m, 1), num(&m, 2)),
+            "DMY" => ymd(&m[3], num(&m, 2), num(&m, 1)),
+            _ => ymd(&m[3], num(&m, 1), num(&m, 2)),
         };
     }
     if let Some(m) = MON_D_Y.captures(s) {
-        return month_index(&m[1]).and_then(|mon| ymd(num(&m, 3), mon, num(&m, 2)));
+        return month_index(&m[1]).and_then(|mon| ymd(&m[3], mon, num(&m, 2)));
     }
     if let Some(m) = D_MON_Y.captures(s) {
-        return month_index(&m[2]).and_then(|mon| ymd(num(&m, 3), mon, num(&m, 1)));
+        return month_index(&m[2]).and_then(|mon| ymd(&m[3], mon, num(&m, 1)));
     }
     None
 }
@@ -225,6 +232,13 @@ pub fn parse_quantity(cell: &str) -> Result<Option<Decimal>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_four_digit_year_is_never_shortened() {
+        assert_eq!(parse_date("01/05/0001", "MDY"), None);
+        assert_eq!(parse_date("0001-01-05", "MDY"), None);
+        assert_eq!(parse_date("01/05/26", "MDY"), NaiveDate::from_ymd_opt(2026, 1, 5));
+    }
 
     #[test]
     fn reads_csv_dates_and_amounts_in_common_bank_formats() {

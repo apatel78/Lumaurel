@@ -1,7 +1,7 @@
 //! Settings → Import CSV: upload, column mapping and import.
 
 use askama::Template;
-use axum::extract::{Multipart, State};
+use axum::extract::{Multipart, Path, State};
 use axum::http::StatusCode;
 use axum::Form;
 use chrono::{DateTime, NaiveDate, Utc};
@@ -22,11 +22,26 @@ pub struct ManualRow {
     pub sub: String,
 }
 
+pub struct PastImport {
+    pub id: i64,
+    pub label: String,
+    pub sub: String,
+    pub confirm: String,
+}
+
 #[derive(Template)]
 #[template(path = "import.html")]
 struct ImportPage {
     l: Layout,
     accounts: Vec<ManualRow>,
+    imports: Vec<PastImport>,
+    /// The account you came from, picked in the list.
+    selected: Option<Uuid>,
+}
+
+#[derive(serde::Deserialize)]
+pub struct ImportQuery {
+    account: Option<String>,
 }
 
 async fn manual_rows(st: &AppState, ctx: &Ctx) -> Res<Vec<ManualRow>> {
@@ -49,9 +64,38 @@ async fn manual_rows(st: &AppState, ctx: &Ctx) -> Res<Vec<ManualRow>> {
         .collect())
 }
 
-pub async fn import_page(State(st): State<AppState>, ctx: Ctx) -> Res {
+pub async fn import_page(State(st): State<AppState>, ctx: Ctx, axum::extract::Query(q): axum::extract::Query<ImportQuery>) -> Res {
     let accounts = manual_rows(&st, &ctx).await?;
-    render(ImportPage { l: ctx.layout("Import Data"), accounts })
+    type Past = (i64, Uuid, DateTime<Utc>, i32, String, Option<String>, Option<NaiveDate>, Option<NaiveDate>);
+    let past: Vec<Past> = sqlx::query_as(
+        "SELECT id, account_id, imported_at, cardinality(transaction_ids), kind, file_name, first_date, last_date FROM csv_imports ORDER BY id DESC LIMIT 10",
+    )
+    .fetch_all(&st.db)
+    .await?;
+    let day = |d: NaiveDate| d.format("%b %-d, %Y").to_string();
+    let imports = past
+        .into_iter()
+        .filter_map(|(id, account, at, rows, kind, file, first, last)| {
+            let name = &accounts.iter().find(|a| a.id == account)?.name;
+            let dates = match (first, last) {
+                (Some(a), Some(b)) if a != b => Some(format!("{} to {}", day(a), day(b))),
+                (Some(a), _) => Some(day(a)),
+                _ => None,
+            };
+            let (what, confirm) = if kind == "holdings" {
+                ("holdings".to_string(), "Undo this import? Holdings and balance go back to what they were".to_string())
+            } else {
+                (
+                    format!("{} added", pluralize(rows as i64, "transaction")),
+                    format!("Undo this import? The {rows} it added are deleted, with any changes you made to them, and the balance goes back"),
+                )
+            };
+            let sub = [file, dates, Some(what)].into_iter().flatten().collect::<Vec<_>>().join(" · ");
+            Some(PastImport { id, label: format!("{name} · {}", ui::time_label(Some(at), ctx.tz)), sub, confirm })
+        })
+        .collect();
+    let selected = q.account.and_then(|a| Uuid::parse_str(&a).ok());
+    render(ImportPage { l: ctx.layout("Import Data"), accounts, imports, selected })
 }
 
 #[derive(Template)]
@@ -67,6 +111,7 @@ struct MappingPage {
     balance: String,
     as_of_date: String,
     balance_from_holdings: bool,
+    file_name: String,
     result: Option<ImportResult>,
     error: Option<String>,
 }
@@ -94,14 +139,18 @@ pub async fn inspect_import(State(st): State<AppState>, ctx: Ctx, mut mp: Multip
     let mut account_id = String::new();
     let mut kind = String::new();
     let mut bytes: Option<Vec<u8>> = None;
+    let mut file_name = String::new();
     while let Ok(Some(field)) = mp.next_field().await {
         match field.name().unwrap_or("") {
             "account_id" => account_id = field.text().await.unwrap_or_default(),
             "kind" => kind = field.text().await.unwrap_or_default(),
-            "file" => match field.bytes().await {
-                Ok(b) => bytes = Some(b.to_vec()),
-                Err(_) => return Ok(ctx.redirect_alert("/settings/import", "The file is larger than 2 MB")),
-            },
+            "file" => {
+                file_name = field.file_name().unwrap_or_default().chars().take(100).collect();
+                match field.bytes().await {
+                    Ok(b) => bytes = Some(b.to_vec()),
+                    Err(_) => return Ok(ctx.redirect_alert("/settings/import", "The file is larger than 2 MB")),
+                }
+            }
             _ => {}
         }
     }
@@ -129,6 +178,7 @@ pub async fn inspect_import(State(st): State<AppState>, ctx: Ctx, mut mp: Multip
         balance: String::new(),
         as_of_date: ctx.today.to_string(),
         balance_from_holdings: true,
+        file_name,
         result: None,
         error: None,
     })
@@ -151,6 +201,7 @@ pub async fn run_import(State(st): State<AppState>, ctx: Ctx, Form(pairs): Form<
     let as_of_raw = get("as_of_date");
     let bfh = all_values(&pairs, "balance_from_holdings").iter().any(|v| v == "1");
     let dry_run = get("commit_action") == "preview";
+    let file_name: String = get("file_name").chars().take(100).collect();
     let mut conn = st.db.acquire().await?;
     let account = Account::find(&mut conn, account_id).await?.or_404()?;
     drop(conn);
@@ -165,6 +216,7 @@ pub async fn run_import(State(st): State<AppState>, ctx: Ctx, Form(pairs): Form<
         balance: balance_raw.clone(),
         as_of_date: if as_of_raw.is_empty() { ctx.today.to_string() } else { as_of_raw.clone() },
         balance_from_holdings: bfh,
+        file_name: file_name.clone(),
         result,
         error,
     };
@@ -194,6 +246,7 @@ pub async fn run_import(State(st): State<AppState>, ctx: Ctx, Form(pairs): Form<
         balance_from_holdings: bfh,
         dry_run,
         save_mapping: true,
+        file_name: Some(file_name.clone()).filter(|f| !f.is_empty()),
     };
     match importer::run(&st.db, &st.cfg, req).await {
         Ok(r) if r.dry_run => {
@@ -220,11 +273,21 @@ async fn fail_mapping(
     }
 }
 
+pub async fn undo_import(State(st): State<AppState>, ctx: Ctx, Path(id): Path<i64>) -> Res {
+    match importer::undo(&st.db, &st.cfg, id).await {
+        Ok(n) => Ok(ctx.redirect_notice("/settings/import", &if n == 0 { "Import undone".to_string() } else { format!("Import undone. {} removed", pluralize(n as i64, "transaction")) })),
+        Err(e) => Ok(ctx.redirect_alert("/settings/import", &e.to_string())),
+    }
+}
+
 pub fn import_message(r: &ImportResult) -> String {
     if r.kind == "holdings" {
         format!("Imported {}", pluralize(r.holdings as i64, "holding"))
     } else {
-        let skipped = if r.errors.is_empty() { String::new() } else { format!(". {} skipped", pluralize(r.errors.len() as i64, "row")) };
-        format!("Imported: {} new, {} updated, {} already there{skipped}", r.added, r.updated, r.unchanged)
+        let which: Vec<String> = r.errors.iter().take(3).map(|e| format!("row {}: {}", e.row, e.message)).collect();
+        let skipped =
+            if r.errors.is_empty() { String::new() } else { format!(". {} skipped ({})", pluralize(r.errors.len() as i64, "row"), which.join("; ")) };
+        let newer = r.newer_balance.map(|d| format!(". The balance from {} is newer, so it stays current", d.format("%b %-d, %Y"))).unwrap_or_default();
+        format!("Imported: {} new, {} updated, {} already there{skipped}{newer}", r.added, r.updated, r.unchanged)
     }
 }

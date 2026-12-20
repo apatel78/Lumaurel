@@ -5,6 +5,7 @@ use std::sync::LazyLock;
 
 use chrono::NaiveDate;
 use regex::Regex;
+use rust_decimal::Decimal;
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
@@ -142,7 +143,10 @@ pub fn to_txns(header: &[String], data: &[Vec<String>], m: &TxnMapping) -> Resul
     Ok(out)
 }
 
-/// A positions file to holdings; total or cash rows without shares are skipped.
+static CASH: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\b(money market|cash|sweep|core position)\b").unwrap());
+
+/// A positions file to holdings; total rows are skipped. Cash is often listed with a value
+/// and no share count, and counts as one share per dollar.
 pub fn to_holdings(header: &[String], data: &[Vec<String>], m: &HoldingsMapping) -> Result<ParsedHoldings, String> {
     check_columns(header, &m.columns())?;
     let get = Getter::new(header);
@@ -156,11 +160,17 @@ pub fn to_holdings(header: &[String], data: &[Vec<String>], m: &HoldingsMapping)
             }
             let qty = csv_file::parse_quantity(&get.get(row, &m.quantity)?)?;
             let value = csv_file::parse_money(&get.get(row, &m.value)?)?;
-            let (Some(qty), Some(value)) = (qty, value) else { return Ok(()) };
+            let Some(value) = value else { return Ok(()) };
             if name.is_empty() || TOTAL.is_match(&name) {
                 return Ok(());
             }
-            let symbol = symbol_cell.to_uppercase();
+            let cash = symbol_cell.ends_with("**") || CASH.is_match(&name);
+            let qty = match qty {
+                Some(q) => q,
+                None if cash => Decimal::new(value, 2),
+                None => return Err(format!("No share count for {name}, so it was left out")),
+            };
+            let symbol = symbol_cell.trim_end_matches('*').to_uppercase();
             let price = if m.price.is_some() { csv_file::parse_money(&get.get(row, &m.price)?)? } else { None };
             let cost = if m.cost_basis.is_some() { csv_file::parse_money(&get.get(row, &m.cost_basis)?)? } else { None };
             out.holdings.push(Holding {

@@ -39,7 +39,7 @@ export function CategorySelect({ cats, value, onChange, label, placeholder = "Ch
       {(["expense", "income", "transfer"] as const).map((kind) => (
         <optgroup key={kind} label={kind === "expense" ? "Spending" : kind === "income" ? "Income" : "Other"}>
           {cats
-            .filter((c) => c.kind === kind)
+            .filter((c) => c.kind === kind && (!c.archived || c.id === value))
             .map((c) => (
               <option key={c.id} value={c.id}>
                 {categoryLabel(c)}
@@ -146,6 +146,13 @@ export function Transactions({ accounts, categories, uncategorized, query, versi
     }
   }
 
+  // The last bulk change can be put back; the button takes focus so the keyboard isn't lost.
+  const [canUndo, setCanUndo] = useState(false)
+  const undoButton = useRef<HTMLButtonElement>(null)
+  useEffect(() => {
+    if (canUndo) undoButton.current?.focus()
+  }, [canUndo])
+
   const ids = [...selected]
   const inTrip = shown.some((r) => selected.has(r.id) && r.trip_id != null)
 
@@ -153,7 +160,7 @@ export function Transactions({ accounts, categories, uncategorized, query, versi
     <section className="tx-card">
       <div className={selected.size ? "tx-head selecting" : "tx-head"}>
         <div>
-          <h2>{full && meta ? `${meta.count.toLocaleString()} transactions` : "Transactions"}</h2>
+          <h2>{full && meta ? `${meta.count.toLocaleString()} transaction${meta.count === 1 ? "" : "s"}` : "Transactions"}</h2>
           <div className="seg" role="group" aria-label="Show">
             <button aria-pressed={show === "all"} onClick={() => setShow("all")}>
               All
@@ -167,12 +174,17 @@ export function Transactions({ accounts, categories, uncategorized, query, versi
           </div>
         </div>
         <div>
+          {canUndo && selected.size === 0 && (
+            <button ref={undoButton} className="btn-outline" onClick={async () => (await run(api.bulkUndo())) && setCanUndo(false)}>
+              Undo category change
+            </button>
+          )}
           {selected.size > 0 ? (
             <>
               <span className="muted" style={{ fontSize: 13 }}>
                 {selected.size} selected
               </span>
-              <CategorySelect cats={categories} value="" label="Set category for selected" placeholder="Set category…" onChange={(c) => run(api.bulkCategory(ids, c))} />
+              <CategorySelect cats={categories} value="" label="Set category for selected" placeholder="Set category…" onChange={async (c) => (await run(api.bulkCategory(ids, c))) && setCanUndo(true)} />
               {newTrip == null ? (
                 <select
                   className="select"
@@ -221,6 +233,7 @@ export function Transactions({ accounts, categories, uncategorized, query, versi
                 {categories.map((c) => (
                   <option key={c.id} value={c.id}>
                     {c.name}
+                    {c.archived ? " (archived)" : ""}
                   </option>
                 ))}
               </select>
@@ -233,6 +246,11 @@ export function Transactions({ accounts, categories, uncategorized, query, versi
                 ))}
               </select>
             </>
+          )}
+          {full && selected.size === 0 && (
+            <a href="#/rules" title="Rules that categorize new transactions for you" style={{ fontSize: 13, padding: "0 4px" }}>
+              Autosort
+            </a>
           )}
           {!full && (
             <a href="#/transactions" style={{ fontSize: 13, padding: "0 4px" }}>

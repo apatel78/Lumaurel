@@ -1,8 +1,10 @@
+import { RowPanel } from "../components/TxnPanel"
 import { useEffect, useState } from "react"
-import { api, type Category, type Trip, type TripDetail, type Txn } from "../api"
-import { categoryColor, dateRange, dollars, money, shortDate, signed } from "../format"
+import { api, type Category, type Trip, type TripDetail, type TripInput, type Txn } from "../api"
+import { categoryColor, dateRange, dollars, inCurrency, money, shortDate, signed, toInput } from "../format"
 import { CategoryPill } from "../components/Transactions"
 import { confirmDialog } from "../confirm"
+import { useReturnFocus } from "../components/Bits"
 import type { PageProps } from "./types"
 
 function CategoryBar({ parts, cats }: { parts: { category_id: number | null; spent_cents: number }[]; cats: Category[] }) {
@@ -18,23 +20,30 @@ function CategoryBar({ parts, cats }: { parts: { category_id: number | null; spe
   )
 }
 
-function TripForm({ initial, onSave, onCancel, submit }: { initial?: Partial<Trip>; onSave: (f: { name: string; start_date?: string; end_date?: string; note?: string }) => Promise<boolean>; onCancel?: () => void; submit: string }) {
+function TripForm({ initial, onSave, onCancel, submit }: { initial?: Partial<TripDetail["trip"]>; onSave: (f: TripInput) => Promise<boolean>; onCancel?: () => void; submit: string }) {
+  useReturnFocus()
   const [name, setName] = useState(initial?.name ?? "")
   const [start, setStart] = useState(initial?.start_date ?? "")
   const [end, setEnd] = useState(initial?.end_date ?? "")
   const [note, setNote] = useState(initial?.note ?? "")
+  const [budget, setBudget] = useState(toInput(initial?.budget_cents))
+  const [currency, setCurrency] = useState(initial?.currency ?? "")
+  const [rate, setRate] = useState(initial?.fx_rate ? String(initial.fx_rate) : "")
   return (
     <form
       className="form-grid"
       onKeyDown={(e) => e.key === "Escape" && onCancel?.()}
       onSubmit={async (e) => {
         e.preventDefault()
-        const ok = await onSave({ name, start_date: start || undefined, end_date: end || undefined, note: note || undefined })
+        const ok = await onSave({ name, start_date: start || undefined, end_date: end || undefined, note: note || undefined, budget: budget || undefined, currency: currency || undefined, fx_rate: currency ? rate : undefined })
         if (ok && !initial) {
           setName("")
           setStart("")
           setEnd("")
           setNote("")
+          setBudget("")
+          setCurrency("")
+          setRate("")
         }
       }}
     >
@@ -50,6 +59,20 @@ function TripForm({ initial, onSave, onCancel, submit }: { initial?: Partial<Tri
         To
         <input className="input" type="date" value={end} min={start || undefined} onChange={(e) => setEnd(e.target.value)} />
       </label>
+      <label>
+        Budget
+        <input className="input" inputMode="decimal" placeholder="Optional" value={budget} onChange={(e) => setBudget(e.target.value)} />
+      </label>
+      <label>
+        Currency spent
+        <input className="input" maxLength={3} placeholder="EUR (optional)" value={currency} onChange={(e) => setCurrency(e.target.value.toUpperCase())} />
+      </label>
+      {currency && currency !== "USD" && (
+        <label>
+          {currency} per $1
+          <input className="input" required inputMode="decimal" placeholder="0.92" value={rate} onChange={(e) => setRate(e.target.value)} />
+        </label>
+      )}
       <label className="wide">
         Note
         <input className="input" maxLength={500} placeholder="Optional" value={note} onChange={(e) => setNote(e.target.value)} />
@@ -113,7 +136,7 @@ export function TripsPage({ o, version, run }: PageProps) {
             <div className="num trip-total">{dollars(t.total_cents)}</div>
             <CategoryBar parts={t.by_category} cats={o.categories} />
             <div className="muted" style={{ fontSize: 12 }}>
-              {t.count} transactions
+              {t.count} transaction{t.count === 1 ? "" : "s"}
               {t.by_category[0] && ` · mostly ${o.categories.find((c) => c.id === t.by_category[0].category_id)?.name ?? "uncategorized"}`}
             </div>
           </a>
@@ -123,12 +146,17 @@ export function TripsPage({ o, version, run }: PageProps) {
   )
 }
 
-function TxnTable({ rows, cats, action, selectable, selected, onToggle }: { rows: Txn[]; cats: Category[]; action?: (t: Txn) => React.ReactNode; selectable?: boolean; selected?: Set<string>; onToggle?: (id: string) => void }) {
+function TxnTable({ rows, cats, action, selectable, selected, onToggle, onOpen }: { rows: Txn[]; cats: Category[]; action?: (t: Txn) => React.ReactNode; selectable?: boolean; selected?: Set<string>; onToggle?: (id: string) => void; onOpen: (id: string) => void }) {
   return (
-    <table className="tx">
+    <table className="tx tx-mini tx-trip">
       <tbody>
         {rows.map((t) => (
-          <tr key={t.id}>
+          <tr
+            key={t.id}
+            onClick={(e) => {
+              if (!(e.target as Element).closest("a, button, input, select")) onOpen(t.id)
+            }}
+          >
             {selectable && (
               <td style={{ width: 32 }}>
                 <input type="checkbox" aria-label={`Select ${t.title}`} checked={selected?.has(t.id)} onChange={() => onToggle?.(t.id)} />
@@ -138,7 +166,11 @@ function TxnTable({ rows, cats, action, selectable, selected, onToggle }: { rows
               {shortDate(t.date)}
             </td>
             <td>
-              <div className="merchant">{t.title}</div>
+              <div className="merchant">
+                <button className="link-btn" onClick={() => onOpen(t.id)}>
+                  {t.title}
+                </button>
+              </div>
               <div className="raw">{t.account}</div>
             </td>
             <td style={{ width: 170 }}>
@@ -166,6 +198,7 @@ export function TripPage({ id, o, version, run }: PageProps & { id: number }) {
   const [picked, setPicked] = useState<Set<string>>(new Set())
   const [tick, setTick] = useState(0)
   const [deleted, setDeleted] = useState(false)
+  const [openId, setOpenId] = useState<string | null>(null)
   useEffect(() => {
     // After a delete, the refresh would ask for a trip that's gone.
     if (!deleted) api.trip(id).then(setD, (e: Error) => setError(e.message))
@@ -204,7 +237,8 @@ export function TripPage({ id, o, version, run }: PageProps & { id: number }) {
             onClick={async () => {
               if (!(await confirmDialog(`Delete “${t.name}”? Its transactions stay in your history`, { confirm: "Delete" }))) return
               setDeleted(true)
-              if (await run(api.deleteTrip(t.id))) location.hash = "#/trips"
+              // Replaced, so Back doesn't return to a trip that's gone.
+              if (await run(api.deleteTrip(t.id))) location.replace("#/trips")
               else setDeleted(false)
             }}
           >
@@ -230,13 +264,23 @@ export function TripPage({ id, o, version, run }: PageProps & { id: number }) {
         <div className="kpi">
           <span className="label">Total</span>
           <span className="value num">{dollars(t.total_cents)}</span>
-          <span className="sub">{dateRange(t.start_date, t.end_date)}</span>
+          <span className="sub">
+            {dateRange(t.start_date, t.end_date)}
+            {t.currency && t.fx_rate && ` · about ${inCurrency(t.total_cents, t.currency, t.fx_rate)}`}
+          </span>
         </div>
         <div className="kpi">
           <span className="label">Per day</span>
           <span className="value num">{days ? dollars(t.total_cents / days) : "—"}</span>
           <span className="sub">{days ? `${days} days` : "Add dates to see this"}</span>
         </div>
+        {t.budget_cents != null && (
+          <div className="kpi">
+            <span className="label">{t.total_cents > t.budget_cents ? "Over budget" : "Budget left"}</span>
+            <span className={`value num ${t.total_cents > t.budget_cents ? "bad" : ""}`}>{dollars(Math.abs(t.budget_cents - t.total_cents))}</span>
+            <span className="sub">of {dollars(t.budget_cents)}</span>
+          </div>
+        )}
         <div className="kpi" style={{ gridColumn: "span 2" }}>
           <span className="label">Where it went</span>
           <CategoryBar parts={parts} cats={o.categories} />
@@ -257,10 +301,11 @@ export function TripPage({ id, o, version, run }: PageProps & { id: number }) {
 
       <section className="tx-card">
         <div className="tx-head">
-          <h2>{d.rows.length} transactions in this trip</h2>
+          <h2>{d.rows.length} transaction{d.rows.length === 1 ? "" : "s"} in this trip</h2>
         </div>
         {d.rows.length ? (
           <TxnTable
+            onOpen={setOpenId}
             rows={d.rows}
             cats={o.categories}
             action={(r) => (
@@ -274,18 +319,18 @@ export function TripPage({ id, o, version, run }: PageProps & { id: number }) {
         )}
       </section>
 
-      {d.candidates.length > 0 && (
+      {(d.candidates.length + (d.bookings?.length ?? 0)) > 0 && (
         <section className="tx-card">
           <div className="tx-head">
             <div>
-              <h2>From the same days</h2>
+              <h2>Suggested for this trip</h2>
               <div className="muted" style={{ fontSize: 13 }}>
-                Spending between a day before and a day after the trip that isn't in any trip yet
+                Spending from the trip's dates (a day either side) and travel booked up to 90 days ahead. Repeating bills are left out
               </div>
             </div>
             <div>
-              <button className="btn-outline" onClick={() => setPicked(new Set(picked.size === d.candidates.length ? [] : d.candidates.map((c) => c.id)))}>
-                {picked.size === d.candidates.length ? "Select none" : "Select all"}
+              <button className="btn-outline" onClick={() => setPicked(new Set(picked.size === (d.candidates.length + (d.bookings?.length ?? 0)) ? [] : [...(d.bookings ?? []), ...d.candidates].map((c) => c.id)))}>
+                {picked.size === (d.candidates.length + (d.bookings?.length ?? 0)) ? "Select none" : "Select all"}
               </button>
               <button className="btn-accent" disabled={!picked.size} onClick={() => act(api.addToTrip(t.id, [...picked]))}>
                 Add {picked.size || ""} to trip
@@ -293,7 +338,8 @@ export function TripPage({ id, o, version, run }: PageProps & { id: number }) {
             </div>
           </div>
           <TxnTable
-            rows={d.candidates}
+            onOpen={setOpenId}
+            rows={[...(d.bookings ?? []), ...d.candidates]}
             cats={o.categories}
             selectable
             selected={picked}
@@ -308,6 +354,11 @@ export function TripPage({ id, o, version, run }: PageProps & { id: number }) {
           />
         </section>
       )}
+      {[...d.rows, ...d.candidates, ...(d.bookings ?? [])]
+        .filter((r) => r.id === openId)
+        .map((r) => (
+          <RowPanel key={r.id} t={r} categories={o.categories} run={act} onClose={() => setOpenId(null)} />
+        ))}
     </>
   )
 }

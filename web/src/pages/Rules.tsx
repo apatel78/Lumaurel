@@ -1,9 +1,9 @@
 import { useEffect, useState } from "react"
 import { CategoryMark } from "../components/CategoryMark"
-import { api, type Rule, type RulesPage as Data } from "../api"
-import { money, toInput } from "../format"
+import { api, type Rule, type RuleChange, type RulesPage as Data } from "../api"
+import { money, shortDate, signed, toInput } from "../format"
 import { CategorySelect } from "../components/Transactions"
-import { BackLink } from "../components/Bits"
+import { BackLink, useReturnFocus } from "../components/Bits"
 import { confirmDialog } from "../confirm"
 import type { PageProps } from "./types"
 
@@ -32,13 +32,22 @@ const draftOf = (r: Rule): Draft => ({
   enabled: r.enabled,
 })
 
+/** What the rule would do, with a few of the rows it moves. */
+export function previewText(count: number, changes: RuleChange[]) {
+  const rows = changes.map((c) => `${shortDate(c.date)} · ${c.title} · ${signed(c.amount_cents)} → ${c.category ?? "Uncategorized"}`)
+  if (count > changes.length) rows.push(`and ${(count - changes.length).toLocaleString()} more`)
+  return [`Saving this rule changes ${count.toLocaleString()} transaction${count === 1 ? "" : "s"}`, ...rows].join("\n")
+}
+
 function RuleForm({ draft, data, o, submit, onSave, onCancel }: { draft: Draft; data: Data; o: PageProps["o"]; submit: string; onSave: (d: Draft) => Promise<boolean>; onCancel: () => void }) {
+  useReturnFocus()
   const [d, setD] = useState(draft)
   const [more, setMore] = useState(!!(draft.account_id || draft.amount_min || draft.amount_max))
   const set = (k: keyof Draft) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => setD({ ...d, [k]: e.target.value })
   return (
     <form
       className="rule-form"
+      onKeyDown={(e) => e.key === "Escape" && onCancel()}
       onSubmit={async (e) => {
         e.preventDefault()
         await onSave(d)
@@ -60,7 +69,7 @@ function RuleForm({ draft, data, o, submit, onSave, onCancel }: { draft: Draft; 
             </option>
           ))}
         </select>
-        <input className="input" aria-label="Text to match" required maxLength={200} placeholder="UBER" value={d.pattern} onChange={set("pattern")} style={{ width: 200 }} />
+        <input className="input" autoFocus aria-label="Text to match" required maxLength={200} placeholder="UBER" value={d.pattern} onChange={set("pattern")} style={{ width: 200 }} />
         <span>file it under</span>
         <CategorySelect cats={o.categories} value={d.set_category_id ? Number(d.set_category_id) : ""} label="Category" onChange={(c) => setD({ ...d, set_category_id: String(c) })} />
       </div>
@@ -119,7 +128,16 @@ export function RulesPage({ o, version, run, query, search }: PageProps & { quer
   }, [version])
   if (!data) return <div className="skeleton" style={{ height: 300 }} />
   const save = (id: number | null) => async (d: Draft) => {
-    const ok = await run(api.saveRule(id, { ...d, enabled: d.enabled ? "1" : "0" }))
+    const form = { ...d, enabled: d.enabled ? "1" : "0" }
+    // Say how much a rule would change before it changes anything.
+    try {
+      const { count, changes } = await api.previewRule(id, form)
+      if (count > 0 && !(await confirmDialog(previewText(count, changes), { confirm: "Save rule", danger: false }))) return false
+    } catch (e) {
+      run(Promise.reject(e))
+      return false
+    }
+    const ok = await run(api.saveRule(id, form))
     if (ok) {
       setEditing(null)
       if (prefill) history.replaceState(null, "", "#/rules")
@@ -175,9 +193,10 @@ export function RulesPage({ o, version, run, query, search }: PageProps & { quer
                 <div className="grow">
                   <div className="t">
                     {label(data.fields, r.field)} {label(data.matches, r.match)} <code>{r.pattern}</code> → {c?.name ?? "?"}
+                    {c?.archived && " (archived, so this rule is off)"}
                   </div>
                   <div className="s">
-                    {r.match_count} matches{extra.length ? ` · ${extra.join(" · ")}` : ""} · priority {r.priority}
+                    {r.match_count} match{r.match_count === 1 ? "" : "es"}{extra.length ? ` · ${extra.join(" · ")}` : ""} · priority {r.priority}
                     {!r.enabled && " · off"}
                   </div>
                 </div>

@@ -75,11 +75,17 @@ fn group(whole: u64) -> String {
     out
 }
 
-/// 123456 -> "$1,234.56", -5 -> "-$0.05".
+/// 123456 -> "$1,234.56", -5 -> "-$0.05", and no cents when there are none: "$1,850".
 pub fn format(cents: i64) -> String {
     let neg = cents < 0;
     let abs = cents.unsigned_abs();
-    format!("{}${}.{:02}", if neg { "-" } else { "" }, group(abs / 100), abs % 100)
+    let cents = if abs.is_multiple_of(100) { String::new() } else { format!(".{:02}", abs % 100) };
+    format!("{}${}{cents}", if neg { "-" } else { "" }, group(abs / 100))
+}
+
+/// Like `format`, rounded to the nearest dollar when you've asked for rounded figures.
+pub fn shown(cents: i64, rounded: bool) -> String {
+    format(if rounded { cents.saturating_add(50 * cents.signum()) / 100 * 100 } else { cents })
 }
 
 /// Plain signed decimal ("-1234.50") that spreadsheets read as a number.
@@ -103,7 +109,9 @@ mod tests {
         assert!(parse_dollars("").is_err());
         assert_eq!(format(-123_456), "-$1,234.56");
         assert_eq!(format(5), "$0.05");
-        assert_eq!(format(100_000_000), "$1,000,000.00");
+        assert_eq!(format(100_000_000), "$1,000,000");
+        assert_eq!(format(150), "$1.50");
+        assert_eq!((shown(123_450, true), shown(-123_449, true), shown(-40, true)), ("$1,235".into(), "-$1,234".into(), "$0".into()));
     }
 
     #[test]

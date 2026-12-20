@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react"
-import { api, type InvestPage, type LoansPage } from "../api"
-import { ALLOCATION_COLORS, compact, dollars, longDate, money, pct, securityTypeLabel, signed, price, shares } from "../format"
+import { api, type InvestPage, type LoanTerms, type LoansPage } from "../api"
+import { ALLOCATION_COLORS, costBasis, payoff, dollars, longDate, money, pct, percents, securityTypeLabel, signed, price, shares } from "../format"
 import { AreaChart } from "../components/Charts"
 import { Failed, Loading, MonthBars, PageHead, PERIODS, Stat } from "../components/Bits"
 import type { PageProps } from "./types"
@@ -33,29 +33,34 @@ function PeriodPicker({ value, onChange }: { value: string; onChange: (p: string
   )
 }
 
-function Holdings({ d }: { d: InvestPage }) {
+/** The file or bank's price, else what one share is worth at this value. */
+const unitPrice = (h: { price_cents: number | null; value_cents: number; quantity: string }) =>
+  h.price_cents ?? (Number(h.quantity) > 0 ? Math.round(h.value_cents / Number(h.quantity)) : null)
+
+export function Holdings({ d, period = true }: { d: Pick<InvestPage, "holdings" | "without_holdings">; period?: boolean }) {
   const total = d.holdings.reduce((s, h) => s + h.value_cents, 0) || 1
   const byType = new Map<string, number>()
   for (const h of d.holdings) byType.set(h.type, (byType.get(h.type) ?? 0) + h.value_cents)
   const types = [...byType.entries()].sort((a, b) => b[1] - a[1])
+  const slices = percents(types.map(([, v]) => v / total))
   return (
     <section className="tx-card">
       <div className="tx-head">
         <h2>Holdings</h2>
-        <div className="alloc" style={{ width: 320, maxWidth: "100%", display: types.length ? undefined : "none" }} role="img" aria-label={`Allocation: ${types.map(([t, v]) => `${securityTypeLabel(t)} ${Math.round((v / total) * 100)}%`).join(", ")}`}>
+        <div className="alloc" style={{ width: 320, maxWidth: "100%", display: types.length ? undefined : "none" }} role="img" aria-label={`Allocation: ${types.map(([t], i) => `${securityTypeLabel(t)} ${slices[i]}%`).join(", ")}`}>
           {types.map(([t, v], i) => (
             <div key={t} title={securityTypeLabel(t)} style={{ flex: `${v / total} 1 0`, background: ALLOCATION_COLORS[i % ALLOCATION_COLORS.length] }}>
-              {v / total > 0.12 ? `${Math.round((v / total) * 100)}%` : ""}
+              {v / total > 0.12 ? `${slices[i]}%` : ""}
             </div>
           ))}
         </div>
       </div>
       {types.length > 1 && (
         <ul className="alloc-key">
-          {types.map(([t, v], i) => (
+          {types.map(([t], i) => (
             <li key={t}>
               <span className="sw" style={{ background: ALLOCATION_COLORS[i % ALLOCATION_COLORS.length] }} />
-              {securityTypeLabel(t)} <span className="muted num">{Math.round((v / total) * 100)}%</span>
+              {securityTypeLabel(t)} <span className="muted num">{slices[i]}%</span>
             </li>
           ))}
         </ul>
@@ -70,7 +75,7 @@ function Holdings({ d }: { d: InvestPage }) {
               <th className="r">Price</th>
               <th className="r">Value</th>
               <th className="r">Gain vs cost</th>
-              <th className="r">This period</th>
+              {period && <th className="r">This period</th>}
             </tr>
           </thead>
           <tbody>
@@ -84,12 +89,14 @@ function Holdings({ d }: { d: InvestPage }) {
                 </td>
                 <td className="muted">{securityTypeLabel(h.type)}</td>
                 <td className="r num muted">{shares(Number(h.quantity))}</td>
-                <td className="r num muted">{h.price_cents != null ? price(h.price_cents) : "—"}</td>
+                <td className="r num muted">{unitPrice(h) != null ? price(unitPrice(h)!) : "—"}</td>
                 <td className="r num">{money(h.value_cents)}</td>
                 <td className={`r num ${h.gain_cents == null ? "muted" : h.gain_cents >= 0 ? "good" : "bad"}`}>{h.gain_cents == null ? "—" : signed(h.gain_cents, dollars)}</td>
-                <td className={`r num ${h.period_change_cents == null ? "muted" : h.period_change_cents >= 0 ? "good" : "bad"}`}>
+{period && (
+                                <td className={`r num ${h.period_change_cents == null ? "muted" : h.period_change_cents >= 0 ? "good" : "bad"}`}>
                   {h.period_change_cents == null ? "—" : signed(h.period_change_cents, dollars)}
                 </td>
+                )}
               </tr>
             ))}
           </tbody>
@@ -113,7 +120,7 @@ function Perf({ d, label }: { d: InvestPage; label: string }) {
           </p>
         </div>
       </div>
-      <AreaChart points={d.chart} label={`${label} went from ${compact(p.start_value_cents)} to ${compact(p.end_value_cents)}`} />
+      <AreaChart points={d.chart} label={`${label} went from ${money(p.start_value_cents)} to ${money(p.end_value_cents)}`} />
     </section>
   )
 }
@@ -134,6 +141,7 @@ export function InvestmentsPage({ version }: PageProps) {
   if (error) return <Failed error={error} />
   if (!d) return <Loading />
   const history = d.chart.length > 1
+  const cost = costBasis(d.holdings)
   return (
     <>
       <PageHead title="Investments">
@@ -141,13 +149,14 @@ export function InvestmentsPage({ version }: PageProps) {
         {!d.empty && <PeriodPicker value={d.period.key} onChange={setPeriod} />}
       </PageHead>
       {d.empty ? (
-        <div className="card empty">No investment accounts yet. Connect a brokerage under Settings → Connections</div>
+        <div className="card empty">No investment accounts yet. <a href="/settings/connections">Connect a brokerage</a> or <a href="#/accounts?add=1">add one by hand</a></div>
       ) : (
         <>
           <div className="kpis">
             <Stat label="Value" value={dollars(d.perf!.end_value_cents)} sub={`from ${dollars(d.perf!.start_value_cents)}`} />
             <Stat label="Market gain" value={history ? signed(d.perf!.gain_cents, dollars) : "—"} tone={!history ? undefined : d.perf!.gain_cents >= 0 ? "good" : "bad"} sub={!history ? "Not enough history yet" : d.perf!.return_rate != null ? `${pct(d.perf!.return_rate)} return` : "return unknown"} />
             <Stat label="You added" value={history ? signed(d.perf!.contributions_cents, dollars) : "—"} sub="deposits minus withdrawals" />
+            {cost && <Stat label="Gain on cost" value={signed(cost.gain_cents, dollars)} tone={cost.gain_cents >= 0 ? "good" : "bad"} sub={`cost basis ${dollars(cost.cost_cents)}${cost.missing ? ` · ${cost.missing} without one` : ""}`} />}
             <Stat label="Total change" value={history ? signed(d.perf!.change_cents, dollars) : "—"} tone={!history ? undefined : d.perf!.change_cents >= 0 ? "good" : "bad"} sub={`over ${d.period.key === "ALL" ? "all time" : d.period.key}`} />
           </div>
           <div className="row">
@@ -205,7 +214,7 @@ export function HsaPage({ version }: PageProps) {
         {!d.empty && <PeriodPicker value={d.period.key} onChange={setPeriod} />}
       </PageHead>
       {d.empty || !h ? (
-        <div className="card empty">No HSA account yet. Connect one, or add it by hand on the Accounts page (type “HSA”)</div>
+        <div className="card empty">No HSA account yet. <a href="/settings/connections">Connect one</a>, or <a href="#/accounts?add=1">add it by hand</a> (type “HSA”)</div>
       ) : (
         <>
           <div className="kpis">
@@ -222,6 +231,17 @@ export function HsaPage({ version }: PageProps) {
   )
 }
 
+/** "paid off in 3 years 2 months", from the typed rate and payment (or what's been paid lately). */
+export function payoffLine(balance: number | null, terms: LoanTerms) {
+  const payment = terms.payment_cents ?? terms.average_payment_cents
+  if (balance == null || terms.rate_bps == null || !payment) return null
+  const p = payoff(balance, terms.rate_bps, payment)
+  if (!p) return balance > 0 ? "the payment doesn't cover the interest" : null
+  const [y, m] = [Math.floor(p.months / 12), p.months % 12]
+  const span = [y && `${y} year${y === 1 ? "" : "s"}`, m && `${m} month${m === 1 ? "" : "s"}`].filter(Boolean).join(" ")
+  return `paid off in ${span}, ${dollars(p.interest_cents)} more in interest`
+}
+
 export function LoansPage({ version }: PageProps) {
   const [d, setD] = useState<LoansPage | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -236,7 +256,7 @@ export function LoansPage({ version }: PageProps) {
         <Tabs page="loans" />
       </PageHead>
       {d.loans.length === 0 ? (
-        <div className="card empty">No loans yet. Connect your servicer, or add the loan by hand on the Accounts page (type “Loan”)</div>
+        <div className="card empty">No loans yet. <a href="/settings/connections">Connect your servicer</a>, or <a href="#/accounts?add=1">add the loan by hand</a> (type “Loan”)</div>
       ) : (
         <>
           <div className="kpis">
@@ -267,6 +287,8 @@ export function LoansPage({ version }: PageProps) {
                     <div className="s">
                       {l.institution}
                       {l.balance_date && ` · as of ${longDate(l.balance_date)}`}
+                      {l.rate_bps != null && ` · ${l.rate_bps / 100}%`}
+                      {payoffLine(l.balance_cents, l) && ` · ${payoffLine(l.balance_cents, l)}`}
                     </div>
                   </a>
                   <div className="num amt">{l.balance_cents != null ? dollars(l.balance_cents) : "—"}</div>

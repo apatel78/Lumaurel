@@ -88,17 +88,23 @@ export function Sidebar({ page, accounts, uncategorized, lastSync, syncing, onSy
             <span />
           </span>
         </label>
+        {/* Nothing to sync or count until there's an account. */}
+        {accounts.some((a) => !a.is_manual) && (
+          <>
         <div className="sync-status">
           <span className="dot" style={{ background: stale ? "#d28e05" : "#16a34a" }} />
           Synced {lastSync}
         </div>
         <div className="muted" style={{ fontSize: 12 }}>
-          {institutions} institutions · {accounts.length} accounts · {stale ? `${stale} need attention` : "all current"}
+          {institutions} institution{institutions === 1 ? "" : "s"} · {accounts.length} account{accounts.length === 1 ? "" : "s"}
+            {stale ? ` · ${stale} need attention` : lastSync && lastSync !== "never" ? " · all current" : ""}
         </div>
         <button className="btn-outline" onClick={onSync} disabled={syncing}>
           <ISync />
           {syncing ? "Syncing…" : "Sync now"}
         </button>
+          </>
+        )}
       </div>
       </div>
     </aside>

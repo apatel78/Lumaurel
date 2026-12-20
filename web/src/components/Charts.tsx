@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react"
-import { compact, parseDate } from "../format"
+import { compact, money, parseDate } from "../format"
 
 type Point = [string, number]
 
@@ -132,7 +132,7 @@ export function AreaChart({ points, label }: { points: Point[]; label: string })
       <line x1={g.x(h)} x2={g.x(h)} y1={PAD.t} y2={H - PAD.b} style={{ stroke: "var(--chart-cursor)" }} strokeDasharray="3 3" opacity={hover == null ? 0 : 1} />
       <circle cx={g.x(h)} cy={g.y(hp[1])} r="4" style={{ fill: "var(--chart-line)", stroke: "var(--chart-dot-ring)" }} strokeWidth="2" />
       <text x={W - PAD.r} y={14} textAnchor="end" fontSize="12" fontWeight="600" style={{ fill: "var(--text)" }}>
-        {hover == null ? compact(last[1]) : `${parseDate(hp[0]).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })} · ${compact(hp[1])}`}
+        {hover == null ? money(last[1]) : `${parseDate(hp[0]).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })} · ${money(hp[1])}`}
       </text>
     </svg>
   )

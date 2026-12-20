@@ -9,6 +9,7 @@
   --line-soft: #1f2126;
   --line-row: #1e2024;
   --control: #2a2c32;
+  --control-line: #5f636e;
   --grid: #26282e;
   --text: #ededef;
   --text-2: #c9cbd1;
@@ -61,6 +62,7 @@
   --line-soft: #e9ebef;
   --line-row: #eef0f3;
   --control: #d5d8de;
+  --control-line: #878c97;
   --grid: #e6e8ec;
   --text: #15171c;
   --text-2: #2f333b;
@@ -585,7 +587,7 @@ html:has(dialog.panel[open]) { overflow: hidden; }
   .tx-hold .merchant { overflow-wrap: anywhere; }
 }
 /* The narrowest phones: each transaction stacks, so the amount never falls off. */
-@media (max-width: 359px) {
+@media (max-width: 640px) {
   .tx-list, .tx-list tbody, .tx-list thead { display: block; }
   .tx-list thead th:not(:first-child) { display: none; }
   .tx-list tbody tr { display: grid; grid-template-columns: 36px minmax(0, 1fr) auto; grid-template-areas: "c m a" "c d a" "c p a"; border-bottom: 1px solid var(--line-row); }
@@ -596,4 +598,40 @@ html:has(dialog.panel[open]) { overflow: hidden; }
   .tx-list td:nth-child(4) { grid-area: p; }
   .tx-list td:nth-child(6) { grid-area: a; }
   .tx-list .pill, .tx-list .pill-empty { max-width: 100%; }
+}
+
+/* Fields and outline buttons need an edge you can see. */
+.select, .input, .btn-outline, .search, .month-switch { border-color: var(--control-line); }
+.input:focus { border-color: transparent; }
+@media (pointer: coarse) { .search kbd { display: none; } }
+@media (max-width: 640px) { .search kbd { display: none; } }
+.rounded-setting { cursor: pointer; }
+.rounded-setting:hover { border-color: var(--hover-line); }
+.rounded-title { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+/* Long unbroken names wrap instead of pushing the page wider. */
+.rec .t, .head h1, .merchant, .acct-pick .link-btn { overflow-wrap: anywhere; }
+.head-left { min-width: 0; }
+@media (max-width: 640px) { .tx-trip td:has(.pill, .pill-empty) { display: none; } }
+
+/* Five tiles share one row on wide screens instead of leaving one alone */
+@media (min-width: 1101px) {
+  .kpis:has(> :nth-child(5):last-child) { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+}
+
+.panel-head h2 { min-width: 0; overflow-wrap: anywhere; }
+.panel-sec textarea.input { height: auto; min-height: 56px; padding-top: 8px; resize: vertical; font: inherit; }
+@media (max-width: 640px) {
+  /* Forms stack instead of running off the screen */
+  .inline-form { flex-direction: column; align-items: stretch; }
+  .input-group { flex-wrap: wrap; }
+  .input-group .input { flex: 1 1 140px; min-width: 0; }
+  /* Category rows: buttons get their own line */
+  .rec.cat-link { flex-wrap: wrap; }
+  .rec.cat-link > .btn-row { width: 100%; justify-content: flex-end; }
+  /* Small text links are easier to tap */
+  .link-btn.small { padding-block: 8px; }
+  .save-bar { position: sticky; bottom: calc(64px + env(safe-area-inset-bottom)); background: var(--page); padding: 10px 0; z-index: 4; }
+  /* Transaction rows: date and category share the second line */
+  .tx-list tbody tr { grid-template-columns: 36px auto minmax(0, 1fr) auto; grid-template-areas: "c m m a" "c d p a"; align-items: center; }
+  .tx-list td:nth-child(4) { justify-self: start; }
 }

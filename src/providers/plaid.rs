@@ -477,7 +477,7 @@ mod tests {
             vec![("T1", 50_000, "ACH Deposit"), ("inv:I1", -90_000, "Buy: VOO"), ("inv:I2", 1234, "Dividend: Vanguard S&P 500 ETF"), ("inv:I3", 0, "Split: VOO")],
             "the deposit isn't counted twice"
         );
-        assert_eq!(out[0].transactions[1].memo.as_deref(), Some("1.5 shares at $600.00"));
+        assert_eq!(out[0].transactions[1].memo.as_deref(), Some("1.5 shares at $600"));
         assert_eq!(out[0].transactions[1].payee.as_deref(), Some("VOO"));
     }
 

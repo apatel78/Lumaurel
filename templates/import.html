@@ -8,7 +8,7 @@
 {% else %}
   <form method="post" action="/settings/import/inspect" enctype="multipart/form-data" class="card form-grid">
     <label class="field"><span>Account</span>
-      <select name="account_id">{% for a in accounts %}<option value="{{ a.id }}">{{ a.label }}</option>{% endfor %}</select>
+      <select name="account_id">{% for a in accounts %}<option value="{{ a.id }}"{% if let Some(s) = selected %}{% if s.to_string() == a.id.to_string() %} selected{% endif %}{% endif %}>{{ a.label }}</option>{% endfor %}</select>
     </label>
     <label class="field"><span>What's in the file</span>
       <select name="kind"><option value="transactions">Transactions (activity, history)</option><option value="holdings">Holdings (positions)</option></select>
@@ -16,6 +16,16 @@
     <label class="field"><span>CSV file</span><input type="file" name="file" accept=".csv,text/csv,text/plain" required></label>
     <div><button class="btn primary">Next: check columns</button></div>
   </form>
+
+  {% if !imports.is_empty() %}
+  <section class="card flush">
+    <div class="card-head"><h2>Recent imports</h2><a href="/app/#/transactions">View transactions</a></div>
+    <ul class="list">
+      {% for i in imports %}<li class="item"><div class="item-main"><strong>{{ i.label }}</strong><span class="item-sub">{{ i.sub }}</span></div>
+        <form method="post" action="/settings/import/{{ i.id }}/undo" class="inline" data-confirm="{{ i.confirm }}"><button class="btn small">Undo</button></form></li>{% endfor %}
+    </ul>
+  </section>
+  {% endif %}
 
   <section class="card flush">
     <div class="card-head"><h2>Manual accounts</h2></div>

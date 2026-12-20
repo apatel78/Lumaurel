@@ -3,9 +3,24 @@ import type { Category } from "./api"
 const whole = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 0 })
 const exact = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", minimumFractionDigits: 2 })
 
+// "Rounded figures" in Settings: every amount to the nearest dollar.
+const ROUND_KEY = "lumaurel-round"
+let rounded = typeof localStorage !== "undefined" && localStorage.getItem(ROUND_KEY) === "1"
+export const isRounded = () => rounded
+export function setRounded(on: boolean) {
+  rounded = on
+  if (on) localStorage.setItem(ROUND_KEY, "1")
+  else localStorage.removeItem(ROUND_KEY)
+  // The server-drawn pages read this cookie.
+  document.cookie = `lumaurel_round=${on ? "1" : "0"}; path=/; max-age=${on ? 31536000 : 0}; SameSite=Lax${location.protocol === "https:" ? "; Secure" : ""}`
+}
+
 // Demo mode: the server answers from a separate set of made-up data (src/demo.rs).
 export const DEMO_KEY = "lumaurel-demo"
-let demo = typeof localStorage !== "undefined" && localStorage.getItem(DEMO_KEY) === "1"
+// The screen reads storage and the server reads the cookie. If either says demo, it's demo:
+// showing the banner over real data (or editing it) is the mistake that must not happen.
+let demo =
+  typeof localStorage !== "undefined" && (localStorage.getItem(DEMO_KEY) === "1" || /(^|; )lumaurel_demo=1/.test(document.cookie))
 export const isDemo = () => demo
 export function setDemo(on: boolean) {
   demo = on
@@ -15,11 +30,18 @@ export function setDemo(on: boolean) {
   document.cookie = `lumaurel_demo=${on ? "1" : "0"}; path=/; max-age=${on ? 31536000 : 0}; SameSite=Lax${location.protocol === "https:" ? "; Secure" : ""}`
   document.documentElement.classList.toggle("demo-mode", on)
 }
-if (typeof document !== "undefined") document.documentElement.classList.toggle("demo-mode", demo)
-/** $1,234 */
-export const dollars = (cents: number) => whole.format(Math.round(cents / 100) || 0) // never "-$0"
-/** $1,234.56 */
-export const money = (cents: number) => exact.format(cents / 100)
+if (typeof document !== "undefined") {
+  if (demo) setDemo(true)
+  // Switched in another tab: start over so this one doesn't keep showing the other data.
+  window.addEventListener("storage", (e) => e.key === DEMO_KEY && location.reload())
+}
+/** $1,234.56, or $1,234 when there are no cents (or figures are rounded). */
+export const money = (cents: number) => {
+  // Halves round away from zero, and there's never a "-$0".
+  const c = rounded ? Math.sign(cents) * Math.round(Math.abs(cents) / 100) * 100 || 0 : cents || 0
+  return (c % 100 === 0 ? whole : exact).format(c / 100)
+}
+export const dollars = money
 /** +$1,234.56 / −$1,234.56 (true minus sign) */
 export const signed = (cents: number, fmt = money) => (cents < 0 ? "−" : "+") + fmt(Math.abs(cents))
 /** $117.9K */
@@ -30,7 +52,7 @@ export const compact = (cents: number) => {
   return `$${Math.round(v)}`
 }
 export const pct = (r: number) => `${r >= 0 ? "+" : "−"}${Math.abs(r * 100).toFixed(1)}%`
-export const price = (cents: number) => exact.format(cents / 100)
+export const price = money
 export const shares = (n: number) => n.toLocaleString("en-US", { maximumFractionDigits: 4 })
 /** Dollars for an <input>: 1234.5 → "1234.50". */
 export const toInput = (cents: number | null | undefined) => (cents == null ? "" : (Math.abs(cents) / 100).toFixed(2))
@@ -39,7 +61,11 @@ export const parseDate = (iso: string) => {
   const [y, m, d] = iso.split("-").map(Number)
   return new Date(y, m - 1, d)
 }
-export const shortDate = (iso: string) => parseDate(iso).toLocaleDateString("en-US", { month: "short", day: "numeric" })
+/** "Nov 3", with the year when it isn't this one. */
+export const shortDate = (iso: string) => {
+  const d = parseDate(iso)
+  return d.toLocaleDateString("en-US", { month: "short", day: "numeric", ...(d.getFullYear() === new Date().getFullYear() ? {} : { year: "numeric" }) })
+}
 export const monthKey = (iso: string) => iso.slice(0, 7)
 export const addMonths = (key: string, n: number) => {
   const [y, m] = key.split("-").map(Number)
@@ -84,3 +110,49 @@ export const dateRange = (a: string | null, b: string | null) => {
   const right = sameMonth ? `${y.getDate()}, ${y.getFullYear()}` : y.toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })
   return `${left} – ${right}`
 }
+
+/** Percentages to one decimal that add up to exactly 100: the leftover tenths go to the largest remainders. */
+export function percents(shares: number[]) {
+  const tenths = shares.map((s) => Math.floor(s * 1000))
+  const short = Math.round(shares.reduce((a, b) => a + b, 0) * 1000) - tenths.reduce((a, b) => a + b, 0)
+  shares
+    .map((s, i) => [s * 1000 - tenths[i], i] as const)
+    .sort((a, b) => b[0] - a[0])
+    .slice(0, Math.max(0, short))
+    .forEach(([, i]) => tenths[i]++)
+  return tenths.map((t) => t / 10)
+}
+
+/** Money paid back to a card: it moves money you already spent, so it belongs under Transfers. */
+export const looksLikeCardPayment = (description: string) =>
+  /payment\W*thank you|(credit card|card|crd)\b.*(payment|autopay|epay)|autopay payment|\be-?payment\b/i.test(description)
+
+/** Months to pay off a loan and the interest still to come, or null if the payment never gets there. */
+export function payoff(balanceCents: number, rateBps: number, paymentCents: number) {
+  if (balanceCents <= 0 || paymentCents <= 0) return null
+  const r = rateBps / 10000 / 12
+  if (paymentCents <= balanceCents * r) return null
+  let left = balanceCents
+  let interest = 0
+  let months = 0
+  while (left > 0 && months < 1200) {
+    const i = Math.round(left * r)
+    interest += i
+    left += i - paymentCents
+    months++
+  }
+  return left > 0 ? null : { months, interest_cents: interest }
+}
+
+/** What holdings cost, and what they've gained, counting only those whose cost is known. */
+export function costBasis(holdings: { value_cents: number; cost_basis_cents: number | null; type: string }[]) {
+  const invested = holdings.filter((h) => h.type !== "cash")
+  const known = invested.filter((h) => h.cost_basis_cents != null)
+  if (!known.length) return null
+  const cost = known.reduce((s, h) => s + h.cost_basis_cents!, 0)
+  return { cost_cents: cost, gain_cents: known.reduce((s, h) => s + h.value_cents, 0) - cost, missing: invested.length - known.length }
+}
+
+/** Dollars in another currency at your own rate. */
+export const inCurrency = (cents: number, currency: string, perDollar: number) =>
+  new Intl.NumberFormat("en-US", { style: "currency", currency }).format((cents / 100) * perDollar)

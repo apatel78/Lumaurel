@@ -21,8 +21,8 @@ WebAuthn passkeys · AWS Lambda, EventBridge Scheduler, SSM Parameter Store
   any time range. Returns use Modified Dietz, so deposits don't count as growth.
 - **Loans:** tracks how much you owe over time, plus rate, minimum payment and
   due date.
-- **Coverage:** shows which accounts synced from each institution and what data
-  came through.
+- **Connections:** shows which accounts synced from each institution and what
+  data came through.
 - Works as a home-screen app on iPhone, Mac and Windows.
 
 ## Set up your own copy

@@ -16,6 +16,7 @@ use lumaurel::sync::policy::Trigger;
 use lumaurel::sync::runner::{RunResult, Runner};
 use lumaurel::imports::importer::{self, Request as ImportRequest};
 use lumaurel::{spending, web};
+use lumaurel::ledger::edits;
 use http_body_util::BodyExt;
 use serde_json::{json, Value};
 use sqlx::PgPool;
@@ -197,6 +198,10 @@ async fn large_bodies_are_refused_outside_imports(db: PgPool) {
 #[sqlx::test(migrations = "./migrations")]
 async fn setup_is_locked_without_the_right_token(db: PgPool) {
     let a = app(db);
+    // A brand new copy says what's missing instead of asking for a passkey nobody has.
+    assert!(a.get("/setup?token=wrong").await.body.contains("Setup needs your token"));
+    assert!(a.get("/login").await.body.contains(r#"action="/setup""#));
+    has_a_passkey(&a).await;
     let r = a.get("/setup?token=wrong").await;
     assert!(r.body.contains("Setup is locked"));
     let r = a.post_json("/setup/options", json!({ "token": "wrong" }), None).await;
@@ -719,7 +724,8 @@ async fn categories_can_be_added_renamed_and_archived_from_the_app(db: PgPool) {
 
     a.post_api(&format!("/settings/categories/{pets}/archive"), &[("archived", "1".into())]).await;
     let o = a.get_api("/api/v1/overview").await;
-    assert!(!o["categories"].as_array().unwrap().iter().any(|c| c["id"] == pets), "archived categories leave the pickers");
+    let listed = o["categories"].as_array().unwrap().iter().find(|c| c["id"] == pets).expect("still named on past transactions");
+    assert_eq!(listed["archived"], true);
     a.post_api(&format!("/settings/categories/{pets}/archive"), &[("archived", "0".into())]).await;
     assert!(a.get_api("/api/v1/overview").await["categories"].as_array().unwrap().iter().any(|c| c["id"] == pets));
 
@@ -1003,6 +1009,7 @@ fn import_req(account_id: Uuid, kind: &str, csv: &str) -> ImportRequest {
         balance_from_holdings: false,
         dry_run: false,
         save_mapping: false,
+        file_name: None,
     }
 }
 
@@ -1108,12 +1115,17 @@ async fn the_app_shell_is_served_for_the_home_screen(db: PgPool) {
     assert_eq!(sw.headers.get(header::CACHE_CONTROL).unwrap(), "no-store", "a new service worker is picked up right away");
     assert_eq!(a.get("/offline.html").await.status, StatusCode::OK);
     assert!(a.get("/manifest.webmanifest").await.body.contains("standalone"));
+    has_a_passkey(&a).await;
     let login = a.get("/login").await;
     assert!(login.body.contains("apple-touch-startup-image"));
     assert!(login.body.contains("data-passkey-remember"));
     for path in ["/splash/1179x2556-light.png", "/splash/1179x2556-dark.png", "/icons/icon-512.png"] {
         assert_eq!(a.get(path).await.status, StatusCode::OK, "{path}");
     }
+}
+
+async fn has_a_passkey(a: &App) {
+    sqlx::query("INSERT INTO passkeys (credential_id, passkey, device_label) VALUES ('test', '{}', 'Test')").execute(&a.state.db).await.unwrap();
 }
 
 // ---- Added in the Expense_Tracker build: data retention, coverage, device enrollment ----
@@ -1806,4 +1818,398 @@ async fn a_positions_cost_comes_from_its_other_copy_but_nothing_counts_twice(db:
     let total: i64 = holdings.iter().map(|h| h["value_cents"].as_i64().unwrap()).sum();
     assert_eq!(total, 1_000_000);
 
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn an_import_can_be_undone_and_a_manual_account_deleted(db: PgPool) {
+    let a = signed_in_with_bank(db).await;
+    let loan = manual_account(&a, "loan", "Loan").await;
+    let csv = "Date,Description,Amount,Balance\n01/05/2026,Payment,200.00,900.00\n01/06/2026,Interest,-4.00,904.00\n";
+    let mut req = import_req(loan, "transactions", csv);
+    req.dry_run = false;
+    importer::run(&a.state.db, &a.state.cfg, req).await.unwrap();
+    let count = "SELECT count(*) FROM transactions t JOIN accounts a ON a.id = t.account_id WHERE a.is_manual";
+    assert_eq!(a.scalar::<i64>(count).await, 2);
+    let id: i64 = a.scalar("SELECT id FROM csv_imports").await;
+    assert!(a.get("/settings/import").await.body.contains("Recent imports"));
+    a.post_form(&format!("/settings/import/{id}/undo"), &[]).await;
+    assert_eq!(a.scalar::<i64>(count).await, 0);
+    assert_eq!(a.scalar::<i64>("SELECT count(*) FROM balance_snapshots WHERE source = 'csv'").await, 0);
+
+    // Day-first dates read as month-first are refused, not imported wrong.
+    let european = "Date,Description,Amount\n03/12/2026,A,1.00\n25/12/2026,B,1.00\n";
+    let mut req = import_req(loan, "transactions", european);
+    req.mapping = Some([("date", "Date"), ("description", "Description"), ("amount", "Amount"), ("date_order", "MDY")].map(|(k, v)| (k.to_string(), v.to_string())).into());
+    let err = importer::run(&a.state.db, &a.state.cfg, req).await.unwrap_err().to_string();
+    assert!(err.contains("Day/month/year"), "{err}");
+
+    let synced: Uuid = a.scalar("SELECT id FROM accounts WHERE NOT is_manual LIMIT 1").await;
+    assert_eq!(a.post_api(&format!("/accounts/{synced}/delete"), &[]).await.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(a.post_api(&format!("/accounts/{loan}/delete"), &[]).await.status, StatusCode::OK);
+    assert_eq!(a.scalar::<i64>("SELECT count(*) FROM accounts WHERE is_manual").await, 0);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn budget_rule_preview_amount_search_and_type_changes(db: PgPool) {
+    let a = signed_in_with_bank(db).await;
+
+    assert_eq!(a.post_api("/spending/budget", &[("limit", "0".into())]).await.status, StatusCode::UNPROCESSABLE_ENTITY);
+    a.post_api("/spending/budget", &[("limit", "3000".into())]).await;
+    let s = a.get_api("/api/v1/spending").await;
+    assert_eq!(s["budget_cents"], 300_000);
+    assert!(s["previous_same_days_cents"].is_i64());
+
+    // A preview counts the changes and saves nothing.
+    let dining = a.category_id("Dining").await;
+    let rule = [("field", "description".to_string()), ("match", "contains".into()), ("pattern", "NETFLIX".into()), ("set_category_id", dining.to_string()), ("enabled", "1".into()), ("preview", "1".into())];
+    let r = a.post_api("/settings/rules", &rule).await;
+    assert!(r.json()["message"].as_str().unwrap().parse::<i64>().unwrap() > 0, "{}", r.body);
+    assert_eq!(a.scalar::<i64>("SELECT count(*) FROM category_rules").await, 0);
+
+    let found = a.get_api("/api/v1/transactions?q=1850").await;
+    assert!(!found["rows"].as_array().unwrap().is_empty());
+    assert!(found["rows"].as_array().unwrap().iter().all(|t| t["amount_cents"].as_i64().unwrap().abs() / 100 == 1850));
+
+    // Changing a hand-kept loan to checking keeps the number you typed.
+    let today = a.state.cfg.today().to_string();
+    a.post_api("/accounts", &[("name", "Jar".into()), ("institution", "Home".into()), ("account_type", "loan".into()), ("balance", "2000".into()), ("date", today)]).await;
+    let jar: Uuid = a.scalar("SELECT id FROM accounts WHERE source_name = 'Jar'").await;
+    a.post_api(&format!("/accounts/{jar}"), &[("display_name", "Jar".into()), ("account_type", "checking".into())]).await;
+    assert_eq!(a.get_api(&format!("/api/v1/accounts/{jar}")).await["account"]["balance_cents"], 200_000);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn overlapping_imports_cash_rows_archived_splits_and_recurring_dates(db: PgPool) {
+    let a = signed_in_with_bank(db).await;
+
+    // Undoing one of two overlapping files keeps what the other also has.
+    let loan = manual_account(&a, "loan", "Loan").await;
+    for csv in [
+        "Date,Description,Amount\n01/05/2026,A,1.00\n01/06/2026,B,2.00\n",
+        "Date,Description,Amount\n01/06/2026,B,2.00\n01/07/2026,C,3.00\n",
+    ] {
+        let mut req = import_req(loan, "transactions", csv);
+        req.dry_run = false;
+        importer::run(&a.state.db, &a.state.cfg, req).await.unwrap();
+    }
+    let count = "SELECT count(*) FROM transactions t JOIN accounts a ON a.id = t.account_id WHERE a.is_manual";
+    let first: i64 = a.scalar("SELECT min(id) FROM csv_imports").await;
+    let second: i64 = a.scalar("SELECT max(id) FROM csv_imports").await;
+    a.post_form(&format!("/settings/import/{first}/undo"), &[]).await;
+    assert_eq!(a.scalar::<i64>(count).await, 2);
+    a.post_form(&format!("/settings/import/{second}/undo"), &[]).await;
+    assert_eq!(a.scalar::<i64>(count).await, 0);
+
+    // A money market line with a value and no share count is still a holding.
+    let ira = manual_account(&a, "brokerage", "IRA").await;
+    let mut req = import_req(ira, "holdings", "Symbol,Description,Quantity,Current Value\nSPAXX**,FIDELITY GOVERNMENT MONEY MARKET,,$250.50\n");
+    req.dry_run = false;
+    assert_eq!(importer::run(&a.state.db, &a.state.cfg, req).await.unwrap().holdings, 1);
+
+    // A transaction in an archived category can still be split, keeping that category.
+    let dining = a.category_id("Dining").await;
+    let groceries = a.category_id("Groceries").await;
+    let txn: Uuid = a.scalar(&format!("SELECT id FROM transactions WHERE category_id = {dining} AND amount_cents < -100 LIMIT 1")).await;
+    let amount: i64 = a.scalar(&format!("SELECT amount_cents FROM transactions WHERE id = '{txn}'")).await;
+    sqlx::query("UPDATE categories SET archived = true WHERE id = $1").bind(dining).execute(&a.state.db).await.unwrap();
+    let mut tx = a.state.db.begin().await.unwrap();
+    let lines = [(dining, amount + 100), (groceries, -100)].map(|(category_id, amount_cents)| edits::SplitLine { category_id, amount_cents, note: None });
+    edits::save_splits(&mut tx, txn, &lines).await.unwrap();
+    tx.commit().await.unwrap();
+
+    // Saving the date the list showed leaves a month-end bill on the month end.
+    let f = |next: String| {
+        [("name", "Rent".to_string()), ("amount", "10".into()), ("direction", "out".into()), ("cadence", "monthly".into()), ("next_date", next)]
+    };
+    a.post_api("/api/v1/recurring", &f("2026-01-31".into())).await;
+    let id: i64 = a.scalar("SELECT id FROM recurring WHERE name = 'Rent'").await;
+    let shown = a.get_api("/api/v1/recurring").await["items"].as_array().unwrap().iter().find(|i| i["id"] == id).unwrap()["next_date"].as_str().unwrap().to_string();
+    a.post_api(&format!("/api/v1/recurring/{id}"), &f(shown)).await;
+    assert_eq!(a.scalar::<chrono::NaiveDate>("SELECT next_date FROM recurring WHERE name = 'Rent'").await.to_string(), "2026-01-31");
+}
+
+// ---- Import history, loans, trips, previews and undo -------------------------------
+
+async fn import(a: &App, account: Uuid, kind: &str, csv: &str, balance: Option<i64>) -> importer::ImportResult {
+    let mut req = import_req(account, kind, csv);
+    req.dry_run = false;
+    req.balance = balance;
+    req.file_name = Some("bank.csv".into());
+    importer::run(&a.state.db, &a.state.cfg, req).await.unwrap()
+}
+
+async fn undo(a: &App, id: i64) {
+    a.post_form(&format!("/settings/import/{id}/undo"), &[]).await;
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn import_preview_reports_and_saves_nothing(db: PgPool) {
+    let a = signed_in_with_bank(db).await;
+    let card = manual_account(&a, "credit_card", "Card").await;
+    let csv = "Date,Description,Amount\n01/02/2026,Coffee,4.00\n02/01/2026,AUTOPAY PAYMENT,100.00\nnot a date,Broken,1.00\n";
+    let mut req = import_req(card, "transactions", csv);
+    req.dry_run = true;
+    req.balance = Some(5_000);
+    let r = importer::run(&a.state.db, &a.state.cfg, req).await.unwrap();
+    assert_eq!((r.added, r.errors.len()), (2, 1));
+    assert_eq!(r.resulting_balance.unwrap().cents, 5_000);
+    assert!(r.warnings.iter().any(|w| w.contains("money in")), "{:?}", r.warnings);
+    assert!(r.warnings.iter().any(|w| w.contains("day/month")), "{:?}", r.warnings);
+    assert_eq!(a.scalar::<i64>(&format!("SELECT count(*) FROM transactions WHERE account_id = '{card}'")).await, 0);
+    assert_eq!(a.scalar::<i64>("SELECT count(*) FROM csv_imports").await, 0);
+    assert_eq!(a.scalar::<i64>(&format!("SELECT count(*) FROM balance_snapshots WHERE account_id = '{card}'")).await, 0);
+
+    import(&a, card, "transactions", "Date,Description,Amount\n01/25/2026,Coffee,-4.00\n", None).await;
+    let page = a.get("/settings/import").await.body;
+    assert!(page.contains("bank.csv") && page.contains("Jan 25, 2026"), "{page}");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn balance_and_holdings_imports_can_be_undone_in_any_order(db: PgPool) {
+    let a = signed_in_with_bank(db).await;
+    let loan = manual_account(&a, "loan", "Loan").await;
+    let balance = format!("SELECT coalesce(max(balance_cents), 0) FROM balance_snapshots WHERE account_id = '{loan}'");
+    let csv = "Date,Description,Amount\n01/15/2026,Payment,10.00\n";
+    import(&a, loan, "transactions", csv, Some(90_000)).await;
+    // The same file again with a different balance is worth undoing too.
+    import(&a, loan, "transactions", csv, Some(80_000)).await;
+    assert_eq!(a.scalar::<i64>("SELECT count(*) FROM csv_imports").await, 2);
+    let (first, second): (i64, i64) = (a.scalar("SELECT min(id) FROM csv_imports").await, a.scalar("SELECT max(id) FROM csv_imports").await);
+    // Undoing the older one leaves the newer balance alone.
+    undo(&a, first).await;
+    assert_eq!(a.scalar::<i64>(&balance).await, -80_000);
+    undo(&a, second).await;
+    assert_eq!(a.scalar::<i64>(&balance).await, 0);
+
+    let ira = manual_account(&a, "brokerage", "IRA").await;
+    let shares = format!("SELECT coalesce(sum(quantity), 0)::bigint FROM holding_snapshots WHERE account_id = '{ira}'");
+    let file = |n: u32| format!("Symbol,Description,Quantity,Current Value\nVTI,Index fund,{n},${n}00\n");
+    import(&a, ira, "holdings", &file(1), None).await;
+    import(&a, ira, "holdings", &file(3), None).await;
+    let (first, second): (i64, i64) = (a.scalar("SELECT min(id) FROM csv_imports").await, a.scalar("SELECT max(id) FROM csv_imports").await);
+    undo(&a, second).await;
+    assert_eq!(a.scalar::<i64>(&shares).await, 1);
+    import(&a, ira, "holdings", &file(5), None).await;
+    let third: i64 = a.scalar("SELECT max(id) FROM csv_imports").await;
+    undo(&a, first).await;
+    assert_eq!(a.scalar::<i64>(&shares).await, 5);
+    undo(&a, third).await;
+    assert_eq!(a.scalar::<i64>(&shares).await, 0);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn import_keeps_date_order_and_refuses_future_dates(db: PgPool) {
+    let a = signed_in_with_bank(db).await;
+    let loan = manual_account(&a, "loan", "Loan").await;
+    let mut req = import_req(loan, "transactions", "Date,Description,Amount\n25/01/2026,A,1.00\n");
+    req.dry_run = false;
+    req.save_mapping = true;
+    req.mapping = Some([("date", "Date"), ("description", "Description"), ("amount", "Amount"), ("date_order", "DMY")].map(|(k, v)| (k.to_string(), v.to_string())).into());
+    importer::run(&a.state.db, &a.state.cfg, req).await.unwrap();
+    let next = importer::inspect_file(&a.state.db, loan, "transactions", "When,What,Amount\n03/04/2026,A,1.00\n").await.unwrap();
+    assert_eq!(next.guess["date_order"], "DMY");
+
+    // An older running balance doesn't replace a newer one, and the result says so.
+    import(&a, loan, "transactions", "Date,Description,Amount\n30/01/2026,B,1.00\n", Some(100)).await;
+    let ira = manual_account(&a, "brokerage", "IRA").await;
+    let tomorrow = a.state.cfg.today() + chrono::Duration::days(1);
+    let mut req = import_req(ira, "holdings", "Symbol,Description,Quantity,Current Value\nVTI,Total,1,$1\n");
+    req.as_of_date = Some(tomorrow);
+    assert!(importer::run(&a.state.db, &a.state.cfg, req).await.is_err());
+    let r = a.post_api(&format!("/accounts/{loan}/balances"), &[("balance", "5".into()), ("date", tomorrow.to_string())]).await;
+    assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY);
+    let r = a.post_api("/accounts", &[("name", "Jar".into()), ("institution", "Home".into()), ("account_type", "savings".into()), ("balance", "1".into()), ("date", tomorrow.to_string())]).await;
+    assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn loan_terms_and_holdings_show_on_the_account(db: PgPool) {
+    let a = signed_in_with_bank(db).await;
+    let loan = manual_account(&a, "loan", "Loan").await;
+    let url = format!("/accounts/{loan}/loan");
+    for (rate, payment) in [("abc", ""), ("101", ""), ("5", "-2")] {
+        assert_eq!(a.post_api(&url, &[("rate", rate.into()), ("payment", payment.into())]).await.status, StatusCode::UNPROCESSABLE_ENTITY, "{rate} {payment}");
+    }
+    assert_eq!(a.post_api(&url, &[("rate", "6.5%".into()), ("payment", "350".into())]).await.status, StatusCode::OK);
+    let d = a.get_api(&format!("/api/v1/accounts/{loan}")).await;
+    assert_eq!((d["loan"]["rate_bps"].as_i64(), d["loan"]["payment_cents"].as_i64()), (Some(650), Some(35_000)));
+    assert_eq!(a.get_api("/api/v1/loans").await["loans"].as_array().unwrap().iter().find(|l| l["name"] == "Loan").unwrap()["rate_bps"], 650);
+
+    let broker: Uuid = a.scalar("SELECT account_id FROM holding_snapshots LIMIT 1").await;
+    let d = a.get_api(&format!("/api/v1/accounts/{broker}")).await;
+    assert!(!d["holdings"].as_array().unwrap().is_empty());
+    assert!(d["loan"].is_null());
+    assert_eq!(a.post_api(&format!("/accounts/{broker}/loan"), &[("rate", "1".into())]).await.status, StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_file_neither_renames_a_security_nor_invents_a_gain(db: PgPool) {
+    let a = signed_in_with_bank(db).await;
+    let (symbol, name): (String, String) =
+        sqlx::query_as("SELECT s.symbol, s.name FROM securities s JOIN holding_snapshots h ON h.security_id = s.id WHERE s.symbol IS NOT NULL LIMIT 1")
+            .fetch_one(&a.state.db)
+            .await
+            .unwrap();
+    // Give the synced accounts a history, so the period has a real start.
+    let earlier = a.state.cfg.today() - chrono::Duration::days(40);
+    for sql in [
+        "INSERT INTO holding_snapshots (account_id, security_id, as_of_date, quantity, price_cents, market_value_cents, cost_basis_cents, source)
+         SELECT account_id, security_id, $1, quantity, price_cents, market_value_cents, cost_basis_cents, source FROM holding_snapshots",
+        "INSERT INTO balance_snapshots (account_id, as_of_date, balance_cents, source) SELECT account_id, $1, balance_cents, source FROM balance_snapshots ON CONFLICT DO NOTHING",
+    ] {
+        sqlx::query(sql).bind(earlier).execute(&a.state.db).await.unwrap();
+    }
+    let change = async || {
+        let d = a.get_api("/api/v1/investments?p=1M").await;
+        d["holdings"].as_array().unwrap().iter().find(|h| h["symbol"] == symbol.as_str()).unwrap()["period_change_cents"].clone()
+    };
+    assert!(change().await.is_i64());
+    let ira = manual_account(&a, "brokerage", "IRA").await;
+    import(&a, ira, "holdings", &format!("Symbol,Description,Quantity,Current Value\n{symbol},Some Other Words,1,$100\n"), None).await;
+    assert_eq!(a.scalar::<String>(&format!("SELECT name FROM securities WHERE symbol = '{symbol}'")).await, name);
+    // The new account wasn't recorded at the start of the period, so there's no change to report.
+    assert!(change().await.is_null());
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn trips_have_budgets_currencies_and_suggest_early_bookings(db: PgPool) {
+    let a = signed_in_with_bank(db).await;
+    let from = a.state.cfg.today() - chrono::Duration::days(20);
+    let base = |extra: &[(&'static str, &str)]| {
+        let mut f = vec![("name", "Rome".to_string()), ("start_date", from.to_string()), ("end_date", (from + chrono::Duration::days(4)).to_string())];
+        f.extend(extra.iter().map(|(k, v)| (*k, v.to_string())));
+        f
+    };
+    for bad in [&[("budget", "-5")][..], &[("currency", "EURO"), ("fx_rate", "1")], &[("currency", "EUR")], &[("currency", "EUR"), ("fx_rate", "0")]] {
+        assert_eq!(a.post_api("/api/v1/trips", &base(bad)).await.status, StatusCode::UNPROCESSABLE_ENTITY, "{bad:?}");
+    }
+    // A flight booked a month ahead, and a bill that repeats during the trip.
+    let travel = a.category_id("Travel").await;
+    let ids: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM transactions WHERE amount_cents < 0 AND kind = 'expense' AND payee_normalized <> '' ORDER BY id LIMIT 2")
+        .fetch_all(&a.state.db)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE transactions SET category_id = $2, posted_date = $3, payee_normalized = 'TEST AIRLINE' WHERE id = $1")
+        .bind(ids[0]).bind(travel).bind(from - chrono::Duration::days(30)).execute(&a.state.db).await.unwrap();
+    sqlx::query("UPDATE transactions SET posted_date = $2, payee_normalized = 'TEST RENT' WHERE id = $1").bind(ids[1]).bind(from).execute(&a.state.db).await.unwrap();
+    a.post_api("/api/v1/recurring", &[("name", "Rent".into()), ("payee", "TEST RENT".into()), ("amount", "10".into()), ("cadence", "monthly".into()), ("next_date", from.to_string())]).await;
+
+    let r = a.post_api("/api/v1/trips", &base(&[("budget", "1500"), ("currency", "eur"), ("fx_rate", "0.92")])).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let d = a.get_api(&format!("/api/v1/trips/{}", r.json()["id"])).await;
+    assert_eq!((d["trip"]["budget_cents"].as_i64(), d["trip"]["currency"].as_str(), d["trip"]["fx_rate"].as_f64()), (Some(150_000), Some("EUR"), Some(0.92)));
+    let has = |key: &str, id: Uuid| d[key].as_array().unwrap().iter().any(|t| t["id"] == id.to_string());
+    assert!(has("bookings", ids[0]));
+    assert!(!has("candidates", ids[1]));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn rule_previews_list_rows_and_bulk_changes_can_be_undone(db: PgPool) {
+    let a = signed_in_with_bank(db).await;
+    let dining = a.category_id("Dining").await;
+    let groceries = a.category_id("Groceries").await;
+    let rule = [("field", "description".to_string()), ("match", "contains".into()), ("pattern", "NETFLIX".into()), ("set_category_id", dining.to_string()), ("enabled", "1".into()), ("preview", "1".into())];
+    let preview = a.post_api("/settings/rules", &rule).await.json();
+    let changes = preview["changes"].as_array().unwrap();
+    assert!(!changes.is_empty() && changes.len() <= 8);
+    assert!(changes.iter().all(|c| c["category"] == "Dining"), "{preview}");
+
+    assert_eq!(a.post_api("/transactions/bulk_undo", &[]).await.status, StatusCode::UNPROCESSABLE_ENTITY);
+    // One plain row and one split row come back exactly as they were.
+    let ids: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM transactions WHERE amount_cents < -200 ORDER BY id LIMIT 2").fetch_all(&a.state.db).await.unwrap();
+    let amount: i64 = a.scalar(&format!("SELECT amount_cents FROM transactions WHERE id = '{}'", ids[1])).await;
+    let mut tx = a.state.db.begin().await.unwrap();
+    let lines = [(dining, amount + 100), (groceries, -100)].map(|(category_id, amount_cents)| edits::SplitLine { category_id, amount_cents, note: None });
+    edits::save_splits(&mut tx, ids[1], &lines).await.unwrap();
+    tx.commit().await.unwrap();
+    let state = "SELECT string_agg(concat_ws(':', id, category_id, category_locked, kind), ',' ORDER BY id) || (SELECT count(*) FROM transaction_splits)::text FROM transactions";
+    let before: String = a.scalar(state).await;
+    let pairs: Vec<(&str, String)> = ids.iter().map(|i| ("ids", i.to_string())).chain([("category_id", groceries.to_string())]).collect();
+    assert_eq!(a.post_api("/transactions/bulk_category", &pairs).await.status, StatusCode::OK);
+    assert_ne!(a.scalar::<String>(state).await, before);
+    assert_eq!(a.post_api("/transactions/bulk_undo", &[]).await.status, StatusCode::OK);
+    assert_eq!(a.scalar::<String>(state).await, before);
+    assert_eq!(a.post_api("/transactions/bulk_undo", &[]).await.status, StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn budgets_apply_from_their_month_and_bills_are_set_aside(db: PgPool) {
+    let a = signed_in_with_bank(db).await;
+    let today = a.state.cfg.today();
+    let month = |back: i32| lumaurel::util::add_months(lumaurel::util::month_start(today), -back).format("%Y-%m").to_string();
+    a.post_api("/spending/budget", &[("month", month(1)), ("limit", "2000".into())]).await;
+    a.post_api("/spending/budget", &[("month", month(0)), ("limit", "3000".into())]).await;
+    let budget = async |m: String| a.get_api(&format!("/api/v1/spending?month={m}")).await["budget_cents"].as_i64();
+    assert_eq!((budget(month(2)).await, budget(month(1)).await, budget(month(0)).await), (None, Some(200_000), Some(300_000)));
+
+    a.post_api("/api/v1/recurring", &[("name", "Gym".into()), ("amount", "40".into()), ("direction", "out".into()), ("cadence", "monthly".into()), ("next_date", today.to_string())]).await;
+    assert!(a.get_api("/api/v1/spending").await["bills_due_cents"].as_i64().unwrap() >= 4_000);
+
+    // A limit set earlier says when the later one takes over.
+    let dining = a.category_id("Dining").await;
+    let limit = |m: String, v: &str| vec![("category_id", dining.to_string()), ("month", m), ("limit", v.to_string())];
+    a.post_api("/spending/limits", &limit(month(0), "100")).await;
+    let r = a.post_api("/spending/limits", &limit(month(2), "50")).await;
+    assert!(r.json()["message"].as_str().unwrap().contains("until"), "{}", r.body);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn net_worth_starts_where_the_records_do(db: PgPool) {
+    let mut a = app(db);
+    a.sign_in().await;
+    let today = a.state.cfg.today().to_string();
+    a.post_api("/accounts", &[("name", "Jar".into()), ("institution", "Home".into()), ("account_type", "savings".into()), ("balance", "10".into()), ("date", today)]).await;
+    let d = a.get_api("/api/v1/overview").await;
+    assert_eq!(d["net_worth"].as_array().unwrap().len(), 2, "{}", d["net_worth"]);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_new_install_has_no_dead_ends(db: PgPool) {
+    let mut a = app(db);
+    a.sign_in().await;
+    let page = a.get("/settings/connections").await.body;
+    assert!(!page.contains("Recent syncs") && !page.contains("Sync now</button>"), "{page}");
+    assert!(page.contains("Connect SimpleFIN"));
+    let r = a.post_api("/settings/connections", &[("setup_token", "nonsense".into())]).await;
+    assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(!r.json()["error"].as_str().unwrap().is_empty());
+    for uri in ["/api/v1/overview", "/api/v1/spending", "/api/v1/income", "/api/v1/investments", "/api/v1/hsa", "/api/v1/loans", "/api/v1/accounts", "/api/v1/recurring"] {
+        a.get_api(uri).await;
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn card_files_guess_the_sign_and_trips_skip_unconfirmed_bills(db: PgPool) {
+    let a = signed_in_with_bank(db).await;
+
+    // A card export that lists purchases as positive starts with "flip signs" ticked.
+    let card = manual_account(&a, "credit_card", "Card").await;
+    let csv = "Date,Description,Amount\n11/01/2026,Coffee,4.00\n11/02/2026,Books,20.00\n11/03/2026,AUTOPAY PAYMENT,-24.00\n";
+    let seen = importer::inspect_file(&a.state.db, card, "transactions", csv).await.unwrap();
+    assert_eq!(seen.guess.get("negate").map(String::as_str), Some("true"));
+    let normal = "Date,Description,Amount\n11/01/2026,Coffee,-4.00\n11/02/2026,Books,-20.00\n";
+    let seen = importer::inspect_file(&a.state.db, card, "transactions", normal).await.unwrap();
+    assert_ne!(seen.guess.get("negate").map(String::as_str), Some("true"));
+    let page = a.get(&format!("/settings/import?account={card}")).await.body;
+    assert!(page.contains(&format!(r#"<option value="{card}" selected>"#)), "{page}");
+
+    // Rent that repeats but hasn't been confirmed still isn't suggested for a trip.
+    let today = a.state.cfg.today();
+    let ids: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM transactions WHERE amount_cents < 0 AND kind = 'expense' AND NOT pending ORDER BY id LIMIT 3")
+        .fetch_all(&a.state.db)
+        .await
+        .unwrap();
+    for (i, id) in ids.iter().enumerate() {
+        sqlx::query("UPDATE transactions SET payee_normalized = 'TEST LANDLORD', amount_cents = -150000, posted_date = $2 WHERE id = $1")
+            .bind(id)
+            .bind(today - chrono::Duration::days(5 + 30 * i as i64))
+            .execute(&a.state.db)
+            .await
+            .unwrap();
+    }
+    let trip = [("name", "Rome".to_string()), ("start_date", (today - chrono::Duration::days(6)).to_string()), ("end_date", today.to_string())];
+    let r = a.post_api("/api/v1/trips", &trip).await;
+    let d = a.get_api(&format!("/api/v1/trips/{}", r.json()["id"])).await;
+    let suggested = d["candidates"].as_array().unwrap();
+    assert!(!suggested.iter().any(|t| ids.iter().any(|id| t["id"] == id.to_string())), "{suggested:?}");
 }

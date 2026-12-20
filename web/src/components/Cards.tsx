@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react"
 import { CategoryMark } from "./CategoryMark"
 import type { Category, Overview } from "../api"
-import { ALLOCATION_COLORS, categoryColor, compact, dollars, money, parseDate, pct, securityTypeLabel, signed } from "../format"
+import { ALLOCATION_COLORS, categoryColor, dollars, money, parseDate, pct, percents, securityTypeLabel, shortDate, signed } from "../format"
 import { AreaChart, Sparkline } from "./Charts"
 
 const byId = (cats: Category[]) => new Map(cats.map((c) => [c.id, c]))
@@ -24,6 +24,13 @@ export function owedAcross(o: Pick<Overview, "accounts">) {
   return parts.length ? parts.join(" · ") : "Nothing owed"
 }
 
+const accountCount = (n: number) => `${n} account${n === 1 ? "" : "s"}`
+/** A new install has less than a year on record; say how far back the change really goes. */
+export const overWhat = (series: [string, number][], today: string) => {
+  const first = series[0]?.[0]
+  return first && +parseDate(today) - +parseDate(first) < 360 * 864e5 ? `since ${shortDate(first)}` : "over 12 months"
+}
+
 export function Kpis({ o }: { o: Overview }) {
   const nw = o.net_worth
   const first = nw[0]?.[1] ?? 0
@@ -33,33 +40,33 @@ export function Kpis({ o }: { o: Overview }) {
   return (
     <div className="kpis">
       <a className="kpi" href="#/accounts">
-        <span className="label">Net worth</span>
+        <span className="label">{o.month.current ? "Net worth" : "Net worth today"}</span>
         <span className="row">
           <span className="value num">{dollars(o.totals.net_worth_cents)}</span>
           <Sparkline points={nw} />
         </span>
         <span className={`sub ${change >= 0 ? "good" : "bad"}`} style={{ fontWeight: 500 }}>
-          {signed(change, dollars)} over 12 months
+          {signed(change, dollars)} {overWhat(o.net_worth, o.today)}
         </span>
       </a>
       <a className="kpi" href="#/accounts">
-        <span className="label">Cash</span>
+        <span className="label">{o.month.current ? "Cash" : "Cash today"}</span>
         <span className="value num">{dollars(o.totals.cash_cents)}</span>
-        <span className="sub">{count(["cash"])} accounts</span>
+        <span className="sub">{accountCount(count(["cash"]))}</span>
       </a>
       <a className="kpi" href="#/investments">
-        <span className="label">Investments</span>
+        <span className="label">{o.month.current ? "Investments" : "Investments today"}</span>
         <span className="value num">{dollars(o.totals.invested_cents)}</span>
         {gain ? (
           <span className={`sub ${gain.gain >= 0 ? "good" : "bad"}`} style={{ fontWeight: 500 }}>
             {signed(gain.gain, dollars)} gain · {pct(gain.rate).replace("+", "")}
           </span>
         ) : (
-          <span className="sub">{count(["investments", "hsa"])} accounts</span>
+          <span className="sub">{accountCount(count(["investments", "hsa"]))}</span>
         )}
       </a>
       <a className="kpi" href="#/accounts">
-        <span className="label">Owed</span>
+        <span className="label">{o.month.current ? "Owed" : "Owed today"}</span>
         <span className="value num">{dollars(o.totals.debt_cents)}</span>
         <span className="sub">{owedAcross(o)}</span>
       </a>
@@ -82,7 +89,7 @@ export function NetWorthCard({ o }: { o: Overview }) {
   }, [o.net_worth, range])
   const from = points[0]
   const to = points[points.length - 1]
-  const label = from && to ? `Net worth went from ${compact(from[1])} to ${compact(to[1])}` : "Net worth"
+  const label = from && to ? `Net worth went from ${money(from[1])} to ${money(to[1])}` : "Net worth"
   return (
     <section className="card" style={{ flex: "2 1 520px", gap: 12 }}>
       <div className="card-head">
@@ -135,6 +142,11 @@ export function MonthCard({ o }: { o: Overview }) {
           <div className={`v num ${left >= 0 ? "good" : "bad"}`}>{left < 0 ? "−" : ""}{dollars(Math.abs(left))}</div>
         </div>
       </div>
+      {m.budget_cents != null && (
+        <a className={m.spent_cents > m.budget_cents ? "bad" : undefined} href={`#/spending?month=${monthParam}`} style={{ fontSize: 13 }}>
+          {m.spent_cents > m.budget_cents ? `${dollars(m.spent_cents - m.budget_cents)} over` : `${dollars(m.budget_cents - m.spent_cents)} left of`} {m.spent_cents > m.budget_cents ? `your ${dollars(m.budget_cents)} budget` : `${dollars(m.budget_cents)} budget`}
+        </a>
+      )}
       <div className="meter-list">
         <div className="section-label">{withLimits.length ? "Soft limits" : "Top categories"}</div>
         {rows.length === 0 && <div className="muted" style={{ fontSize: 13 }}>Nothing spent yet this month</div>}
@@ -179,7 +191,8 @@ export function InvestmentsCard({ o }: { o: Overview }) {
       .map((h) => h.symbol)
       .slice(0, 3)
       .join(", ")
-  const parts = inv.allocation.map((a, i) => ({ ...a, share: a.value_cents / total, color: ALLOCATION_COLORS[i % ALLOCATION_COLORS.length] }))
+  const shown = percents(inv.allocation.map((a) => a.value_cents / total))
+  const parts = inv.allocation.map((a, i) => ({ ...a, share: a.value_cents / total, percent: shown[i], color: ALLOCATION_COLORS[i % ALLOCATION_COLORS.length] }))
   return (
     <section className="card" style={{ flex: "1 1 320px" }}>
       <div className="card-head" style={{ alignItems: "baseline" }}>
@@ -198,10 +211,10 @@ export function InvestmentsCard({ o }: { o: Overview }) {
           </span>
         )}
       </div>
-      <div className="alloc" role="img" aria-label={`Allocation: ${parts.map((p) => `${securityTypeLabel(p.type)} ${Math.round(p.share * 100)}%`).join(", ")}`}>
+      <div className="alloc" role="img" aria-label={`Allocation: ${parts.map((p) => `${securityTypeLabel(p.type)} ${p.percent}%`).join(", ")}`}>
         {parts.map((p) => (
           <div key={p.type} style={{ flex: `${p.share} 1 0`, background: p.color }}>
-            {p.share >= 0.08 ? `${Math.round(p.share * 100)}%` : ""}
+            {p.share >= 0.08 ? `${p.percent}%` : ""}
           </div>
         ))}
       </div>
@@ -251,6 +264,44 @@ export function UpcomingCard({ o }: { o: Overview }) {
             </li>
           )
         })}
+      </ul>
+    </section>
+  )
+}
+
+/** What a brand new install shows instead of a page of empty cards. */
+export function GetStarted({ onDemo }: { onDemo: () => void }) {
+  return (
+    <section className="card">
+      <h2>Get started</h2>
+      <ul className="rec-list">
+        <li className="rec">
+          <div className="grow">
+            <div className="t">Connect your bank</div>
+            <div className="s">Through SimpleFIN or Plaid, then transactions arrive on their own</div>
+          </div>
+          <a className="btn-accent" href="/settings/connections">
+            Connect
+          </a>
+        </li>
+        <li className="rec">
+          <div className="grow">
+            <div className="t">Add an account by hand</div>
+            <div className="s">For a loan, an HSA or anything that can't connect. Then import its CSV files under Settings</div>
+          </div>
+          <a className="btn-outline" href="#/accounts?add=1">
+            Add account
+          </a>
+        </li>
+        <li className="rec">
+          <div className="grow">
+            <div className="t">Look around first</div>
+            <div className="s">Demo mode fills the app with made-up money</div>
+          </div>
+          <button className="btn-outline" onClick={onDemo}>
+            Try demo
+          </button>
+        </li>
       </ul>
     </section>
   )

@@ -3,7 +3,9 @@
 use axum::extract::{Path, State};
 use axum::Form;
 use serde::Deserialize;
+use chrono::NaiveDate;
 use uuid::Uuid;
+use axum::response::IntoResponse;
 
 use crate::web::core::*;
 use crate::categorize::{classifier, engine};
@@ -11,7 +13,7 @@ use crate::state::AppState;
 use crate::util::pluralize;
 use crate::money;
 
-pub const RULE_FIELDS: [(&str, &str); 3] = [("payee", "Payee"), ("description", "Bank description"), ("memo", "Memo")];
+pub const RULE_FIELDS: [(&str, &str); 3] = [("payee", "Merchant name"), ("description", "Bank text"), ("memo", "Memo")];
 pub const RULE_MATCHES: [(&str, &str); 4] = [("contains", "contains"), ("equals", "is exactly"), ("starts_with", "starts with"), ("regex", "matches regex")];
 
 #[derive(Clone, Default, Deserialize)]
@@ -25,6 +27,8 @@ pub struct RuleForm {
     amount_max: Option<String>,
     priority: Option<String>,
     enabled: Option<String>,
+    /// Only count what saving would change.
+    preview: Option<String>,
 }
 
 struct ValidRule {
@@ -101,6 +105,8 @@ async fn save_rule(st: &AppState, ctx: &Ctx, id: Option<i64>, form: RuleForm) ->
     if !cat_ok {
         return Ok(ctx.redirect_alert("/settings/rules", "Pick a category"));
     }
+    // Anything a re-sort would change anyway isn't this rule's doing.
+    let already = classifier::classify_range(&mut tx, None, None).await?.changed;
     let q = match id {
         Some(_) => "UPDATE category_rules SET field = $2, match = $3, pattern = $4, set_category_id = $5, account_id = $6, amount_min_cents = $7,
                      amount_max_cents = $8, priority = $9, enabled = $10 WHERE id = $1",
@@ -124,9 +130,27 @@ async fn save_rule(st: &AppState, ctx: &Ctx, id: Option<i64>, form: RuleForm) ->
     if n == 0 {
         return Err(AppError::NotFound);
     }
-    let changed = classifier::classify_range(&mut tx, None, None).await?.changed;
+    let stats = classifier::classify_range(&mut tx, None, None).await?;
+    let changed = stats.changed;
+    if form.preview.is_some() {
+        // A few of the rows it would move, and where to.
+        type Change = (NaiveDate, String, i64, Option<String>);
+        let rows: Vec<Change> = sqlx::query_as(
+            "SELECT t.posted_date, coalesce(t.display_name, al.display_name, nullif(t.payee_raw, ''), t.description_raw), t.amount_cents, c.name
+             FROM transactions t LEFT JOIN payee_aliases al ON al.payee_normalized = t.payee_normalized
+             LEFT JOIN categories c ON c.id = t.category_id
+             WHERE t.id = ANY($1) ORDER BY t.posted_date DESC, t.id LIMIT 8",
+        )
+        .bind(&stats.changed_ids)
+        .fetch_all(&mut *tx)
+        .await?;
+        tx.rollback().await?;
+        let changes: Vec<_> = rows.iter().map(|r| serde_json::json!({ "date": r.0, "title": r.1, "amount_cents": r.2, "category": r.3 })).collect();
+        return Ok(axum::Json(serde_json::json!({ "ok": true, "message": changed.to_string(), "changes": changes })).into_response());
+    }
     tx.commit().await?;
-    rules_reply(ctx, format!("Rule saved. {} recategorized", pluralize(changed as i64, "transaction")))
+    let also = if already > 0 { format!(". {already} more caught up with earlier choices") } else { String::new() };
+    rules_reply(ctx, format!("Rule saved. {} recategorized{also}", pluralize(changed as i64, "transaction")))
 }
 
 fn rules_reply(ctx: &Ctx, message: String) -> Res {

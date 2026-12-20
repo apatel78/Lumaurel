@@ -51,9 +51,9 @@ pub async fn security(State(st): State<AppState>, ctx: Ctx, headers: HeaderMap) 
                 id: p.id,
                 label: p.device_label.clone(),
                 sub: format!(
-                    "Added {} · used {}{}",
+                    "Added {} · {}{}",
                     ui::short_date(st.cfg.local_date(p.created_at), ctx.today),
-                    ui::time_label(p.last_used_at, ctx.tz),
+                    p.last_used_at.map_or("not used yet".to_string(), |at| format!("used {}", ui::time_label(Some(at), ctx.tz))),
                     if p.backed_up { " · synced" } else { "" }
                 ),
             })

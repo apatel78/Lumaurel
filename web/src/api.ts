@@ -11,6 +11,7 @@ export interface Account {
   type_label: string
   balance_cents: Cents | null
   stale: boolean
+  is_manual?: boolean
 }
 
 export interface Category {
@@ -21,6 +22,8 @@ export interface Category {
   color: string
   /** An emoji shown in place of the color dot. */
   icon: string | null
+  /** Still names past transactions, but can't be picked for new ones. */
+  archived?: boolean
 }
 
 export interface Txn {
@@ -93,6 +96,7 @@ export interface Overview {
     income_cents: Cents
     spent_cents: Cents
     prev_spent_cents: Cents
+    budget_cents?: Cents | null
     by_category: CategorySpend[]
   }
   totals: { net_worth_cents: Cents; cash_cents: Cents; invested_cents: Cents; debt_cents: Cents }
@@ -157,7 +161,20 @@ async function get<T>(path: string): Promise<T> {
   return res.json() as Promise<T>
 }
 
-async function post<T>(path: string, form: [string, string][]): Promise<T> {
+// A double-click sends the same thing twice before the first answers; send it once.
+const sending = new Map<string, Promise<unknown>>()
+
+function post<T>(path: string, form: [string, string][]): Promise<T> {
+  const key = `${path}?${new URLSearchParams(form)}`
+  let p = sending.get(key) as Promise<T> | undefined
+  if (!p) {
+    p = send<T>(path, form).finally(() => sending.delete(key))
+    sending.set(key, p)
+  }
+  return p
+}
+
+async function send<T>(path: string, form: [string, string][]): Promise<T> {
   const res = await fetch(path, {
     method: "POST",
     headers: { Accept: "application/json", "Content-Type": "application/x-www-form-urlencoded" },
@@ -182,8 +199,26 @@ export interface Trip {
   by_category: { category_id: number | null; spent_cents: Cents }[]
 }
 
+export interface RuleChange {
+  date: string
+  title: string
+  amount_cents: Cents
+  category: string | null
+}
+
+export type TripInput = {
+  name: string
+  start_date?: string
+  end_date?: string
+  note?: string
+  budget?: string
+  currency?: string
+  fx_rate?: string
+}
+
 export interface TripDetail {
-  trip: { id: number; name: string; start_date: string | null; end_date: string | null; note: string | null; total_cents: Cents; count: number }
+  trip: { id: number; name: string; start_date: string | null; end_date: string | null; note: string | null; total_cents: Cents; count: number; budget_cents?: Cents | null; currency?: string | null; fx_rate?: number | null }
+  bookings?: Txn[]
   rows: Txn[]
   candidates: Txn[]
 }
@@ -251,6 +286,10 @@ export interface SpendingPage {
   budgeted_cents: Cents
   trend: Series
   rows: CategorySpend[]
+  /** Current month only: last month up to the same day. */
+  previous_same_days_cents?: Cents | null
+  bills_due_cents?: Cents
+  budget_cents?: Cents | null
 }
 
 export interface SpendingCategoryPage {
@@ -324,8 +363,14 @@ export interface InvestPage {
   hsa?: { total_cents: Cents; invested_cents: Cents; cash_cents: Cents; year: number; deposits_ytd_cents: Cents; withdrawals_ytd_cents: Cents }
 }
 
+export interface LoanTerms {
+  rate_bps?: number | null
+  payment_cents?: Cents | null
+  average_payment_cents?: Cents | null
+}
+
 export interface LoansPage {
-  loans: { id: string; name: string; institution: string; balance_cents: Cents | null; balance_date: string | null }[]
+  loans: ({ id: string; name: string; institution: string; balance_cents: Cents | null; balance_date: string | null } & LoanTerms)[]
   owed_cents: Cents
   paid_12_cents: Cents
   paid_total_cents: Cents
@@ -359,6 +404,8 @@ export interface AccountsPage {
 }
 
 export interface AccountPage {
+  loan?: LoanTerms | null
+  holdings?: InvestHolding[]
   account: AccountFull
   history: Series
   txn_count: number
@@ -416,15 +463,16 @@ export const api = {
         [`lines[${i}][amount]`, l.amount],
       ]),
     ),
+  setNote: (id: string, note: string) => post<Msg>(`/transactions/${id}/note`, pairs({ note })),
   bulkCategory: (ids: string[], categoryId: number) => post<Msg>("/transactions/bulk_category", pairs({ ids, category_id: categoryId })),
   /** scope "merchant" renames every transaction from the same merchant. Empty name resets. */
   rename: (id: string, name: string, scope: "one" | "merchant") => post<Msg>(`/api/v1/transactions/${id}/rename`, pairs({ name, scope })),
 
   trips: () => get<{ trips: Trip[] }>("/api/v1/trips"),
   trip: (id: number) => get<TripDetail>(`/api/v1/trips/${id}`),
-  createTrip: (f: { name: string; start_date?: string; end_date?: string; note?: string; ids?: string[] }) =>
+  createTrip: (f: TripInput & { ids?: string[] }) =>
     post<Msg & { id: number }>("/api/v1/trips", pairs(f)),
-  updateTrip: (id: number, f: { name: string; start_date?: string; end_date?: string; note?: string }) => post<Msg>(`/api/v1/trips/${id}`, pairs(f)),
+  updateTrip: (id: number, f: TripInput) => post<Msg>(`/api/v1/trips/${id}`, pairs(f)),
   deleteTrip: (id: number) => post<Msg>(`/api/v1/trips/${id}/delete`, []),
   addToTrip: (id: number, ids: string[]) => post<Msg>(`/api/v1/trips/${id}/add`, pairs({ ids })),
   removeFromTrip: (ids: string[]) => post<Msg>("/api/v1/trips/remove", pairs({ ids })),
@@ -496,4 +544,13 @@ export const api = {
   archiveCategory: (id: number, archived: boolean) => post<Done>(`/settings/categories/${id}/archive`, pairs({ archived: archived ? "1" : "0" })),
 
   settings: () => get<SettingsInfo>("/api/v1/settings"),
+  setBudget: (month: string, limit: string) => post<Done>("/spending/budget", pairs({ month, limit })),
+  deleteAccount: (id: string) => post<Done>(`/accounts/${id}/delete`, []),
+  /** How many transactions saving this rule would change. Nothing is saved. */
+  previewRule: async (id: number | null, f: Record<string, string>) => {
+    const r = await post<Done & { changes?: RuleChange[] }>(id == null ? "/settings/rules" : `/settings/rules/${id}`, pairs({ ...f, preview: "1" }))
+    return { count: Number(r.message), changes: r.changes ?? [] }
+  },
+  saveLoanTerms: (id: string, rate: string, payment: string) => post<Done>(`/accounts/${id}/loan`, pairs({ rate, payment })),
+  bulkUndo: () => post<Msg>("/transactions/bulk_undo", []),
 }

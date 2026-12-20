@@ -6,7 +6,7 @@
 //   this device, so without a connection you see it as it was, with an "Offline" bar.
 // - Saved pages are deleted when you sign out or your session ends.
 // - Changes (forms, category taps) always need the server; nothing is queued offline.
-const VERSION = "v7"
+const VERSION = "v8"
 const APP = `lumaurel-app-${VERSION}`
 const PAGES = "lumaurel-pages"
 const MAX_PAGES = 40
@@ -79,6 +79,8 @@ async function page(req, url) {
     try {
       return await fetch(req)
     } catch {
+      // Back onto an import step can't send the file again. Start over instead of claiming to be offline.
+      if (self.navigator.onLine && url.pathname.startsWith("/settings/import")) return Response.redirect("/settings/import", 303)
       return offlinePage()
     }
   }

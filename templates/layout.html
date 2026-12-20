@@ -13,9 +13,10 @@
   </head>
   <body>
     <div class="shell">
+      <a class="skip" href="#main">Skip to content</a>
       <div id="side-root" data-page="settings"></div>
-      <main class="main" id="main">
-        {% if l.demo %}<p class="demo-note">Demo mode: everything here is made up. Turn it off from the sidebar in the <a href="/app/">app</a>.</p>{% endif %}
+      <main class="main" id="main" tabindex="-1">
+        {% if l.demo %}<p class="demo-note">Demo mode: everything here is made up. Turn it off in the <a href="/app/">app</a>.</p>{% endif %}
         {% block content %}{% endblock %}
       </main>
     </div>

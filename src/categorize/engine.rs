@@ -130,7 +130,7 @@ pub fn validate_regex(pattern: &str) -> Option<String> {
     }
     match RegexBuilder::new(pattern).size_limit(1 << 20).build() {
         Ok(_) => None,
-        Err(e) => Some(e.to_string().lines().last().unwrap_or("Invalid regex").trim().to_string()),
+        Err(e) => Some(format!("That regex isn't valid ({})", e.to_string().lines().last().unwrap_or("").trim().trim_start_matches("error: "))),
     }
 }
 
@@ -309,7 +309,9 @@ pub fn classify_batch(txns: &[Txn], ctx: &Context, new_group_id: &mut dyn FnMut(
                 derive_kind(cat, t.amount_cents, &t.account_type, &t.description_raw)
             };
             let group = if cat.is_some_and(|c| c.kind == "transfer") { t.transfer_group_id } else { None };
-            out.insert(t.id, Classification { category_id: t.category_id, kind, transfer_group_id: group, via: "locked", rule_id: None });
+            // A hand-set row a rule agrees with still counts as one of its matches ("Always use this").
+            let rule_id = ctx.rules.iter().find(|r| Some(r.set_category_id) == t.category_id && rule_matches(r, t, &ctx.regexes)).map(|r| r.id);
+            out.insert(t.id, Classification { category_id: t.category_id, kind, transfer_group_id: group, via: "locked", rule_id });
             continue;
         }
         let p = categorize(t, ctx);

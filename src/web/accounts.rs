@@ -9,7 +9,7 @@ use sqlx::PgConnection;
 use uuid::Uuid;
 
 use super::core::*;
-use crate::models::{display_balance, Account, ACCOUNT_TYPES, NOT_SPENDING};
+use crate::models::{display_balance, Account, ACCOUNT_TYPES, LIABILITIES, NOT_SPENDING};
 use crate::state::AppState;
 use crate::util::parse_iso_date;
 use crate::money;
@@ -37,6 +37,36 @@ async fn record_balance(db: &mut PgConnection, id: Uuid, account_type: &str, dis
     Ok(())
 }
 
+/// A balance is stored negative when owed. When a hand-kept account changes to or from
+/// a card or loan, flip its balances so the number you typed stays the same.
+async fn keep_shown_balance(db: &mut PgConnection, id: Uuid, new_type: &str) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE balance_snapshots b SET balance_cents = -b.balance_cents FROM accounts a
+         WHERE a.id = $1 AND b.account_id = a.id AND a.is_manual AND (a.account_type = ANY($3)) <> ($2 = ANY($3))",
+    )
+    .bind(id)
+    .bind(new_type)
+    .bind(LIABILITIES.to_vec())
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+/// POST /accounts/{id}/delete: removes an account you added by hand, with its history.
+pub async fn delete(State(st): State<AppState>, ctx: Ctx, Path(id): Path<Uuid>) -> Res {
+    let mut tx = st.db.begin().await?;
+    let manual: Option<bool> = sqlx::query_scalar("SELECT is_manual FROM accounts WHERE id = $1").bind(id).fetch_optional(&mut *tx).await?;
+    if manual != Some(true) {
+        return Ok(ctx.redirect_alert("/accounts", "Only accounts you added by hand can be deleted"));
+    }
+    // A copy that was hidden in favor of this one counts again.
+    sqlx::query("UPDATE accounts SET hidden = false, duplicate_of = NULL WHERE duplicate_of = $1").bind(id).execute(&mut *tx).await?;
+    sqlx::query("DELETE FROM accounts WHERE id = $1").bind(id).execute(&mut *tx).await?;
+    crate::income::sources::refresh(&mut tx, ctx.today).await?;
+    tx.commit().await?;
+    Ok(ctx.redirect_notice("/accounts", "Account deleted"))
+}
+
 /// Add a manual account (loans, the HSA, anything SimpleFIN and Plaid can't reach).
 pub async fn create(State(st): State<AppState>, ctx: Ctx, Form(f): Form<NewAccount>) -> Res {
     let name: String = f.name.unwrap_or_default().trim().chars().take(80).collect();
@@ -54,6 +84,8 @@ pub async fn create(State(st): State<AppState>, ctx: Ctx, Form(f): Form<NewAccou
         Some("Enter the balance as dollars, like 12500 or 830.25")
     } else if date.is_none() {
         Some("Pick a date")
+    } else if date.is_some_and(|d| d > ctx.today) {
+        Some("A balance can't be dated in the future")
     } else {
         None
     };
@@ -99,6 +131,7 @@ pub async fn update(State(st): State<AppState>, ctx: Ctx, Path(id): Path<Uuid>, 
     if a.duplicate_of.is_some() && !hidden {
         return Ok(ctx.redirect_alert(&to, "This is a second copy of another account, so it stays hidden to avoid counting it twice. Use \"Count this copy instead\" or \"Not a duplicate\" on the Accounts page"));
     }
+    keep_shown_balance(&mut conn, id, &t).await?;
     sqlx::query(
         "UPDATE accounts SET display_name = $2, account_type = $3, type_locked = type_locked OR $3 <> account_type, hidden = $4, include_in_spending = $5
          WHERE id = $1",
@@ -148,6 +181,7 @@ pub async fn arrange(State(st): State<AppState>, ctx: Ctx, axum::Json(b): axum::
     let mut tx = st.db.begin().await?;
     for (i, a) in b.accounts.iter().enumerate() {
         let name: String = a.name.trim().chars().take(80).collect();
+        keep_shown_balance(&mut tx, a.id, &a.account_type).await?;
         // A blank name, or the institution's own name, means "use the institution's name".
         let n = sqlx::query(
             "UPDATE accounts SET display_name = CASE WHEN $2 = '' OR $2 = source_name THEN NULL ELSE $2 END,
@@ -228,6 +262,44 @@ pub async fn balances(State(st): State<AppState>, ctx: Ctx, Path(id): Path<Uuid>
         return Ok(ctx.redirect_alert(&to, "Enter the balance as dollars, like 12500 or 830.25"));
     };
     let Some(date) = f.date.as_deref().and_then(parse_iso_date) else { return Ok(ctx.redirect_alert(&to, "Pick a date")) };
+    if date > ctx.today {
+        return Ok(ctx.redirect_alert(&to, "A balance can't be dated in the future"));
+    }
     record_balance(&mut conn, id, &a.account_type, cents, date).await?;
     Ok(ctx.redirect_notice(&to, "Balance saved"))
+}
+
+#[derive(Deserialize)]
+pub struct LoanForm {
+    rate: Option<String>,
+    payment: Option<String>,
+}
+
+/// POST /accounts/{id}/loan: the interest rate and monthly payment, for the payoff estimate. Empty clears.
+pub async fn loan_terms(State(st): State<AppState>, ctx: Ctx, Path(id): Path<Uuid>, Form(f): Form<LoanForm>) -> Res {
+    let to = format!("/accounts/{id}");
+    let rate = f.rate.unwrap_or_default().trim().trim_end_matches('%').to_string();
+    let payment = f.payment.unwrap_or_default().trim().to_string();
+    // A percentage to two decimals parses like dollars and cents: "6.5" is 650 basis points.
+    let bps = match money::parse_dollars(&rate) {
+        _ if rate.is_empty() => None,
+        Ok(v) if (0..=10_000).contains(&v) => Some(v as i32),
+        _ => return Ok(ctx.redirect_alert(&to, "Enter the rate as a percentage, like 6.5")),
+    };
+    let cents = match money::parse_dollars(&payment) {
+        _ if payment.is_empty() => None,
+        Ok(v) if v > 0 => Some(v),
+        _ => return Ok(ctx.redirect_alert(&to, "Enter the monthly payment as dollars, like 350")),
+    };
+    let n = sqlx::query("UPDATE accounts SET interest_rate_bps = $2, monthly_payment_cents = $3 WHERE id = $1 AND account_type = 'loan'")
+        .bind(id)
+        .bind(bps)
+        .bind(cents)
+        .execute(&st.db)
+        .await?
+        .rows_affected();
+    if n == 0 {
+        return Ok(ctx.redirect_alert(&to, "That isn't a loan"));
+    }
+    Ok(ctx.redirect_notice(&to, "Loan terms saved"))
 }

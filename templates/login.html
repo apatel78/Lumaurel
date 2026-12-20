@@ -1,5 +1,17 @@
 {% extends "auth_layout.html" %}
 {% block content %}
+{% if fresh %}
+<div class="card">
+  <div class="stack">
+    <h1>Welcome to Lumaurel</h1>
+    <p class="muted">This copy isn't set up yet. Enter your setup token to create your passkey. It's <code>SETUP_TOKEN</code> in your settings file.</p>
+    <form method="get" action="/setup" class="stack">
+      <label class="field"><span>Setup token</span><input type="text" name="token" required autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+      <button class="btn primary block">Continue</button>
+    </form>
+  </div>
+</div>
+{% else %}
 <div class="card" data-passkey data-mode="get" data-options-url="/login/options" data-verify-url="/login">
   <div class="stack">
     <h1>Lumaurel</h1>
@@ -11,4 +23,5 @@
   <p class="danger" data-passkey-error role="alert"></p>
   <p class="muted">Lost your passkeys? <a href="/recover">Use a recovery code</a>.</p>
 </div>
+{% endif %}
 {% endblock %}

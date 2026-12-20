@@ -164,7 +164,7 @@
         const old = copy.textContent
         copy.textContent = "Copied"
         setTimeout(() => (copy.textContent = old), 1500)
-      })
+      }, () => (copy.textContent = "Couldn't copy. Select the text instead"))
       return
     }
   })

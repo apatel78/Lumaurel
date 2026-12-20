@@ -103,6 +103,8 @@ pub fn json_error(status: StatusCode, message: &str) -> Response {
 pub const FLASH_COOKIE: &str = "lumaurel_flash";
 /// Not a secret: just whether to show the demo (see crate::demo). Set by web/src/format.ts.
 pub const DEMO_COOKIE: &str = "lumaurel_demo";
+/// Set by the "Rounded figures" switch in Settings.
+pub const ROUND_COOKIE: &str = "lumaurel_round";
 
 #[derive(Clone, Debug)]
 pub struct Flash {
@@ -140,6 +142,7 @@ pub struct Ctx {
     pub origin: String,
     /// Demo mode (set by the React app): everything shown is made up.
     pub demo: bool,
+    pub rounded: bool,
 }
 
 /// The shared page frame (title, toasts, demo mode).
@@ -149,6 +152,13 @@ pub struct Layout {
     pub today: NaiveDate,
     pub tz: Tz,
     pub demo: bool,
+    pub rounded: bool,
+}
+
+impl Layout {
+    pub fn money(&self, cents: &i64) -> String {
+        crate::money::shown(*cents, self.rounded)
+    }
 }
 
 static ASSET_VERSION: std::sync::OnceLock<String> = std::sync::OnceLock::new();
@@ -171,7 +181,7 @@ pub fn asset_version() -> &'static str {
 
 impl Ctx {
     pub fn layout(&self, title: impl Into<String>) -> Layout {
-        Layout { title: title.into(), flash: self.flash.clone(), today: self.today, tz: self.tz, demo: self.demo }
+        Layout { title: title.into(), flash: self.flash.clone(), today: self.today, tz: self.tz, demo: self.demo, rounded: self.rounded }
     }
 
     pub fn signed_in(&self) -> bool {
@@ -261,6 +271,7 @@ impl FromRequestParts<AppState> for Ctx {
         Ok(Ctx {
             flash: read_flash(&jar),
             demo: jar.get(DEMO_COOKIE).is_some_and(|c| c.value() == "1"),
+            rounded: jar.get(ROUND_COOKIE).is_some_and(|c| c.value() == "1"),
             wants_json: accept.contains("application/json"),
             ip: client_ip(&parts.headers, peer),
             user_agent: header_str(&parts.headers, header::USER_AGENT),

@@ -94,9 +94,12 @@ pub async fn trips(State(st): State<AppState>) -> Res {
     Ok(Json(json!({ "trips": list })).into_response())
 }
 
+/// A bill that repeats (rent, a subscription) isn't part of a trip just because it fell during one.
+const REPEATING: &str = "EXISTS (SELECT 1 FROM recurring r WHERE r.active AND r.payee_normalized <> '' AND r.payee_normalized = t.payee_normalized)";
+
 /// GET /api/v1/trips/{id} — the trip, its transactions, and unassigned spending
 /// from its dates (a day either side) you might want to add.
-pub async fn trip(State(st): State<AppState>, Path(id): Path<i64>) -> Res {
+pub async fn trip(State(st): State<AppState>, ctx: Ctx, Path(id): Path<i64>) -> Res {
     let mut conn = st.db.acquire().await?;
     let t: (i64, String, Option<NaiveDate>, Option<NaiveDate>, Option<String>) =
         sqlx::query_as("SELECT id, name, start_date, end_date, note FROM trips WHERE id = $1").bind(id).fetch_optional(&mut *conn).await?.or_404()?;
@@ -104,29 +107,60 @@ pub async fn trip(State(st): State<AppState>, Path(id): Path<i64>) -> Res {
         .bind(id)
         .fetch_all(&mut *conn)
         .await?;
+    // Repeating bills that only show as suggestions so far (ones you dismissed stay dismissed).
+    let mine = recurring::items(&mut conn).await?;
+    let guessed: Vec<String> = recurring::detect(&mut conn, ctx.today)
+        .await?
+        .into_iter()
+        .map(|d| d.payee)
+        .filter(|p| !mine.iter().any(|i| &i.payee_normalized == p))
+        .collect();
     let candidates: Vec<TxnRow> = match (t.2, t.3) {
         (Some(from), Some(to)) => {
             sqlx::query_as(&format!(
                 "{TXN_ROW_SELECT} WHERE t.trip_id IS NULL AND NOT a.hidden AND t.amount_cents < 0 AND t.kind = 'expense'
-                   AND t.posted_date BETWEEN $1 AND $2 ORDER BY t.posted_date, t.created_at LIMIT 200"
+                   AND NOT {REPEATING} AND t.payee_normalized <> ALL($3) AND t.posted_date BETWEEN $1 AND $2 ORDER BY t.posted_date, t.created_at LIMIT 200"
             ))
             .bind(from.checked_sub_signed(Duration::days(1)).unwrap_or(from))
-            .bind(to.checked_add_signed(Duration::days(2)).unwrap_or(to))
+            .bind(to.checked_add_signed(Duration::days(1)).unwrap_or(to))
+            .bind(&guessed)
             .fetch_all(&mut *conn)
             .await?
         }
         _ => vec![],
     };
+    // Flights and hotels are often paid for weeks before you go.
+    let bookings: Vec<TxnRow> = match t.2 {
+        Some(from) => {
+            sqlx::query_as(&format!(
+                "{TXN_ROW_SELECT} WHERE t.trip_id IS NULL AND NOT a.hidden AND t.amount_cents < 0 AND t.kind = 'expense'
+                   AND t.category_id = (SELECT id FROM categories WHERE key = 'travel') AND NOT {REPEATING} AND t.payee_normalized <> ALL($3)
+                   AND t.posted_date >= $1 AND t.posted_date < $2 ORDER BY t.posted_date, t.created_at LIMIT 50"
+            ))
+            .bind(from - Duration::days(90))
+            .bind(from - Duration::days(1))
+            .bind(&guessed)
+            .fetch_all(&mut *conn)
+            .await?
+        }
+        None => vec![],
+    };
+    let extra: (Option<i64>, Option<String>, Option<f64>) =
+        sqlx::query_as("SELECT budget_cents, currency, fx_rate FROM trips WHERE id = $1").bind(id).fetch_one(&mut *conn).await?;
     let total: i64 = -rows.iter().map(|r| r.amount_cents).sum::<i64>();
     Ok(Json(json!({
-        "trip": { "id": t.0, "name": t.1, "start_date": t.2, "end_date": t.3, "note": t.4, "total_cents": total, "count": rows.len() },
+        "trip": { "id": t.0, "name": t.1, "start_date": t.2, "end_date": t.3, "note": t.4, "total_cents": total, "count": rows.len(), "budget_cents": extra.0, "currency": extra.1, "fx_rate": extra.2 },
         "rows": rows.iter().map(txn_json).collect::<Vec<_>>(),
         "candidates": candidates.iter().map(txn_json).collect::<Vec<_>>(),
+        "bookings": bookings.iter().map(txn_json).collect::<Vec<_>>(),
     }))
     .into_response())
 }
 
 struct TripFields {
+    budget: Option<i64>,
+    currency: Option<String>,
+    fx_rate: Option<f64>,
     name: String,
     start: Option<NaiveDate>,
     end: Option<NaiveDate>,
@@ -146,7 +180,24 @@ fn trip_fields(p: &[(String, String)]) -> Result<TripFields, &'static str> {
     if note.as_ref().is_some_and(|n| n.chars().count() > 500) {
         return Err("Notes are 500 characters at most");
     }
-    Ok(TripFields { name, start, end, note })
+    let raw = field(p, "budget");
+    let budget = match money::parse_dollars(raw) {
+        _ if raw.is_empty() => None,
+        Ok(c) if c > 0 => Some(c),
+        _ => return Err("Enter a budget above zero, like 1500, or leave it empty"),
+    };
+    let currency = Some(field(p, "currency").to_uppercase()).filter(|c| !c.is_empty() && c != "USD");
+    if currency.as_ref().is_some_and(|c| c.len() != 3 || !c.bytes().all(|b| b.is_ascii_uppercase())) {
+        return Err("Currencies are three letters, like EUR");
+    }
+    let fx_rate = match (&currency, field(p, "fx_rate")) {
+        (None, _) => None,
+        (Some(_), raw) => match raw.parse::<f64>() {
+            Ok(r) if r.is_finite() && r > 0.0 && r < 1e9 => Some(r),
+            _ => return Err("Enter how much of that currency one dollar buys, like 0.92"),
+        },
+    };
+    Ok(TripFields { budget, currency, fx_rate, name, start, end, note })
 }
 
 /// POST /api/v1/trips — name, start_date, end_date, note, ids (optional: add these now).
@@ -157,11 +208,14 @@ pub async fn create_trip(State(st): State<AppState>, Form(p): Pairs) -> Res {
     };
     let ids = ids_of(&p);
     let mut tx = st.db.begin().await?;
-    let id: i64 = sqlx::query_scalar("INSERT INTO trips (name, start_date, end_date, note) VALUES ($1, $2, $3, $4) RETURNING id")
+    let id: i64 = sqlx::query_scalar("INSERT INTO trips (name, start_date, end_date, note, budget_cents, currency, fx_rate) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id")
         .bind(&f.name)
         .bind(f.start)
         .bind(f.end)
         .bind(&f.note)
+        .bind(f.budget)
+        .bind(&f.currency)
+        .bind(f.fx_rate)
         .fetch_one(&mut *tx)
         .await?;
     let n = sqlx::query("UPDATE transactions SET trip_id = $1, updated_at = now() WHERE id = ANY($2)").bind(id).bind(&ids).execute(&mut *tx).await?.rows_affected();
@@ -176,12 +230,15 @@ pub async fn update_trip(State(st): State<AppState>, Path(id): Path<i64>, Form(p
         Ok(f) => f,
         Err(e) => return invalid(e),
     };
-    let n = sqlx::query("UPDATE trips SET name = $2, start_date = $3, end_date = $4, note = $5 WHERE id = $1")
+    let n = sqlx::query("UPDATE trips SET name = $2, start_date = $3, end_date = $4, note = $5, budget_cents = $6, currency = $7, fx_rate = $8 WHERE id = $1")
         .bind(id)
         .bind(&f.name)
         .bind(f.start)
         .bind(f.end)
         .bind(&f.note)
+        .bind(f.budget)
+        .bind(&f.currency)
+        .bind(f.fx_rate)
         .execute(&st.db)
         .await?
         .rows_affected();
@@ -331,6 +388,9 @@ async fn recurring_fields(db: &sqlx::PgPool, p: &[(String, String)]) -> Res<Resu
         Err(e) => return Ok(Err(e)),
     };
     let Ok(cents) = money::parse_dollars(field(p, "amount")) else { return Ok(Err("Amounts are dollars, like 15.49")) };
+    if cents == 0 {
+        return Ok(Err("Enter an amount above zero"));
+    }
     let amount_cents = if field(p, "direction") == "in" { cents.abs() } else { -cents.abs() };
     let cadence = field(p, "cadence").to_string();
     if !recurring::valid_cadence(&cadence) {
@@ -377,11 +437,26 @@ pub async fn create_recurring(State(st): State<AppState>, Form(p): Pairs) -> Res
 }
 
 /// POST /api/v1/recurring/{id}
-pub async fn update_recurring(State(st): State<AppState>, Path(id): Path<i64>, Form(p): Pairs) -> Res {
-    let f = match recurring_fields(&st.db, &p).await? {
+pub async fn update_recurring(State(st): State<AppState>, ctx: Ctx, Path(id): Path<i64>, Form(p): Pairs) -> Res {
+    let mut f = match recurring_fields(&st.db, &p).await? {
         Ok(f) => f,
         Err(e) => return invalid(e),
     };
+    // The list shows the next date rolled forward from the saved one. Getting that same date
+    // back means it wasn't changed, so keep the original (a bill on the 31st stays there).
+    let old: Option<(String, NaiveDate, Option<NaiveDate>)> = sqlx::query_as(
+        "SELECT cadence, next_date, (SELECT max(posted_date) FROM transactions t WHERE t.payee_normalized = r.payee_normalized)
+         FROM recurring r WHERE id = $1",
+    )
+    .bind(id)
+    .fetch_optional(&st.db)
+    .await?;
+    if let Some((cadence, saved, seen)) = old
+        && cadence == f.cadence
+        && f.next_date == recurring::next_due(&cadence, saved, ctx.today, seen)
+    {
+        f.next_date = saved;
+    }
     let n = sqlx::query("UPDATE recurring SET name = $2, amount_cents = $3, cadence = $4, next_date = $5, category_id = $6, active = $7 WHERE id = $1")
         .bind(id)
         .bind(&f.name)

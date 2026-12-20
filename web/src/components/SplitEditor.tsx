@@ -75,7 +75,16 @@ export function SplitEditor({ t, categories, onCancel, run }: Props) {
     )
 
   return (
-    <div className="split-editor">
+    <div
+      className="split-editor"
+      onKeyDown={(e) => {
+        // Escape leaves the split, not the whole panel.
+        if (e.key !== "Escape") return
+        e.preventDefault()
+        e.stopPropagation()
+        onCancel()
+      }}
+    >
       {lines.map((l, i) => (
         <div className="split-row" key={i}>
           <CategorySelect cats={categories} value={l.category_id} label={`Line ${i + 1} category`} onChange={(c) => set(i, { category_id: c })} />
@@ -103,7 +112,8 @@ export function SplitEditor({ t, categories, onCancel, run }: Props) {
       <button className="link-btn" onClick={() => setLines([...lines, { category_id: "", amount: "" }])}>
         + Add a line
       </button>
-      <div className={`hint num ${bad || left !== 0 ? "bad" : ""}`} role="status">
+      {/* Nothing to complain about until an amount is typed */}
+      <div className={`hint num ${lines.some((l) => l.amount.trim()) && (bad || left !== 0) ? "bad" : ""}`} role="status">
         {bad ? "Each line needs a category and an amount" : few ? "Pick a second category and move some of the amount to it" : left === 0 ? "Adds up exactly" : left > 0 ? `${money(left)} left to assign` : `${money(-left)} too much`}
       </div>
       <div className="btn-row">

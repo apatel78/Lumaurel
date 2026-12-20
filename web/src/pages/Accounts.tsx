@@ -1,14 +1,17 @@
 import { useEffect, useState, type ReactNode } from "react"
-import { api, type AccountFull, type AccountPage as One, type AccountsPage as Data } from "../api"
-import { dollars, longDate, money, shortDate, signed } from "../format"
+import { api, type AccountFull, type AccountPage as One, type AccountsPage as Data, type LoanTerms } from "../api"
+import { dollars, longDate, money, shortDate, signed, toInput } from "../format"
 import { AreaChart, Sparkline } from "../components/Charts"
-import { Failed, Loading, PageHead, Stat } from "../components/Bits"
+import { Failed, Loading, PageHead, Stat, useReturnFocus } from "../components/Bits"
 import { CategoryPill } from "../components/Transactions"
 import { RowPanel } from "../components/TxnPanel"
+import { Holdings, payoffLine } from "./Investments"
+import { confirmDialog } from "../confirm"
 import type { PageProps } from "./types"
 
 function AddAccount({ types, today, run, onDone }: { types: Data["types"]; today: string; run: PageProps["run"]; onDone: () => void }) {
-  const [f, setF] = useState({ name: "", institution: "", account_type: "loan", balance: "", date: today })
+  useReturnFocus()
+  const [f, setF] = useState({ name: "", institution: "", account_type: "", balance: "", date: today })
   const set = (k: keyof typeof f) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => setF({ ...f, [k]: e.target.value })
   return (
     <section className="card">
@@ -34,7 +37,10 @@ function AddAccount({ types, today, run, onDone }: { types: Data["types"]; today
         </label>
         <label>
           Type
-          <select className="select" value={f.account_type} onChange={set("account_type")}>
+          <select className="select" required value={f.account_type} onChange={set("account_type")}>
+            <option value="" disabled>
+              Choose type
+            </option>
             {types.map((t) => (
               <option key={t.key} value={t.key}>
                 {t.label}
@@ -65,6 +71,7 @@ type Draft = { id: string; name: string; source_name: string; institution: strin
 
 /** Edit mode: rename, change type (which moves the account to that type's group), reorder and hide, then save once. */
 function EditAccounts({ d, run, onDone }: { d: Data; run: PageProps["run"]; onDone: () => void }) {
+  useReturnFocus()
   const groupOf: Record<string, string> = Object.fromEntries(d.types.map((t) => [t.key, t.group]))
   const groups = d.types.reduce<{ key: string; label: string }[]>((gs, t) => (gs.some((g) => g.key === t.group) ? gs : [...gs, { key: t.group, label: t.group_label }]), [])
   const [rows, setRows] = useState<Draft[]>(() =>
@@ -100,7 +107,7 @@ function EditAccounts({ d, run, onDone }: { d: Data; run: PageProps["run"]; onDo
     if (ok) onDone()
   }
   return (
-    <>
+    <div style={{ display: "contents" }} onKeyDown={(e) => e.key === "Escape" && onDone()}>
       <p className="hint">
         Rename accounts, change a type to move an account to another group, use the arrows to reorder within a group, and Hide an account to leave it out of every total. A blank name uses the
         institution's own name. Hidden accounts are listed at the bottom of the Accounts page, each with a Show button.
@@ -152,7 +159,7 @@ function EditAccounts({ d, run, onDone }: { d: Data; run: PageProps["run"]; onDo
           )
         })}
       </div>
-      <div className="btn-row">
+      <div className="btn-row save-bar">
         <button className="btn-accent" disabled={saving} onClick={save}>
           {saving ? "Saving…" : "Save"}
         </button>
@@ -160,7 +167,7 @@ function EditAccounts({ d, run, onDone }: { d: Data; run: PageProps["run"]; onDo
           Cancel
         </button>
       </div>
-    </>
+    </div>
   )
 }
 
@@ -186,7 +193,8 @@ function Row({ a, action }: { a: AccountFull; action?: ReactNode }) {
 export function AccountsPage({ version, run }: PageProps) {
   const [d, setD] = useState<Data | null>(null)
   const [error, setError] = useState<string | null>(null)
-  const [adding, setAdding] = useState(false)
+  // "Add account" on the Get started card lands with the form already open.
+  const [adding, setAdding] = useState(() => location.hash.includes("add=1"))
   const [showHidden, setShowHidden] = useState(false)
   const [editing, setEditing] = useState(false)
   useEffect(() => {
@@ -299,6 +307,37 @@ export function AccountsPage({ version, run }: PageProps) {
   )
 }
 
+function LoanTermsCard({ id, balance, terms, run }: { id: string; balance: number | null; terms: LoanTerms; run: PageProps["run"] }) {
+  const [rate, setRate] = useState(terms.rate_bps == null ? "" : String(terms.rate_bps / 100))
+  const [payment, setPayment] = useState(toInput(terms.payment_cents))
+  const line = payoffLine(balance, terms)
+  return (
+    <section className="card">
+      <h2>Payoff</h2>
+      <p className="muted" style={{ margin: 0 }}>
+        {!line ? "Add the interest rate to see when it's paid off" : line.startsWith("paid") ? `At this pace it's ${line}` : "At this pace " + line}
+      </p>
+      <form
+        className="inline-form"
+        onSubmit={async (e) => {
+          e.preventDefault()
+          await run(api.saveLoanTerms(id, rate, payment))
+        }}
+      >
+        <label>
+          Rate %
+          <input className="input" inputMode="decimal" placeholder="6.5" value={rate} onChange={(e) => setRate(e.target.value)} />
+        </label>
+        <label>
+          Monthly payment
+          <input className="input" inputMode="decimal" placeholder={terms.average_payment_cents ? toInput(terms.average_payment_cents) : "350"} value={payment} onChange={(e) => setPayment(e.target.value)} />
+        </label>
+        <button className="btn-outline">Save</button>
+      </form>
+    </section>
+  )
+}
+
 export function AccountPage({ id, o, version, run }: PageProps & { id: string }) {
   const [d, setD] = useState<One | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -324,6 +363,11 @@ export function AccountPage({ id, o, version, run }: PageProps & { id: string })
   return (
     <>
       <PageHead title={a.name} sub={`${a.institution || "Manual"} · ${a.type_label}`} back={{ href: "#/accounts", label: "Accounts" }}>
+        {a.is_manual && (
+          <a className="btn-accent" href={`/settings/import?account=${a.id}`}>
+            Import CSV
+          </a>
+        )}
         <a className="btn-outline" href={`#/transactions?account=${a.id}`}>
           Transactions
         </a>
@@ -337,7 +381,7 @@ export function AccountPage({ id, o, version, run }: PageProps & { id: string })
       <div className="row">
         <section className="card" style={{ flex: "2 1 520px" }}>
           <h2>Balance history</h2>
-          {d.history.length > 1 ? <AreaChart points={d.history} label={`${a.name} balance history`} /> : <div className="empty">Not enough history yet. It fills in as daily syncs run</div>}
+          {d.history.length > 1 ? <AreaChart points={d.history} label={`${a.name} balance history`} /> : <div className="empty">Not enough history yet. {a.is_manual ? "It grows as you add balances" : "It fills in as daily syncs run"}</div>}
         </section>
         <section className="card" style={{ flex: "1 1 320px" }}>
           <h2>Settings</h2>
@@ -399,8 +443,24 @@ export function AccountPage({ id, o, version, run }: PageProps & { id: string })
               </div>
             </form>
           )}
+          {a.is_manual && (
+            <div className="btn-row">
+              <button
+                type="button"
+                className="btn-ghost bad"
+                onClick={async () => {
+                  const history = d.txn_count ? ` Its ${d.txn_count.toLocaleString()} transaction${d.txn_count === 1 ? "" : "s"} and balance history go with it` : " Its balance history goes with it"
+                  if (await confirmDialog(`Delete ${a.name} for good?${history}`, { confirm: "Delete" })) if (await run(api.deleteAccount(a.id))) location.hash = "#/accounts"
+                }}
+              >
+                Delete account
+              </button>
+            </div>
+          )}
         </section>
       </div>
+      {d.loan && <LoanTermsCard key={`${a.id}-${d.loan.rate_bps}-${d.loan.payment_cents}`} id={a.id} balance={a.balance_cents} terms={d.loan} run={run} />}
+      {!!d.holdings?.length && <Holdings d={{ holdings: d.holdings }} period={false} />}
       <section className="tx-card">
         <div className="tx-head">
           <h2>Recent transactions</h2>
@@ -428,7 +488,11 @@ export function AccountPage({ id, o, version, run }: PageProps & { id: string })
             ))}
           </tbody>
         </table>
-        {d.recent.length === 0 && <div className="empty">No transactions in this account</div>}
+        {d.recent.length === 0 && (
+          <div className="empty">
+            No transactions in this account{a.is_manual && <>. <a href="/settings/import">Import a CSV file</a></>}
+          </div>
+        )}
       </section>
       {d.recent.some((t) => t.id === openId) && <RowPanel t={d.recent.find((t) => t.id === openId)!} categories={o.categories} run={run} onClose={() => setOpenId(null)} />}
     </>

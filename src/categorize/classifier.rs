@@ -68,6 +68,7 @@ pub async fn load_context(db: &mut PgConnection) -> sqlx::Result<Context> {
 pub struct Stats {
     pub changed: usize,
     pub by_rule: HashMap<i64, i64>,
+    pub changed_ids: Vec<Uuid>,
 }
 
 /// Re-runs transfer matching, categorization and kind tagging for
@@ -138,6 +139,7 @@ pub async fn classify_range(db: &mut PgConnection, from: Option<NaiveDate>, to: 
         }
     }
     stats.changed = ids.len();
+    stats.changed_ids = ids.clone();
     for chunk in (0..ids.len()).collect::<Vec<_>>().chunks(1000) {
         let (a, b) = (chunk[0], chunk[chunk.len() - 1] + 1);
         sqlx::query(

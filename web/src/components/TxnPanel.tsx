@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react"
 import { api, type Category, type Trip, type Txn } from "../api"
-import { longDate, money, signed } from "../format"
+import { longDate, money, signed, looksLikeCardPayment } from "../format"
 import { SplitEditor } from "./SplitEditor"
 import { CategorySelect } from "./Transactions"
 
@@ -17,6 +17,21 @@ export function TxnPanel({ t, categories, trips, onClose, run }: Props) {
   const [name, setName] = useState(t.title)
   const [always, setAlways] = useState(false)
   const [splitting, setSplitting] = useState(false)
+  const [note, setNote] = useState(t.note ?? "")
+  const [parts, setParts] = useState<string[]>([])
+  useEffect(() => setNote(t.note ?? ""), [t.id, t.note])
+  useEffect(() => {
+    let live = true
+    setParts([])
+    if (t.split_count > 0)
+      api.splits(t.id).then(
+        (s) => live && setParts(s.lines.map((l) => `${categories.find((c) => c.id === l.category_id)?.name ?? "Other"} ${money(Math.abs(l.amount_cents))}`)),
+        () => {},
+      )
+    return () => {
+      live = false
+    }
+  }, [t, categories])
   const merchant = t.merchant || t.description
   useEffect(() => {
     setName(t.title)
@@ -33,10 +48,29 @@ export function TxnPanel({ t, categories, trips, onClose, run }: Props) {
   const box = useRef<HTMLDialogElement>(null)
   useEffect(() => {
     const d = box.current!
+    const opener = document.activeElement as HTMLElement | null
     if (d.showModal) d.showModal()
     else d.setAttribute("open", "")
     d.focus()
-    return () => d.close?.()
+    return () => {
+      d.close?.()
+      // The dialog is already out of the page here, so hand focus back ourselves.
+      setTimeout(() => opener?.isConnected && opener.focus())
+    }
+  }, [])
+
+  // Back closes the panel instead of leaving the page.
+  const close = useRef(onClose)
+  close.current = onClose
+  useEffect(() => {
+    if (!history.state?.panel) history.pushState({ panel: true }, "")
+    const back = () => close.current()
+    window.addEventListener("popstate", back)
+    return () => {
+      window.removeEventListener("popstate", back)
+      // Closed some other way: drop the entry we added (a link away has its own).
+      if (history.state?.panel) history.back()
+    }
   }, [])
 
   const changed = name.trim() !== t.title
@@ -54,7 +88,16 @@ export function TxnPanel({ t, categories, trips, onClose, run }: Props) {
         onClose()
       }}
       // A click on the dimmed page beside the panel closes it.
-      onClick={(e) => e.target === e.currentTarget && e.clientX < e.currentTarget.getBoundingClientRect().left && onClose()}
+      onClick={(e) => {
+        const link = (e.target as Element).closest('a[href^="#"]')
+        if (link) {
+          // Replace the panel's own history entry, or Back would have a step that does nothing.
+          e.preventDefault()
+          location.replace(link.getAttribute("href")!)
+          // A link to the page you're already on would otherwise leave the panel open.
+          onClose()
+        } else if (e.target === e.currentTarget && e.clientX < e.currentTarget.getBoundingClientRect().left) onClose()
+      }}
     >
         <div className="panel-head">
           <div>
@@ -71,6 +114,16 @@ export function TxnPanel({ t, categories, trips, onClose, run }: Props) {
         <div className="raw" style={{ marginBottom: 16 }}>
           Bank text: {t.description}
         </div>
+        {t.kind !== "transfer" && looksLikeCardPayment(t.description) && (
+          <div className="hint" role="status">
+            This looks like a card payment. Filed under Transfers, it isn't counted a second time.{" "}
+            {categories.some((c) => c.kind === "transfer" && !c.archived) && (
+              <button className="link-btn" onClick={() => run(api.setCategory(t.id, categories.find((c) => c.kind === "transfer" && !c.archived)!.id, false))}>
+                File as a transfer
+              </button>
+            )}
+          </div>
+        )}
 
         <form
           className="panel-sec"
@@ -107,7 +160,7 @@ export function TxnPanel({ t, categories, trips, onClose, run }: Props) {
             <SplitEditor t={t} categories={categories} onCancel={() => setSplitting(false)} run={(p) => run(p).then((ok) => (ok && setSplitting(false), ok))} />
           ) : t.split_count > 0 ? (
             <div className="hint">
-              Split across {t.split_count} categories.{" "}
+              {parts.length ? `Split: ${parts.join(", ")}.` : `Split across ${t.split_count} categories.`}{" "}
               <button className="link-btn" onClick={() => setSplitting(true)}>
                 Edit the split
               </button>
@@ -142,7 +195,7 @@ export function TxnPanel({ t, categories, trips, onClose, run }: Props) {
                 <button className="link-btn" onClick={() => setSplitting(true)}>
                   Split across categories
                 </button>{" "}
-                · Need more control (match on text, amount or account)? <a href={`#/rules?pattern=${encodeURIComponent(t.merchant || t.description)}`}>Make a rule</a>
+                · Need more control (match on text, amount or account)? <a href={`#/rules?pattern=${encodeURIComponent(t.merchant || t.description)}`}>Make an Autosort rule</a>
               </div>
             </>
           )}
@@ -173,12 +226,21 @@ export function TxnPanel({ t, categories, trips, onClose, run }: Props) {
           )}
         </section>
 
-        {t.note && (
-          <section className="panel-sec">
-            <h3>Note</h3>
-            <div>{t.note}</div>
-          </section>
-        )}
+        <form
+          className="panel-sec"
+          onSubmit={(e) => {
+            e.preventDefault()
+            run(api.setNote(t.id, note))
+          }}
+        >
+          <h3>Note</h3>
+          <textarea className="input" aria-label="Note" rows={2} maxLength={500} placeholder="What was this for?" value={note} onChange={(e) => setNote(e.target.value)} />
+          {note.trim() !== (t.note ?? "") && (
+            <div className="btn-row">
+              <button className="btn-outline">Save note</button>
+            </div>
+          )}
+        </form>
     </dialog>
   )
 }

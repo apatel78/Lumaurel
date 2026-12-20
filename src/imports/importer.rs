@@ -1,7 +1,10 @@
 //! Imports a CSV export into a manual account. Duplicate-safe: the same or an
 //! overlapping file can be imported again.
 
+use std::sync::LazyLock;
+
 use chrono::{NaiveDate, Utc};
+use regex::Regex;
 use serde::Serialize;
 use serde_json::Value;
 use sqlx::{PgConnection, PgPool};
@@ -14,7 +17,7 @@ use crate::categorize::classifier;
 use crate::config::Config;
 use crate::income;
 use crate::models::display_balance;
-use crate::providers::quantities;
+use crate::providers::{quantities, Txn};
 use crate::sync::{holdings_ingest, txn_ingest};
 
 /// Largest file accepted (a decade of daily rows is well under this).
@@ -73,7 +76,13 @@ pub struct ImportResult {
     pub holdings: usize,
     pub errors: Vec<RowErrorOut>,
     pub balance: Option<BalanceOut>,
+    /// A later balance is already recorded, so the file's balance isn't the current one.
+    pub newer_balance: Option<NaiveDate>,
     pub range: Option<RangeOut>,
+    /// The account's latest balance once this is in.
+    pub resulting_balance: Option<BalanceOut>,
+    /// Things that look like mistakes, worth a look before importing.
+    pub warnings: Vec<String>,
     pub dry_run: bool,
     pub preview: Vec<Preview>,
 }
@@ -89,6 +98,7 @@ pub struct Request {
     pub balance_from_holdings: bool,
     pub dry_run: bool,
     pub save_mapping: bool,
+    pub file_name: Option<String>,
 }
 
 pub struct ManualAccount {
@@ -113,6 +123,10 @@ pub async fn saved_mapping(db: &mut PgConnection, account_id: Uuid, kind: &str) 
 pub fn table(csv: &str) -> Result<Table, ImportError> {
     if csv.len() > MAX_CSV_BYTES {
         return failed("The file is larger than 2 MB");
+    }
+    // Spreadsheets and images renamed to .csv are full of control bytes.
+    if csv.chars().take(4000).any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t')) {
+        return failed("That isn't a CSV file");
     }
     let rows = csv_file::parse(csv);
     if rows.len() < 2 {
@@ -174,6 +188,146 @@ async fn write_balance(db: &mut PgConnection, account: &ManualAccount, date: Nai
     Ok(())
 }
 
+async fn ids_of(db: &mut PgConnection, account_id: Uuid) -> sqlx::Result<Vec<Uuid>> {
+    sqlx::query_scalar("SELECT id FROM transactions WHERE account_id = $1").bind(account_id).fetch_all(db).await
+}
+
+static CARD_PAYMENT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)payment\W*thank you|(credit card|card|crd)\b.*(payment|autopay|epay)|autopay payment|\b(epayment|e-payment)\b").unwrap()
+});
+
+/// Leaving card payments aside, are most rows money coming in?
+fn mostly_money_in(txns: &[Txn]) -> bool {
+    let rest: Vec<i64> = txns.iter().filter(|x| !CARD_PAYMENT.is_match(&x.description)).map(|x| x.amount_cents).collect();
+    !rest.is_empty() && rest.iter().filter(|c| **c > 0).count() * 2 > rest.len()
+}
+
+fn warnings(account_type: &str, t: &Table, m: &mappings::TxnMapping, txns: &[Txn], first_time: bool) -> Vec<String> {
+    let mut out = vec![];
+    let card = account_type == "credit_card";
+    if card && txns.len() > 1 && mostly_money_in(txns) {
+        out.push("Most amounts are money in. If these are purchases, tick \"Money spent shows as positive\"".into());
+    }
+    let column = m.date.as_ref().and_then(|col| t.header.iter().position(|h| h == col));
+    if let (true, Some(at), "MDY" | "DMY") = (first_time, column, m.date_order.as_str()) {
+        let cells: Vec<&String> =
+            t.data.iter().filter_map(|r| r.get(at)).filter(|c| ["MDY", "DMY"].iter().any(|o| csv_file::parse_date(c, o).is_some())).collect();
+        let both: Vec<_> = cells.iter().filter_map(|c| Some((csv_file::parse_date(c, "MDY")?, csv_file::parse_date(c, "DMY")?))).collect();
+        // A real file covers one stretch of time; the wrong reading scatters it across the year.
+        let span = |dates: Vec<NaiveDate>| dates.iter().max().zip(dates.iter().min()).map_or(0, |(a, b)| (*a - *b).num_days());
+        let (mdy, dmy): (Vec<_>, Vec<_>) = both.iter().copied().unzip();
+        let (chosen, other) = if m.date_order == "MDY" { (span(mdy), span(dmy)) } else { (span(dmy), span(mdy)) };
+        if !cells.is_empty() && both.len() == cells.len() && both.iter().any(|(a, b)| a != b) && other * 2 <= chosen * 3 {
+            out.push("These dates could be month/day or day/month. Check the preview shows the right months".into());
+        }
+    }
+    let payments = txns.iter().filter(|x| (card == (x.amount_cents > 0)) && CARD_PAYMENT.is_match(&x.description)).count();
+    if payments > 0 {
+        let what = if payments == 1 { "row looks like a card payment" } else { "rows look like card payments" };
+        out.push(format!("{payments} {what}. Check they're filed under Transfers so the money isn't counted twice"));
+    }
+    out
+}
+
+async fn latest_balance(db: &mut PgConnection, account: &ManualAccount) -> sqlx::Result<Option<BalanceOut>> {
+    let row: Option<(NaiveDate, i64)> =
+        sqlx::query_as("SELECT as_of_date, balance_cents FROM balance_snapshots WHERE account_id = $1 ORDER BY as_of_date DESC LIMIT 1")
+            .bind(account.id)
+            .fetch_optional(db)
+            .await?;
+    Ok(row.map(|(date, c)| BalanceOut { date, cents: display_balance(&account.account_type, c) }))
+}
+
+async fn balance_on(db: &mut PgConnection, account_id: Uuid, date: NaiveDate) -> sqlx::Result<Option<(i64, String)>> {
+    sqlx::query_as("SELECT balance_cents, source FROM balance_snapshots WHERE account_id = $1 AND as_of_date = $2")
+        .bind(account_id)
+        .bind(date)
+        .fetch_optional(db)
+        .await
+}
+
+/// Takes back what one import added. Returns how many transactions that was.
+pub async fn undo(db: &PgPool, cfg: &Config, import_id: i64) -> Result<u64, ImportError> {
+    let mut tx = db.begin().await?;
+    let held: Option<(Uuid, Option<NaiveDate>, Option<Value>)> =
+        sqlx::query_as("SELECT account_id, holdings_date, holdings_before FROM csv_imports WHERE id = $1 FOR UPDATE").bind(import_id).fetch_optional(&mut *tx).await?;
+    if let Some((account, Some(date), before)) = held {
+        // A later file for the same day owns that day now; it would go back to what this one found.
+        let later: Option<i64> = sqlx::query_scalar("SELECT min(id) FROM csv_imports WHERE account_id = $1 AND holdings_date = $2 AND id > $3")
+            .bind(account)
+            .bind(date)
+            .bind(import_id)
+            .fetch_one(&mut *tx)
+            .await?;
+        if let Some(later) = later {
+            sqlx::query("UPDATE csv_imports SET holdings_before = $2 WHERE id = $1").bind(later).bind(before).execute(&mut *tx).await?;
+        } else {
+            sqlx::query("DELETE FROM holding_snapshots WHERE account_id = $1 AND as_of_date = $2").bind(account).bind(date).execute(&mut *tx).await?;
+            if let Some(rows) = before {
+                sqlx::query("INSERT INTO holding_snapshots SELECT * FROM jsonb_populate_recordset(NULL::holding_snapshots, $1)")
+                    .bind(rows)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+        }
+    }
+    type Row = (Uuid, Vec<Uuid>, Option<NaiveDate>, Option<i64>, Option<String>);
+    let row: Option<Row> = sqlx::query_as(
+        "DELETE FROM csv_imports WHERE id = $1 RETURNING account_id, transaction_ids, balance_date, previous_balance_cents, previous_balance_source",
+    )
+    .bind(import_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some((account, ids, date, cents, source)) = row else { return failed("That import was already undone") };
+    // A row another import's file also held stays, and that import now answers for it.
+    let others: Vec<(i64, Vec<Uuid>)> = sqlx::query_as("SELECT id, contained_ids FROM csv_imports WHERE account_id = $1 ORDER BY id")
+        .bind(account)
+        .fetch_all(&mut *tx)
+        .await?;
+    let mut remaining: std::collections::HashSet<Uuid> = ids.into_iter().collect();
+    for (other, contained) in others {
+        let kept: Vec<Uuid> = contained.into_iter().filter(|id| remaining.remove(id)).collect();
+        if !kept.is_empty() {
+            sqlx::query("UPDATE csv_imports SET transaction_ids = transaction_ids || $2 WHERE id = $1").bind(other).bind(&kept).execute(&mut *tx).await?;
+        }
+    }
+    let ids: Vec<Uuid> = remaining.into_iter().collect();
+    let removed = sqlx::query("DELETE FROM transactions WHERE id = ANY($1)").bind(&ids).execute(&mut *tx).await?.rows_affected();
+    // If a later import wrote that day's balance, it stays; only what that one would go back to changes.
+    let later: Option<i64> = sqlx::query_scalar("SELECT min(id) FROM csv_imports WHERE account_id = $1 AND balance_date = $2 AND id > $3")
+        .bind(account)
+        .bind(date)
+        .bind(import_id)
+        .fetch_one(&mut *tx)
+        .await?;
+    if let Some(later) = later {
+        sqlx::query("UPDATE csv_imports SET previous_balance_cents = $2, previous_balance_source = $3 WHERE id = $1")
+            .bind(later)
+            .bind(cents)
+            .bind(source)
+            .execute(&mut *tx)
+            .await?;
+    } else if let Some(date) = date {
+        match cents {
+            Some(c) => sqlx::query("UPDATE balance_snapshots SET balance_cents = $3, source = $4 WHERE account_id = $1 AND as_of_date = $2 AND source = 'csv'")
+                .bind(account)
+                .bind(date)
+                .bind(c)
+                .bind(source)
+                .execute(&mut *tx)
+                .await?,
+            None => sqlx::query("DELETE FROM balance_snapshots WHERE account_id = $1 AND as_of_date = $2 AND source = 'csv'")
+                .bind(account)
+                .bind(date)
+                .execute(&mut *tx)
+                .await?,
+        };
+    }
+    income::sources::refresh(&mut tx, cfg.today()).await?;
+    tx.commit().await?;
+    Ok(removed)
+}
+
 pub async fn run(db: &PgPool, cfg: &Config, req: Request) -> Result<ImportResult, ImportError> {
     if !KINDS.contains(&req.kind.as_str()) {
         return failed("kind is transactions or holdings");
@@ -184,6 +338,7 @@ pub async fn run(db: &PgPool, cfg: &Config, req: Request) -> Result<ImportResult
     let saved = saved_mapping(&mut conn, account.id, &req.kind).await?;
     drop(conn);
     let lead = what(req.mapping.is_some(), saved.is_some());
+    let first_time = saved.is_none();
     let source = req.mapping.clone().or(saved);
     let now = Utc::now();
     let today = cfg.today();
@@ -196,12 +351,17 @@ pub async fn run(db: &PgPool, cfg: &Config, req: Request) -> Result<ImportResult
         holdings: 0,
         errors: vec![],
         balance: None,
+        newer_balance: None,
         range: None,
+        resulting_balance: None,
+        warnings: vec![],
         dry_run: req.dry_run,
         preview: vec![],
     };
 
     let mut tx = db.begin().await?;
+    // Two imports into one account take turns, or each would miss the other's rows.
+    sqlx::query("SELECT 1 FROM accounts WHERE id = $1 FOR UPDATE").bind(account.id).execute(&mut *tx).await?;
     let mapping_json: Value;
     if req.kind == "transactions" {
         let m = match &source {
@@ -212,6 +372,10 @@ pub async fn run(db: &PgPool, cfg: &Config, req: Request) -> Result<ImportResult
             return failed(format!("{lead} are incomplete: {p}"));
         }
         mapping_json = serde_json::to_value(&m).unwrap();
+        if let Some(order) = m.date.as_ref().and_then(|col| wrong_date_order(&t, col, &m.date_order)) {
+            let name = if order == "DMY" { "Day/month/year" } else { "Month/day/year" };
+            return failed(format!("Some dates only work as {name}. Change Date order to {name}"));
+        }
         let parsed = rows::to_txns(&t.header, &t.data, &m).map_err(ImportError::Failed)?;
         result.errors = parsed.errors.iter().map(|e| RowErrorOut { row: e.row, message: e.message.clone() }).collect();
         if let (Some(first), Some(last)) = (parsed.first, parsed.last) {
@@ -226,15 +390,52 @@ pub async fn run(db: &PgPool, cfg: &Config, req: Request) -> Result<ImportResult
         if parsed.txns.is_empty() {
             return failed(first_errors("No rows could be read", &parsed.errors));
         }
+        result.warnings = warnings(&account.account_type, &t, &m, &parsed.txns, first_time);
+        // A preview does the whole import and then throws it away, so its numbers are real.
+        let (first, last) = (parsed.first.unwrap(), parsed.last.unwrap());
+        let before: std::collections::HashSet<Uuid> = ids_of(&mut tx, account.id).await?.into_iter().collect();
+        let r = txn_ingest::ingest(&mut tx, account.id, "csv", &parsed.txns, first, last, today, now).await?;
+        result.added = r.added;
+        result.updated = r.updated;
+        result.unchanged = parsed.txns.len() as i64 - r.added - r.updated;
+        let mut previous = None;
+        let mut balance_changed = false;
+        if let Some((d, c)) = bal {
+            previous = balance_on(&mut tx, account.id, d).await?;
+            write_balance(&mut tx, &account, d, c).await?;
+            balance_changed = balance_on(&mut tx, account.id, d).await?.map(|b| b.0) != previous.as_ref().map(|p| p.0);
+            result.newer_balance = sqlx::query_scalar("SELECT max(as_of_date) FROM balance_snapshots WHERE account_id = $1 AND as_of_date > $2")
+                .bind(account.id)
+                .bind(d)
+                .fetch_one(&mut *tx)
+                .await?;
+        }
+        let added: Vec<Uuid> = ids_of(&mut tx, account.id).await?.into_iter().filter(|id| !before.contains(id)).collect();
+        if !added.is_empty() || balance_changed {
+            let keys: Vec<&str> = parsed.txns.iter().map(|x| x.source_txn_id.as_str()).collect();
+            let contained: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM transactions WHERE account_id = $1 AND source_txn_id = ANY($2)")
+                .bind(account.id)
+                .bind(&keys)
+                .fetch_all(&mut *tx)
+                .await?;
+            sqlx::query(
+                "INSERT INTO csv_imports (account_id, transaction_ids, balance_date, previous_balance_cents, previous_balance_source, contained_ids,
+                                          file_name, first_date, last_date)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+            )
+            .bind(account.id)
+            .bind(&added)
+            .bind(bal.map(|(d, _)| d))
+            .bind(previous.as_ref().map(|p| p.0))
+            .bind(previous.as_ref().map(|p| p.1.clone()))
+            .bind(&contained)
+            .bind(&req.file_name)
+            .bind(first)
+            .bind(last)
+            .execute(&mut *tx)
+            .await?;
+        }
         if !req.dry_run {
-            let (first, last) = (parsed.first.unwrap(), parsed.last.unwrap());
-            let r = txn_ingest::ingest(&mut tx, account.id, "csv", &parsed.txns, first, last, today, now).await?;
-            result.added = r.added;
-            result.updated = r.updated;
-            result.unchanged = parsed.txns.len() as i64 - r.added - r.updated;
-            if let Some((d, c)) = bal {
-                write_balance(&mut tx, &account, d, c).await?;
-            }
             classifier::classify_range(&mut tx, Some(first), Some(last)).await?;
         }
     } else {
@@ -253,6 +454,9 @@ pub async fn run(db: &PgPool, cfg: &Config, req: Request) -> Result<ImportResult
             return failed(first_errors("No holdings could be read", &parsed.errors));
         }
         let as_of = req.as_of_date.unwrap_or(today);
+        if as_of > today {
+            return failed("Holdings can't be dated in the future");
+        }
         let total: i64 = parsed.holdings.iter().map(|h| h.market_value_cents).sum();
         let cents = req.balance.or(if req.balance_from_holdings { Some(total) } else { None });
         result.balance = cents.map(|c| BalanceOut { date: as_of, cents: c });
@@ -271,14 +475,35 @@ pub async fn run(db: &PgPool, cfg: &Config, req: Request) -> Result<ImportResult
                 amount_cents: h.market_value_cents,
             })
             .collect();
-        if !req.dry_run {
-            holdings_ingest::ingest(&mut tx, account.id, as_of, &parsed.holdings, "csv", now).await?;
-            if let Some(c) = cents {
-                write_balance(&mut tx, &account, as_of, c).await?;
-            }
+        let before: Option<Value> =
+            sqlx::query_scalar("SELECT jsonb_agg(to_jsonb(h)) FROM holding_snapshots h WHERE account_id = $1 AND as_of_date = $2")
+                .bind(account.id)
+                .bind(as_of)
+                .fetch_one(&mut *tx)
+                .await?;
+        holdings_ingest::ingest(&mut tx, account.id, as_of, &parsed.holdings, "csv", now).await?;
+        let mut previous = None;
+        if let Some(c) = cents {
+            previous = balance_on(&mut tx, account.id, as_of).await?;
+            write_balance(&mut tx, &account, as_of, c).await?;
         }
+        sqlx::query(
+            "INSERT INTO csv_imports (account_id, transaction_ids, kind, balance_date, previous_balance_cents, previous_balance_source,
+                                      file_name, first_date, last_date, holdings_date, holdings_before)
+             VALUES ($1, '{}', 'holdings', $2, $3, $4, $5, $6, $6, $6, $7)",
+        )
+        .bind(account.id)
+        .bind(cents.map(|_| as_of))
+        .bind(previous.as_ref().map(|p| p.0))
+        .bind(previous.as_ref().map(|p| p.1.clone()))
+        .bind(&req.file_name)
+        .bind(as_of)
+        .bind(before)
+        .execute(&mut *tx)
+        .await?;
     }
 
+    result.resulting_balance = latest_balance(&mut tx, &account).await?;
     if req.dry_run {
         return Ok(result);
     }
@@ -313,6 +538,19 @@ pub async fn run(db: &PgPool, cfg: &Config, req: Request) -> Result<ImportResult
     Ok(result)
 }
 
+/// The other day-and-month order, when the file's dates only make sense that way.
+fn wrong_date_order(t: &Table, column: &str, chosen: &str) -> Option<&'static str> {
+    let other = match chosen {
+        "MDY" => "DMY",
+        "DMY" => "MDY",
+        _ => return None,
+    };
+    let at = t.header.iter().position(|h| h == column)?;
+    let cells = || t.data.iter().filter_map(|r| r.get(at));
+    let only = |order: &str, not: &str| cells().any(|c| csv_file::parse_date(c, order).is_some() && csv_file::parse_date(c, not).is_none());
+    (only(other, chosen) && !only(chosen, other)).then_some(other)
+}
+
 pub struct Inspection {
     pub header: Vec<String>,
     pub sample: Vec<Vec<String>>,
@@ -329,10 +567,36 @@ pub async fn inspect_file(db: &PgPool, account_id: Uuid, kind: &str, csv: &str) 
     let mut conn = db.acquire().await?;
     let account = manual_account(&mut conn, account_id).await?;
     let t = table(csv)?;
+    // Saved choices only help when this file has those columns.
     let saved = saved_mapping(&mut conn, account.id, kind).await?;
+    // The same bank's next file writes dates the same way, even if its columns changed.
+    let order = saved.as_ref().filter(|_| kind == "transactions").map(|s| mappings::normalize_txn(s).date_order);
+    let saved = saved.filter(|s| {
+        let fits = |c: &&String| t.header.contains(c);
+        if kind == "transactions" {
+            mappings::normalize_txn(s).columns().iter().all(fits)
+        } else {
+            mappings::normalize_holdings(s).columns().iter().all(fits)
+        }
+    });
     let guess = match &saved {
         Some(s) => s.clone(),
-        None if kind == "transactions" => mappings::txn_raw(&mappings::guess_txn(&t.header)),
+        None if kind == "transactions" => {
+            let mut m = mappings::guess_txn(&t.header);
+            if let Some(order) = order {
+                m.date_order = order;
+            }
+            if let Some(order) = m.date.as_ref().and_then(|col| wrong_date_order(&t, col, &m.date_order)) {
+                m.date_order = order.into();
+            }
+            // A card file that's mostly "money in" lists purchases as positive.
+            if account.account_type == "credit_card"
+                && rows::to_txns(&t.header, &t.data, &m).is_ok_and(|p| p.txns.len() > 1 && mostly_money_in(&p.txns))
+            {
+                m.negate = true;
+            }
+            mappings::txn_raw(&m)
+        }
         None => mappings::holdings_raw(&mappings::guess_holdings(&t.header)),
     };
     Ok(Inspection { sample: t.data.iter().take(5).cloned().collect(), row_count: t.data.len(), saved: saved.is_some(), guess, header: t.header })

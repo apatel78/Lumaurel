@@ -46,13 +46,20 @@ async fn signed_in_reply(st: &AppState, ctx: &Ctx, restricted: bool, trusted: bo
 #[template(path = "login.html")]
 struct LoginPage {
     l: Layout,
+    /// Nobody has made a passkey yet, so there's nothing to sign in with.
+    fresh: bool,
 }
 
-pub async fn login_page(ctx: Ctx) -> Res {
+async fn no_owner_yet(conn: &mut sqlx::PgConnection) -> sqlx::Result<bool> {
+    sqlx::query_scalar("SELECT NOT EXISTS (SELECT 1 FROM passkeys)").fetch_one(conn).await
+}
+
+pub async fn login_page(State(st): State<AppState>, ctx: Ctx) -> Res {
     if ctx.signed_in() {
         return Ok(redirect("/"));
     }
-    render(LoginPage { l: ctx.layout("Sign in") })
+    let fresh = no_owner_yet(&mut *st.db.acquire().await?).await?;
+    render(LoginPage { l: ctx.layout("Sign in"), fresh })
 }
 
 pub async fn login_options(State(st): State<AppState>, ctx: Ctx) -> Res {
@@ -107,6 +114,7 @@ pub async fn logout(State(st): State<AppState>, ctx: Ctx) -> Res {
 struct SetupPage {
     l: Layout,
     open: bool,
+    fresh: bool,
     extra_json: String,
 }
 
@@ -129,7 +137,8 @@ pub async fn setup_page(State(st): State<AppState>, ctx: Ctx, Query(q): Query<To
     if status == SetupStatus::BadToken && !token.is_empty() {
         rate_limit::record(&mut conn, &ctx.ip, "setup", false).await?;
     }
-    render(SetupPage { l: ctx.layout("Set up"), open: status == SetupStatus::Open, extra_json: json!({ "token": token }).to_string() })
+    let fresh = no_owner_yet(&mut conn).await?;
+    render(SetupPage { l: ctx.layout("Set up"), fresh, open: status == SetupStatus::Open, extra_json: json!({ "token": token }).to_string() })
 }
 
 #[derive(Deserialize, Default)]

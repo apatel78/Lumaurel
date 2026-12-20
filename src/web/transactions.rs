@@ -77,6 +77,7 @@ pub async fn bulk_category(State(st): State<AppState>, ctx: Ctx, Form(pairs): Fo
     };
     let choice = first_value(&pairs, "category_id").unwrap_or_default();
     let mut tx = st.db.begin().await?;
+    edits::remember(&mut tx).await?;
     let result = if choice == "clear" {
         edits::clear_category(&mut tx, &ids).await
     } else {
@@ -87,8 +88,21 @@ pub async fn bulk_category(State(st): State<AppState>, ctx: Ctx, Form(pairs): Fo
     };
     match result {
         Ok(()) => {
+            edits::keep_changes(&mut tx, &ids).await?;
             tx.commit().await?;
             change_reply(&ctx, &format!("Updated {}", pluralize(ids.len() as i64, "transaction")))
+        }
+        Err(e) => edit_failed(&ctx, e),
+    }
+}
+
+/// POST /transactions/bulk_undo: put the last bulk change back the way it was.
+pub async fn bulk_undo(State(st): State<AppState>, ctx: Ctx) -> Res {
+    let mut tx = st.db.begin().await?;
+    match edits::undo_bulk(&mut tx).await {
+        Ok(n) => {
+            tx.commit().await?;
+            change_reply(&ctx, &format!("Put {} back", pluralize(n as i64, "transaction")))
         }
         Err(e) => edit_failed(&ctx, e),
     }
