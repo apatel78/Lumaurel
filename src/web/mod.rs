@@ -13,6 +13,7 @@ pub mod settings;
 pub mod spending;
 pub mod transactions;
 
+use tower_http::compression::CompressionLayer;
 use axum::extract::DefaultBodyLimit;
 use axum::middleware::from_fn_with_state;
 use axum::routing::{get, post};
@@ -65,6 +66,8 @@ pub fn router(st: AppState, static_dir: &str) -> Router {
         .layer(DefaultBodyLimit::max(SMALL_BODY_LIMIT))
         .layer(from_fn_with_state(st.clone(), core::csrf))
         .layer(axum::middleware::from_fn(core::headers))
+        // Phones on slow connections download about a third as much.
+        .layer(CompressionLayer::new())
         .with_state(st)
 }
 

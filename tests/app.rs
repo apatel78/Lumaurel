@@ -2213,3 +2213,14 @@ async fn card_files_guess_the_sign_and_trips_skip_unconfirmed_bills(db: PgPool) 
     let suggested = d["candidates"].as_array().unwrap();
     assert!(!suggested.iter().any(|t| ids.iter().any(|id| t["id"] == id.to_string())), "{suggested:?}");
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn files_are_sent_compressed_and_hashed_ones_are_kept(db: PgPool) {
+    let a = app(db);
+    let r = a.send(a.req("GET", "/app.css").header(header::ACCEPT_ENCODING, "gzip").body(Body::empty()).unwrap()).await;
+    assert_eq!(r.status, StatusCode::OK);
+    assert_eq!(r.headers[header::CONTENT_ENCODING], "gzip");
+    assert_eq!(r.headers[header::CACHE_CONTROL], "public, max-age=3600");
+    let r = a.get("/app/assets/no-such-file.js").await;
+    assert_ne!(r.headers.get(header::CACHE_CONTROL).map(|v| v.to_str().unwrap()), Some("public, max-age=31536000, immutable"));
+}

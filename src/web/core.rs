@@ -386,6 +386,8 @@ pub async fn csrf(State(st): State<AppState>, req: Request, next: Next) -> Respo
 pub async fn headers(req: Request, next: Next) -> Response {
     let had_flash = CookieJar::from_headers(req.headers()).get(FLASH_COOKIE).is_some();
     let is_static = is_static_path(req.uri().path());
+    // The React build names each file after its contents, so a copy never goes out of date.
+    let is_hashed = req.uri().path().starts_with("/app/assets/");
     let secure = req.uri().scheme_str() == Some("https") || req.headers().get("x-forwarded-proto").is_some_and(|v| v == "https");
     let wants_json = req.headers().get(header::ACCEPT).and_then(|v| v.to_str().ok()).is_some_and(|v| v.contains("application/json"));
     let mut res = next.run(req).await;
@@ -393,6 +395,7 @@ pub async fn headers(req: Request, next: Next) -> Response {
     if wants_json && let Some(ErrorMessage(m)) = res.extensions().get::<ErrorMessage>().cloned() {
         res = json_error(res.status(), &m);
     }
+    let res_ok = res.status().is_success() || res.status() == StatusCode::NOT_MODIFIED;
     let h = res.headers_mut();
     let set = |h: &mut HeaderMap, k: &'static str, v: &'static str| {
         h.insert(k, HeaderValue::from_static(v));
@@ -412,7 +415,9 @@ pub async fn headers(req: Request, next: Next) -> Response {
     if secure {
         set(h, "strict-transport-security", "max-age=63072000; includeSubDomains");
     }
-    if is_static {
+    if is_hashed && res_ok {
+        set(h, "cache-control", "public, max-age=31536000, immutable");
+    } else if is_static {
         set(h, "cache-control", "public, max-age=3600");
     } else {
         set(h, "cache-control", "no-store");
@@ -426,7 +431,7 @@ pub async fn headers(req: Request, next: Next) -> Response {
 }
 
 fn is_static_path(p: &str) -> bool {
-    matches!(p, "/app.css" | "/app.js" | "/icon.svg" | "/apple-touch-icon.png" | "/manifest.webmanifest" | "/robots.txt" | "/offline.html")
+    matches!(p, "/app.css" | "/app.js" | "/theme.js" | "/icon.svg" | "/apple-touch-icon.png" | "/manifest.webmanifest" | "/robots.txt" | "/offline.html")
         || p.starts_with("/icons/")
         || p.starts_with("/splash/")
 }
