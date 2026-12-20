@@ -884,6 +884,7 @@ async fn recurring_bills_drive_upcoming_and_suggestions_can_be_dismissed(db: PgP
     a.post_api("/api/v1/recurring/dismiss", &[("payee", s["payee"].as_str().unwrap().into()), ("name", "Payroll".into())]).await;
     let page = a.get_api("/api/v1/recurring").await;
     assert!(!page["suggestions"].as_array().unwrap().iter().any(|x| x["payee"] == s["payee"]), "dismissed for good");
+    assert!(!page["items"].as_array().unwrap().iter().any(|x| x["payee"] == s["payee"]), "and not moved up to Tracking");
     let o = a.get_api("/api/v1/overview").await;
     assert!(!o["upcoming"].as_array().unwrap().iter().any(|u| u["name"].as_str().unwrap().contains("Acme")), "and gone from Upcoming");
 
@@ -2223,4 +2224,27 @@ async fn files_are_sent_compressed_and_hashed_ones_are_kept(db: PgPool) {
     assert_eq!(r.headers[header::CACHE_CONTROL], "public, max-age=3600");
     let r = a.get("/app/assets/no-such-file.js").await;
     assert_ne!(r.headers.get(header::CACHE_CONTROL).map(|v| v.to_str().unwrap()), Some("public, max-age=31536000, immutable"));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn deleting_a_tracked_bill_does_not_bring_back_the_suggestion(db: PgPool) {
+    let a = signed_in_with_bank(db).await;
+    let page = a.get_api("/api/v1/recurring").await;
+    let s = page["suggestions"].as_array().unwrap().iter().find(|s| s["payee"].as_str().unwrap().contains("ACME")).expect("payroll is suggested").clone();
+    let payee = s["payee"].as_str().unwrap().to_string();
+    let next = a.state.cfg.today().to_string();
+    a.post_api("/api/v1/recurring", &[("name", "Payroll".into()), ("payee", payee.clone()), ("amount", "100".into()), ("direction", "in".into()), ("cadence", "monthly".into()), ("next_date", next.clone())]).await;
+    let page = a.get_api("/api/v1/recurring").await;
+    let item = page["items"].as_array().unwrap().iter().find(|x| x["payee"] == payee.as_str()).expect("tracked").clone();
+    assert!(!page["suggestions"].as_array().unwrap().iter().any(|x| x["payee"] == payee.as_str()));
+
+    a.post_api(&format!("/api/v1/recurring/{}/delete", item["id"]), &[]).await;
+    let page = a.get_api("/api/v1/recurring").await;
+    assert!(!page["items"].as_array().unwrap().iter().any(|x| x["payee"] == payee.as_str()), "gone from Tracking");
+    assert!(!page["suggestions"].as_array().unwrap().iter().any(|x| x["payee"] == payee.as_str()), "and not back under Looks recurring");
+
+    // Tracking it again by hand works.
+    a.post_api("/api/v1/recurring", &[("name", "Payroll".into()), ("payee", payee.clone()), ("amount", "100".into()), ("direction", "in".into()), ("cadence", "monthly".into()), ("next_date", next)]).await;
+    let page = a.get_api("/api/v1/recurring").await;
+    assert!(page["items"].as_array().unwrap().iter().any(|x| x["payee"] == payee.as_str()));
 }

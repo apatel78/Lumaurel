@@ -343,6 +343,7 @@ pub async fn recurring_list(State(st): State<AppState>, ctx: Ctx) -> Res {
     .await?;
     let items: Vec<Value> = items
         .iter()
+        .filter(|i| !i.hidden)
         .map(|i| {
             let seen = last_seen.iter().find(|l| l.0 == i.payee_normalized).map(|l| l.1);
             let next = recurring::next_due(&i.cadence, i.next_date, today, seen);
@@ -423,7 +424,7 @@ pub async fn create_recurring(State(st): State<AppState>, Form(p): Pairs) -> Res
         "INSERT INTO recurring (name, payee_normalized, amount_cents, cadence, next_date, category_id, active) VALUES ($1, $2, $3, $4, $5, $6, true)
          ON CONFLICT (payee_normalized) WHERE payee_normalized <> '' DO UPDATE
            SET name = excluded.name, amount_cents = excluded.amount_cents, cadence = excluded.cadence,
-               next_date = excluded.next_date, category_id = excluded.category_id, active = true",
+               next_date = excluded.next_date, category_id = excluded.category_id, active = true, hidden = false",
     )
     .bind(&f.name)
     .bind(&payee)
@@ -476,12 +477,14 @@ pub async fn update_recurring(State(st): State<AppState>, ctx: Ctx, Path(id): Pa
 
 /// POST /api/v1/recurring/{id}/delete
 pub async fn delete_recurring(State(st): State<AppState>, Path(id): Path<i64>) -> Res {
-    sqlx::query("DELETE FROM recurring WHERE id = $1").bind(id).execute(&st.db).await?;
+    // Kept out of sight rather than removed, so the same bill isn't suggested all over again.
+    sqlx::query("UPDATE recurring SET hidden = true, active = false WHERE id = $1 AND payee_normalized <> ''").bind(id).execute(&st.db).await?;
+    sqlx::query("DELETE FROM recurring WHERE id = $1 AND payee_normalized = ''").bind(id).execute(&st.db).await?;
     ok("Stopped tracking it")
 }
 
 /// POST /api/v1/recurring/dismiss — payee, name. Hides a suggestion for good
-/// (kept as a paused row you can turn back on).
+/// (kept as a hidden row; tracking the bill yourself brings it back).
 pub async fn dismiss_recurring(State(st): State<AppState>, ctx: Ctx, Form(p): Pairs) -> Res {
     let payee = field(&p, "payee");
     if payee.is_empty() {
@@ -490,8 +493,8 @@ pub async fn dismiss_recurring(State(st): State<AppState>, ctx: Ctx, Form(p): Pa
     let name = name_of(field(&p, "name")).unwrap_or_else(|_| crate::categorize::payees::display(payee));
     let amount = field(&p, "amount_cents").parse::<i64>().unwrap_or(0);
     sqlx::query(
-        "INSERT INTO recurring (name, payee_normalized, amount_cents, cadence, next_date, active) VALUES ($1, $2, $3, 'monthly', $4, false)
-         ON CONFLICT (payee_normalized) WHERE payee_normalized <> '' DO UPDATE SET active = false",
+        "INSERT INTO recurring (name, payee_normalized, amount_cents, cadence, next_date, active, hidden) VALUES ($1, $2, $3, 'monthly', $4, false, true)
+         ON CONFLICT (payee_normalized) WHERE payee_normalized <> '' DO UPDATE SET active = false, hidden = true",
     )
     .bind(&name)
     .bind(payee)

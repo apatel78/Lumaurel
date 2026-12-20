@@ -169,10 +169,12 @@ pub struct Item {
     pub next_date: NaiveDate,
     pub category_id: Option<i64>,
     pub active: bool,
+    /// Dismissed or deleted: out of sight, and not suggested again.
+    pub hidden: bool,
 }
 
 pub async fn items(conn: &mut PgConnection) -> sqlx::Result<Vec<Item>> {
-    sqlx::query_as("SELECT id, name, payee_normalized, amount_cents, cadence, next_date, category_id, active FROM recurring ORDER BY active DESC, name")
+    sqlx::query_as("SELECT id, name, payee_normalized, amount_cents, cadence, next_date, category_id, active, hidden FROM recurring ORDER BY active DESC, name")
         .fetch_all(conn)
         .await
 }
