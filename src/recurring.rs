@@ -196,6 +196,24 @@ pub fn next_due(cadence: &str, next: NaiveDate, today: NaiveDate, last_seen: Opt
     dates(cadence, next).skip_while(|d| *d < today).take(50).find(|d| !already_paid(cadence, *d, last_seen)).unwrap_or(next)
 }
 
+/// The dates in `today..=horizon` this item is still due, leaving out one that already posted.
+pub fn due_between(cadence: &str, next: NaiveDate, today: NaiveDate, horizon: NaiveDate, last_seen: Option<NaiveDate>) -> Vec<NaiveDate> {
+    project(cadence, next, today, horizon).into_iter().filter(|d| !already_paid(cadence, *d, last_seen)).collect()
+}
+
+/// What it comes to over a year: a yearly bill once, a monthly one twelve times.
+pub fn yearly_cents(cadence: &str, cents: i64) -> i64 {
+    cents
+        * match cadence {
+            "weekly" => 52,
+            "biweekly" => 26,
+            "semimonthly" => 24,
+            "quarterly" => 4,
+            "yearly" => 1,
+            _ => 12,
+        }
+}
+
 /// A charge that already posted near this date (banks post a few days early
 /// or late) means this one is paid, not upcoming.
 fn already_paid(cadence: &str, due: NaiveDate, last_seen: Option<NaiveDate>) -> bool {
@@ -229,7 +247,7 @@ pub async fn upcoming(conn: &mut PgConnection, today: NaiveDate) -> sqlx::Result
     let mut out = vec![];
     for i in mine.iter().filter(|i| i.active) {
         let last = seen.get(&i.payee_normalized).copied();
-        for date in project(&i.cadence, i.next_date, today, horizon).into_iter().filter(|d| !already_paid(&i.cadence, *d, last)) {
+        for date in due_between(&i.cadence, i.next_date, today, horizon, last) {
             out.push(Upcoming { name: i.name.clone(), date, amount_cents: i.amount_cents, category_id: i.category_id, confirmed: true });
         }
     }

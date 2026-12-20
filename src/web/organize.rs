@@ -341,6 +341,30 @@ pub async fn recurring_list(State(st): State<AppState>, ctx: Ctx) -> Res {
     .bind(items.iter().map(|i| i.payee_normalized.clone()).collect::<Vec<_>>())
     .fetch_all(&mut *conn)
     .await?;
+    // The top of the page: what's due soon, what's next, and the year (yearly items counted once).
+    let horizon = today + Duration::days(30);
+    let (mut due_out, mut due_in, mut year_out, mut year_in) = (0i64, 0i64, 0i64, 0i64);
+    let mut next_bill: Option<(NaiveDate, &recurring::Item)> = None;
+    for i in items.iter().filter(|i| i.active && !i.hidden) {
+        let seen = last_seen.iter().find(|l| l.0 == i.payee_normalized).map(|l| l.1);
+        let due = recurring::due_between(&i.cadence, i.next_date, today, horizon, seen).len() as i64 * i.amount_cents;
+        let year = recurring::yearly_cents(&i.cadence, i.amount_cents);
+        if i.amount_cents < 0 {
+            due_out -= due;
+            year_out -= year;
+            let next = recurring::next_due(&i.cadence, i.next_date, today, seen);
+            if next_bill.is_none_or(|(d, _)| next < d) {
+                next_bill = Some((next, i));
+            }
+        } else {
+            due_in += due;
+            year_in += year;
+        }
+    }
+    let summary = json!({
+        "due_out_cents": due_out, "due_in_cents": due_in, "year_out_cents": year_out, "year_in_cents": year_in,
+        "next": next_bill.map(|(d, i)| json!({ "name": i.name, "amount_cents": -i.amount_cents, "date": d })),
+    });
     let items: Vec<Value> = items
         .iter()
         .filter(|i| !i.hidden)
@@ -356,6 +380,7 @@ pub async fn recurring_list(State(st): State<AppState>, ctx: Ctx) -> Res {
     let suggestions: Vec<&recurring::Detected> = detected.iter().filter(|d| !known.contains(d.payee.as_str())).collect();
     Ok(Json(json!({
         "items": items,
+        "summary": summary,
         "suggestions": suggestions,
         "cadences": recurring::CADENCES.iter().map(|(k, l)| json!({ "key": k, "label": l })).collect::<Vec<_>>(),
     }))
@@ -434,7 +459,31 @@ pub async fn create_recurring(State(st): State<AppState>, Form(p): Pairs) -> Res
     .bind(f.category_id)
     .execute(&st.db)
     .await?;
+    // Named something other than the bank's text: use that name everywhere.
+    if !payee.is_empty() && f.name != crate::categorize::payees::display(&payee) {
+        name_merchant(&st.db, &payee, &f.name).await?;
+    }
     ok(format!("Tracking {}", f.name))
+}
+
+/// Shows every transaction from this merchant under `name` (what "Rename every" does), so a
+/// bill named here reads the same in the transaction list.
+async fn name_merchant(db: &sqlx::PgPool, payee: &str, name: &str) -> sqlx::Result<()> {
+    if payee.is_empty() {
+        return Ok(());
+    }
+    let mut tx = db.begin().await?;
+    // The per-transaction names from this merchant would hide the new one.
+    sqlx::query("UPDATE transactions SET display_name = NULL WHERE payee_normalized = $1 AND display_name IS NOT NULL").bind(payee).execute(&mut *tx).await?;
+    sqlx::query(
+        "INSERT INTO payee_aliases (payee_normalized, display_name) VALUES ($1, $2)
+         ON CONFLICT (payee_normalized) DO UPDATE SET display_name = excluded.display_name",
+    )
+    .bind(payee)
+    .bind(name)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await
 }
 
 /// POST /api/v1/recurring/{id}
@@ -445,14 +494,15 @@ pub async fn update_recurring(State(st): State<AppState>, ctx: Ctx, Path(id): Pa
     };
     // The list shows the next date rolled forward from the saved one. Getting that same date
     // back means it wasn't changed, so keep the original (a bill on the 31st stays there).
-    let old: Option<(String, NaiveDate, Option<NaiveDate>)> = sqlx::query_as(
-        "SELECT cadence, next_date, (SELECT max(posted_date) FROM transactions t WHERE t.payee_normalized = r.payee_normalized)
+    let old: Option<(String, NaiveDate, Option<NaiveDate>, String, String)> = sqlx::query_as(
+        "SELECT cadence, next_date, (SELECT max(posted_date) FROM transactions t WHERE t.payee_normalized = r.payee_normalized), name, payee_normalized
          FROM recurring r WHERE id = $1",
     )
     .bind(id)
     .fetch_optional(&st.db)
     .await?;
-    if let Some((cadence, saved, seen)) = old
+    let renamed = old.as_ref().filter(|o| o.3 != f.name).map(|o| o.4.clone());
+    if let Some((cadence, saved, seen, _, _)) = old
         && cadence == f.cadence
         && f.next_date == recurring::next_due(&cadence, saved, ctx.today, seen)
     {
@@ -471,6 +521,9 @@ pub async fn update_recurring(State(st): State<AppState>, ctx: Ctx, Path(id): Pa
         .rows_affected();
     if n == 0 {
         return Err(AppError::NotFound);
+    }
+    if let Some(payee) = renamed {
+        name_merchant(&st.db, &payee, &f.name).await?;
     }
     ok(if f.active { "Saved" } else { "Paused. It won't show in Upcoming" })
 }

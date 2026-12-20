@@ -2248,3 +2248,43 @@ async fn deleting_a_tracked_bill_does_not_bring_back_the_suggestion(db: PgPool) 
     let page = a.get_api("/api/v1/recurring").await;
     assert!(page["items"].as_array().unwrap().iter().any(|x| x["payee"] == payee.as_str()));
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn naming_a_tracked_bill_renames_its_merchant_everywhere(db: PgPool) {
+    let a = signed_in_with_bank(db).await;
+    let page = a.get_api("/api/v1/recurring").await;
+    let s = page["suggestions"].as_array().unwrap().iter().find(|s| s["payee"].as_str().unwrap().contains("ACME")).expect("payroll is suggested").clone();
+    let payee = s["payee"].as_str().unwrap().to_string();
+    let next = a.state.cfg.today().to_string();
+    let track = |name: &str| [("name", name.to_string()), ("payee", payee.clone()), ("amount", "100".into()), ("direction", "in".into()), ("cadence", "monthly".into()), ("next_date", next.clone())];
+    a.post_api("/api/v1/recurring", &track("Day job")).await;
+    let shown = |q: &str| format!("SELECT count(*) FROM transactions t LEFT JOIN payee_aliases al ON al.payee_normalized = t.payee_normalized WHERE t.payee_normalized = '{payee}' AND coalesce(t.display_name, al.display_name) = '{q}'");
+    assert!(a.scalar::<i64>(&shown("Day job")).await > 0, "tracking under a new name renames the merchant");
+
+    // Renaming the tracked item later does the same.
+    let page = a.get_api("/api/v1/recurring").await;
+    let id = page["items"].as_array().unwrap().iter().find(|x| x["payee"] == payee.as_str()).unwrap()["id"].clone();
+    let r = a.post_api(&format!("/api/v1/recurring/{id}"), &track("Paycheck")).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert!(a.scalar::<i64>(&shown("Paycheck")).await > 0);
+    assert_eq!(a.scalar::<i64>(&shown("Day job")).await, 0);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn recurring_summary_counts_yearly_bills_once_and_leaves_out_far_off_ones(db: PgPool) {
+    let a = signed_in_with_bank(db).await;
+    let today = a.state.cfg.today();
+    let add = |name: &str, amount: &str, dir: &str, cadence: &str, days: i64| [
+        ("name", name.to_string()), ("amount", amount.to_string()), ("direction", dir.to_string()), ("cadence", cadence.to_string()),
+        ("next_date", (today + chrono::Duration::days(days)).to_string()),
+    ];
+    a.post_api("/api/v1/recurring", &add("Gym", "45", "out", "monthly", 3)).await;
+    a.post_api("/api/v1/recurring", &add("Domain", "120", "out", "yearly", 200)).await;
+    a.post_api("/api/v1/recurring", &add("Side job", "1000", "in", "monthly", 10)).await;
+    let s = a.get_api("/api/v1/recurring").await["summary"].clone();
+    assert_eq!(s["due_out_cents"], 4500, "only the gym falls in the next 30 days: {s}");
+    assert_eq!(s["due_in_cents"], 100_000);
+    assert_eq!(s["year_out_cents"], 45 * 100 * 12 + 12_000, "monthly twelve times, yearly once");
+    assert_eq!(s["year_in_cents"], 1_200_000);
+    assert_eq!((s["next"]["name"].as_str(), s["next"]["amount_cents"].as_i64()), (Some("Gym"), Some(4500)));
+}

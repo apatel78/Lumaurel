@@ -249,6 +249,8 @@ export interface Suggestion {
 
 export interface RecurringPage {
   items: RecurringItem[]
+  /** Bills and deposits, all positive. `next` is the next bill. */
+  summary: { due_out_cents: Cents; due_in_cents: Cents; year_out_cents: Cents; year_in_cents: Cents; next: { name: string; amount_cents: Cents; date: string } | null }
   suggestions: Suggestion[]
   cadences: { key: string; label: string }[]
 }

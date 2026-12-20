@@ -6,8 +6,6 @@ import { BackLink, useReturnFocus } from "../components/Bits"
 import { confirmDialog } from "../confirm"
 import type { PageProps } from "./types"
 
-const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? "" : "s"}`
-
 interface Draft {
   name: string
   amount: string
@@ -113,9 +111,7 @@ export function RecurringPage({ o, version, run }: PageProps) {
     }
     return ok
   }
-  const active = data.items.filter((i) => i.active)
-  const out = active.filter((i) => i.amount_cents < 0).reduce((s, i) => s + i.monthly_cents, 0)
-  const inn = active.filter((i) => i.amount_cents > 0).reduce((s, i) => s + i.monthly_cents, 0)
+  const sum = data.summary
   const cat = (id: number | null) => o.categories.find((c) => c.id === id)
 
   const row = (i: RecurringItem) =>
@@ -155,7 +151,6 @@ export function RecurringPage({ o, version, run }: PageProps) {
         <div className="head-left">
           <BackLink href="#/settings" label="Back to settings" />
           <h1>Recurring</h1>
-          <span className="muted">Bills and paychecks that repeat. These drive the Upcoming card.</span>
         </div>
         <div className="head-right">
           <button className="btn-accent" onClick={() => setEditing("new")}>
@@ -179,19 +174,21 @@ export function RecurringPage({ o, version, run }: PageProps) {
 
       <div className="kpis">
         <div className="kpi">
-          <span className="label">Bills per month</span>
-          <span className="value num">{dollars(-out)}</span>
-          <span className="sub">{!active.some((i) => i.amount_cents < 0) && data.suggestions.length ? `${data.suggestions.length} to confirm below` : plural(active.filter((i) => i.amount_cents < 0).length, "bill")}</span>
+          <span className="label">Due in the next 30 days</span>
+          <span className="value num">{dollars(sum.due_out_cents)}</span>
+          <span className="sub">{sum.due_in_cents ? `${dollars(sum.due_in_cents)} coming in` : "bills due soon"}</span>
         </div>
         <div className="kpi">
-          <span className="label">Deposits per month</span>
-          <span className="value num good">{dollars(inn)}</span>
-          <span className="sub">{plural(active.filter((i) => i.amount_cents > 0).length, "deposit")}</span>
+          <span className="label">Next up</span>
+          <span className="value num">{sum.next ? dollars(sum.next.amount_cents) : "—"}</span>
+          <span className="sub">{sum.next ? `${sum.next.name} · ${longDate(sum.next.date)}` : data.suggestions.length ? `${data.suggestions.length} to confirm below` : "no bills yet"}</span>
         </div>
         <div className="kpi">
-          <span className="label">Left after bills</span>
-          <span className="value num">{dollars(inn + out)}</span>
-          <span className="sub">each month, before everyday spending</span>
+          <span className="label">Per year</span>
+          <span className="value num">{dollars(sum.year_out_cents)}</span>
+          <span className="sub">
+            {sum.year_in_cents ? `${dollars(sum.year_in_cents)} in · ` : ""}about {dollars(Math.round(sum.year_out_cents / 12))} a month in bills
+          </span>
         </div>
       </div>
 
