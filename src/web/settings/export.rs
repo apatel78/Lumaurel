@@ -23,7 +23,7 @@ struct ExportPage {
 }
 
 pub async fn export_page(ctx: Ctx) -> Res {
-    render(ExportPage { l: ctx.layout("Export") })
+    render(ExportPage { l: ctx.layout("Export Data") })
 }
 
 #[derive(Deserialize)]

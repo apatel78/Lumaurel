@@ -11,6 +11,7 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 use crate::web::core::*;
+use crate::web::coverage::{self, InstitutionCoverage, Status};
 use crate::models::{settings, Account};
 use crate::state::AppState;
 use crate::sync::policy::{backfill_key, Backfill, Trigger};
@@ -47,6 +48,14 @@ struct ConnectionsPage {
     plaid: bool,
     plaid_env: String,
     runs: Vec<RunView>,
+    institutions: Vec<InstitutionCoverage>,
+    verified: usize,
+}
+
+impl ConnectionsPage {
+    fn when(&self, t: &Option<DateTime<Utc>>) -> String {
+        ui::time_label(*t, self.l.tz)
+    }
 }
 
 pub async fn connections_page(State(st): State<AppState>, ctx: Ctx) -> Res {
@@ -109,8 +118,12 @@ pub async fn connections_page(State(st): State<AppState>, ctx: Ctx) -> Res {
             RunView { when: ui::time_label(Some(t), ctx.tz), trigger, status, detail: crate::util::sentences(&parts), added }
         })
         .collect();
+    let institutions = coverage::institutions(&mut conn, ctx.today).await?;
+    let verified = institutions.iter().filter(|i| i.status == Status::Verified).count();
     render(ConnectionsPage {
         l: ctx.layout("Connections"),
+        institutions,
+        verified,
         has_simplefin: views.iter().any(|c| !c.plaid),
         connections: views,
         plaid: st.cfg.plaid_configured(),
@@ -139,7 +152,7 @@ pub async fn connect_simplefin(State(st): State<AppState>, ctx: Ctx, Form(f): Fo
     if let Some(n) = result.note {
         notice = crate::util::sentences(&[notice, n]);
     }
-    Ok(ctx.redirect_notice("/settings/coverage", &notice))
+    Ok(ctx.redirect_notice("/settings/connections", &notice))
 }
 
 pub async fn remove_connection(State(st): State<AppState>, ctx: Ctx, Path(id): Path<Uuid>) -> Res {
@@ -186,7 +199,7 @@ pub async fn plaid_exchange(State(st): State<AppState>, ctx: Ctx, Json(b): Json<
     }
     let result = runner(&st).run(Trigger::Backfill).await?;
     let msg = format!("{institution} connected. {} found. Check it below", pluralize(result.accounts_seen, "account"));
-    Ok(with_flash(Json(json!({ "ok": true, "redirect": "/settings/coverage" })).into_response(), &msg, ctx.secure))
+    Ok(with_flash(Json(json!({ "ok": true, "redirect": "/settings/connections" })).into_response(), &msg, ctx.secure))
 }
 
 pub async fn reconnected(State(st): State<AppState>, ctx: Ctx, Path(id): Path<Uuid>) -> Res {
@@ -194,7 +207,7 @@ pub async fn reconnected(State(st): State<AppState>, ctx: Ctx, Path(id): Path<Uu
     // Fetch now, so accounts just added show up right away.
     let result = runner(&st).run(Trigger::Backfill).await?;
     let msg = format!("Updated. {} found. Check them below", pluralize(result.accounts_seen, "account"));
-    Ok(with_flash(Json(json!({ "ok": true, "redirect": "/settings/coverage" })).into_response(), &msg, ctx.secure))
+    Ok(with_flash(Json(json!({ "ok": true, "redirect": "/settings/connections" })).into_response(), &msg, ctx.secure))
 }
 
 #[derive(Template)]

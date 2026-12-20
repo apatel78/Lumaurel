@@ -51,7 +51,7 @@ async fn manual_rows(st: &AppState, ctx: &Ctx) -> Res<Vec<ManualRow>> {
 
 pub async fn import_page(State(st): State<AppState>, ctx: Ctx) -> Res {
     let accounts = manual_rows(&st, &ctx).await?;
-    render(ImportPage { l: ctx.layout("Import CSV"), accounts })
+    render(ImportPage { l: ctx.layout("Import Data"), accounts })
 }
 
 #[derive(Template)]

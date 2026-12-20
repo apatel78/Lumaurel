@@ -135,7 +135,7 @@ export function RulesPage({ o, version, run, query, search }: PageProps & { quer
       <header className="head">
         <div className="head-left">
           <BackLink href="#/settings" label="Back to settings" />
-          <h1>Rules</h1>
+          <h1>Autosort</h1>
           <span className="muted">Permanent category changes. New transactions are filed by these automatically.</span>
         </div>
         <div className="head-right">

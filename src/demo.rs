@@ -116,7 +116,23 @@ impl Demo {
         let demo = self.clone();
         // (spawn_blocking because sqlx's migrator can't be moved between threads.)
         let runtime = tokio::runtime::Handle::current();
-        tokio::task::spawn_blocking(move || runtime.block_on(demo.build())).await?
+        tokio::task::spawn_blocking(move || runtime.block_on(demo.build())).await??;
+        self.carry_balances().await
+    }
+
+    /// The history ends last Sunday, but balances are reported as of today, so nothing
+    /// in the demo looks out of date.
+    async fn carry_balances(&self) -> anyhow::Result<()> {
+        sqlx::query(
+            "INSERT INTO balance_snapshots (account_id, as_of_date, balance_cents, source)
+             SELECT DISTINCT ON (account_id) account_id, $1, balance_cents, 'demo' FROM balance_snapshots
+             ORDER BY account_id, as_of_date DESC
+             ON CONFLICT DO NOTHING",
+        )
+        .bind(self.state.cfg.today())
+        .execute(&self.state.db)
+        .await?;
+        Ok(())
     }
 
     async fn build(&self) -> anyhow::Result<()> {

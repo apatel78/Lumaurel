@@ -250,3 +250,12 @@ input, select, textarea { background: var(--input-bg); color: var(--fg); border-
   .coverage-table td > * { grid-column: 2; justify-self: start; }
   .coverage-table tr { border-top: 1px solid var(--border); padding: 10px 0; }
 }
+
+/* Institutions on Connections: a row each, opened for the detail. */
+.inst { border-top: 1px solid var(--border); }
+.inst > summary { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 44px; cursor: pointer; list-style: none; }
+.inst > summary::-webkit-details-marker { display: none; }
+.inst > summary::before { content: "›"; color: var(--muted-fg); transition: transform 150ms; }
+.inst[open] > summary::before { transform: rotate(90deg); }
+.inst > summary .inst-name { flex: 1; font-weight: 500; overflow-wrap: anywhere; }
+.inst[open] { padding-bottom: 12px; }

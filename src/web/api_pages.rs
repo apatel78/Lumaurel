@@ -422,15 +422,8 @@ pub async fn categories(State(st): State<AppState>) -> Res {
 /// GET /api/v1/settings — the bits the Settings hub shows.
 pub async fn settings(State(st): State<AppState>, ctx: Ctx) -> Res {
     let mut conn = st.db.acquire().await?;
-    let (connections, passkeys, rules, categories): (i64, i64, i64, i64) = sqlx::query_as(
-        "SELECT (SELECT count(*) FROM connections), (SELECT count(*) FROM passkeys), (SELECT count(*) FROM category_rules),
-                (SELECT count(*) FROM categories WHERE NOT archived)",
-    )
-    .fetch_one(&mut *conn)
-    .await?;
     let last_sync = last_sync_success(&mut conn).await?;
     Ok(Json(json!({
-        "connections": connections, "passkeys": passkeys, "rules": rules, "categories": categories,
         "last_sync_label": ui::time_label(last_sync, ctx.tz),
         "dev_auth_bypass": st.cfg.dev_auth_bypass,
     }))

@@ -1,20 +1,18 @@
-//! Coverage: one screen to verify that every institution came through after
+//! Coverage: one section of Connections to verify that every institution came through after
 //! linking. Every institution with accounts is listed automatically, with the
 //! accounts found, where they came from, the last sync, and whether balances,
 //! transactions and holdings are actually present. Institutions you add to the
 //! watch list also show up as "Not linked" until they arrive.
 
-use askama::Template;
-use axum::extract::{Path, State};
 use axum::Form;
-use serde::Deserialize;
+use axum::extract::{Path, State};
+use axum::response::Redirect;
 use chrono::{DateTime, NaiveDate, Utc};
-use serde_json::Value;
+use serde::Deserialize;
 use uuid::Uuid;
 
 use super::core::*;
 use crate::state::AppState;
-use crate::ui;
 
 /// Facts about one account, straight from the database.
 #[derive(Clone, Debug, sqlx::FromRow)]
@@ -240,54 +238,15 @@ pub async fn load(db: &mut sqlx::PgConnection) -> sqlx::Result<Vec<AccountFacts>
     sqlx::query_as(FACTS_SQL).fetch_all(db).await
 }
 
-/// A connection's problems from its last sync, shown above the table.
-pub struct ConnectionLine {
-    pub label: String,
-    pub problems: Vec<String>,
+/// Every institution and how completely it came through, for the Connections page.
+pub async fn institutions(conn: &mut sqlx::PgConnection, today: NaiveDate) -> sqlx::Result<Vec<InstitutionCoverage>> {
+    let watched = load_watched(&mut *conn).await?;
+    Ok(evaluate(&watched, load(conn).await?, today))
 }
 
-#[derive(Template)]
-#[template(path = "coverage.html")]
-struct CoveragePage {
-    l: Layout,
-    institutions: Vec<InstitutionCoverage>,
-    connections: Vec<ConnectionLine>,
-    verified: usize,
-}
-
-impl CoveragePage {
-    fn when(&self, t: &Option<DateTime<Utc>>) -> String {
-        ui::time_label(*t, self.l.tz)
-    }
-}
-
-pub async fn show(State(st): State<AppState>, ctx: Ctx) -> Res {
-    let mut conn = st.db.acquire().await?;
-    let watched = load_watched(&mut conn).await?;
-    let institutions = evaluate(&watched, load(&mut conn).await?, ctx.today);
-    let rows: Vec<(String, Value)> =
-        sqlx::query_as("SELECT label, last_messages FROM connections ORDER BY created_at")
-            .fetch_all(&mut *conn)
-            .await?;
-    let connections = rows
-        .into_iter()
-        .map(|(label, msgs)| ConnectionLine {
-            label,
-            problems: msgs
-                .as_array()
-                .map(|a| {
-                    a.iter()
-                        .map(|m| {
-                            let inst = m["institution"].as_str().map(|i| format!("{i}: ")).unwrap_or_default();
-                            format!("{inst}{}", m["message"].as_str().unwrap_or(""))
-                        })
-                        .collect()
-                })
-                .unwrap_or_default(),
-        })
-        .collect();
-    let verified = institutions.iter().filter(|i| i.status == Status::Verified).count();
-    render(CoveragePage { l: ctx.layout("Coverage"), institutions, connections, verified })
+/// The old Coverage page is now part of Connections.
+pub async fn show() -> Redirect {
+    Redirect::to("/settings/connections")
 }
 
 #[derive(Deserialize)]
@@ -299,7 +258,7 @@ pub struct WatchForm {
 pub async fn watch(State(st): State<AppState>, ctx: Ctx, Form(f): Form<WatchForm>) -> Res {
     let name = f.name.trim();
     if name.is_empty() || name.chars().count() > 100 || !name.chars().any(char::is_alphanumeric) {
-        return Ok(ctx.redirect_alert("/settings/coverage", "Type the institution's name (up to 100 characters)"));
+        return Ok(ctx.redirect_alert("/settings/connections", "Type the institution's name (up to 100 characters)"));
     }
     let added = sqlx::query("INSERT INTO watched_institutions (name) VALUES ($1) ON CONFLICT DO NOTHING")
         .bind(name)
@@ -307,13 +266,13 @@ pub async fn watch(State(st): State<AppState>, ctx: Ctx, Form(f): Form<WatchForm
         .await?
         .rows_affected();
     let msg = if added == 0 { format!("{name} is already on the list") } else { format!("Watching for {name}") };
-    Ok(ctx.redirect_notice("/settings/coverage", &msg))
+    Ok(ctx.redirect_notice("/settings/connections", &msg))
 }
 
 /// Takes an institution off the watch list (its accounts, if any, still show).
 pub async fn unwatch(State(st): State<AppState>, ctx: Ctx, Path(id): Path<i64>) -> Res {
     sqlx::query("DELETE FROM watched_institutions WHERE id = $1").bind(id).execute(&st.db).await?;
-    Ok(ctx.redirect_notice("/settings/coverage", "Removed from the watch list"))
+    Ok(ctx.redirect_notice("/settings/connections", "Removed from the watch list"))
 }
 
 #[cfg(test)]

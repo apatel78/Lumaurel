@@ -375,10 +375,6 @@ export interface CategoryFull extends Category {
 }
 
 export interface SettingsInfo {
-  connections: number
-  passkeys: number
-  rules: number
-  categories: number
   last_sync_label: string
   dev_auth_bypass: boolean
 }

@@ -15,14 +15,13 @@ export function SettingsPage({ version }: PageProps) {
   if (error) return <Failed error={error} />
   if (!d) return <Loading />
   const items: [string, string, string][] = [
-    ["#/settings/categories", "Categories", `${d.categories} in use. Add, rename, recolor or archive`],
-    ["#/rules", "Rules", `${d.rules} rule${d.rules === 1 ? "" : "s"}. Which merchant goes in which category`],
-    ["#/recurring", "Recurring", "Bills and paychecks that repeat"],
-    ["/settings/connections", "Connections", `${d.connections} connected. SimpleFIN, Plaid and sync status`],
-    ["/settings/coverage", "Coverage", "Check every institution came through"],
-    ["/settings/import", "Import CSV", "For accounts SimpleFIN and Plaid can't reach"],
-    ["/settings/export", "Export", "Download your data as CSV"],
-    ["/settings/security", "Security", `${d.passkeys} passkey${d.passkeys === 1 ? "" : "s"}. Devices and recovery codes`],
+    ["#/settings/categories", "Categories", "Categorize spending and income"],
+    ["#/rules", "Autosort", "Autocategorize transactions when they appear"],
+    ["#/recurring", "Recurring", "Edit bills and income that repeat"],
+    ["/settings/connections", "Connections", "Connect financial institutions"],
+    ["/settings/import", "Import Data", "Add CSV files from unsupported financial institutions"],
+    ["/settings/export", "Export Data", "Download your data as a CSV file"],
+    ["/settings/security", "Security", "Manage passkeys, devices, and recovery codes"],
   ]
   return (
     <>
@@ -305,12 +304,22 @@ export function CategoriesPage({ version, run }: PageProps) {
         </form>
       </section>
       <div className="acct-grid">
-        {KINDS.map(([k, l]) => (
-          <section key={k} className="card">
-            <h2>{l}</h2>
-            <CategoryList cats={cats.filter((c) => c.kind === k)} run={run} />
-          </section>
-        ))}
+        {KINDS.map(([k, l]) => {
+          const list = cats.filter((c) => c.kind === k)
+          const archived = list.filter((c) => c.archived).length
+          return (
+            <section key={k} className="card">
+              <div className="kind-head">
+                <h2>{l}</h2>
+                <span className="count" aria-label={`${list.length - archived} in use`}>
+                  {list.length - archived}
+                </span>
+                {archived > 0 && <span className="muted">{archived} archived</span>}
+              </div>
+              <CategoryList cats={list} run={run} />
+            </section>
+          )
+        })}
       </div>
     </div>
   )

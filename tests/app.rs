@@ -503,7 +503,6 @@ async fn every_page_renders_with_data(db: PgPool) {
     // The pages still drawn by the server (the rest live in the React app).
     let pages = [
         "/settings/connections",
-        "/settings/coverage",
         "/settings/security",
         "/settings/import",
         "/settings/export",
@@ -571,7 +570,7 @@ async fn every_json_page_loads_with_data(db: PgPool) {
         ("/api/v1/accounts".into(), "groups"),
         (format!("/api/v1/accounts/{checking}"), "history"),
         ("/api/v1/categories".into(), "categories"),
-        ("/api/v1/settings".into(), "connections"),
+        ("/api/v1/settings".into(), "last_sync_label"),
         ("/api/v1/trips".into(), "trips"),
         ("/api/v1/recurring".into(), "items"),
         ("/api/v1/rules".into(), "rules"),
@@ -923,7 +922,7 @@ async fn demo_mode_shows_only_made_up_data(db: PgPool) {
     ] {
         sqlx::query(sql).execute(&db).await.unwrap();
     }
-    let pages = ["/api/v1/overview", "/api/v1/transactions", "/api/v1/accounts", "/api/v1/trips", "/api/v1/investments?p=1Y", "/api/v1/sidebar", "/settings/coverage", "/settings/connections", "/settings/export/transactions"];
+    let pages = ["/api/v1/overview", "/api/v1/transactions", "/api/v1/accounts", "/api/v1/trips", "/api/v1/investments?p=1Y", "/api/v1/sidebar", "/settings/connections", "/settings/export/transactions"];
     assert!(a.get("/api/v1/transactions").await.body.contains("Zebra Secret"));
     let real = a.cookie.clone().unwrap();
     a.cookie = Some(format!("{real}; lumaurel_demo=1"));
@@ -940,11 +939,12 @@ async fn demo_mode_shows_only_made_up_data(db: PgPool) {
     let o = a.get("/api/v1/overview").await.json();
     assert!(o["uncategorized"].is_number() && !o["accounts"].as_array().unwrap().is_empty());
     assert!(a.get("/settings/connections").await.body.contains("Demo mode: everything here is made up"));
+    assert!(!a.get("/settings/connections").await.body.contains(r#"pill warn">Stale"#), "demo balances are current");
     assert!(a.get("/settings/security").await.body.contains("Turn off demo mode"));
     // Changes made while in the demo stay there.
     assert_eq!(a.post_form("/settings/coverage/watch", &[("name", "Demo Only Bank".to_string())]).await.status, StatusCode::SEE_OTHER);
     a.cookie = Some(real);
-    assert!(!a.get("/settings/coverage").await.body.contains("Demo Only Bank"));
+    assert!(!a.get("/settings/connections").await.body.contains("Demo Only Bank"));
     assert!(a.get("/api/v1/transactions").await.body.contains("Zebra Secret"));
     // Everything the pretend bank made is there, so it doesn't depend on the build day.
     let tz = a.state.cfg.tz;
@@ -1151,7 +1151,7 @@ async fn a_vanished_pending_charge_is_archived_not_lost(db: PgPool) {
 async fn coverage_lists_what_arrived_and_watched_institutions(db: PgPool) {
     let a = signed_in_with_bank(db).await;
     // With nothing watched, every institution that synced is listed on its own.
-    let r = a.get("/settings/coverage").await;
+    let r = a.get("/settings/connections").await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
     assert!(r.body.contains("Wealthfront"), "synced institutions show without being listed");
     assert!(r.body.contains("institutions verified"));
@@ -1163,23 +1163,23 @@ async fn coverage_lists_what_arrived_and_watched_institutions(db: PgPool) {
 
     // Watching one that never linked shows it as missing; duplicates are ignored.
     let r = a.post_form("/settings/coverage/watch", &[("name", "Nelnet Student Loans".to_string())]).await;
-    assert_eq!(r.location(), "/settings/coverage");
+    assert_eq!(r.location(), "/settings/connections");
     a.post_form("/settings/coverage/watch", &[("name", " nelnet student loans ".to_string())]).await;
     assert_eq!(a.scalar::<i64>("SELECT count(*) FROM watched_institutions").await, 1);
     let r = a.post_form("/settings/coverage/watch", &[("name", "  ".to_string())]).await;
-    assert_eq!(r.location(), "/settings/coverage");
+    assert_eq!(r.location(), "/settings/connections");
     assert_eq!(a.scalar::<i64>("SELECT count(*) FROM watched_institutions").await, 1, "a blank name is refused");
-    let body = a.get("/settings/coverage").await.body;
+    let body = a.get("/settings/connections").await.body;
     assert!(body.contains("Nelnet Student Loans") && body.contains(NOT_LINKED));
 
     // Watching one that did sync groups its accounts under the watched name.
     a.post_form("/settings/coverage/watch", &[("name", "wealth front".to_string())]).await;
-    let body = a.get("/settings/coverage").await.body;
+    let body = a.get("/settings/connections").await.body;
     assert!(body.contains("On your watch list"));
 
     let id: i64 = a.scalar("SELECT id FROM watched_institutions WHERE name = 'Nelnet Student Loans'").await;
     a.post_form(&format!("/settings/coverage/watch/{id}/remove"), &[]).await;
-    assert!(!a.get("/settings/coverage").await.body.contains(NOT_LINKED), "removed from the list");
+    assert!(!a.get("/settings/connections").await.body.contains(NOT_LINKED), "removed from the list");
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -1509,7 +1509,7 @@ async fn a_hidden_account_counts_toward_nothing_until_shown(db: PgPool) {
 #[sqlx::test(migrations = "./migrations")]
 async fn settings_pages_use_the_apps_sidebar_and_a_back_arrow(db: PgPool) {
     let a = signed_in_with_bank(db).await;
-    for page in ["/settings/connections", "/settings/coverage", "/settings/import", "/settings/export", "/settings/security"] {
+    for page in ["/settings/connections", "/settings/import", "/settings/export", "/settings/security"] {
         let r = a.get(page).await;
         assert_eq!(r.status, StatusCode::OK, "{page}");
         assert!(r.body.contains(r#"<div id="side-root" data-page="settings"></div>"#), "{page}: the React sidebar mounts here");

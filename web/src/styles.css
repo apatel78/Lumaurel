@@ -454,6 +454,9 @@ a.btn-outline:hover, a.btn-ghost:hover { color: var(--text); }
 .cat-link { cursor: pointer; }
 .cat-link a.t { display: block; color: var(--text); }
 .cat-link.paused a.t { color: var(--muted); }
+.kind-head { display: flex; align-items: center; gap: 8px; }
+.kind-head .count { min-width: 24px; padding: 1px 8px; border-radius: 999px; background: var(--chip); color: var(--text-2); font-size: 12px; font-weight: 600; text-align: center; font-variant-numeric: tabular-nums; }
+.kind-head .muted { margin-left: auto; font-size: 12px; }
 .cat-link:hover a.t { color: var(--accent); }
 .grip { border: 0; background: transparent; padding: 6px 2px; color: var(--muted); cursor: grab; touch-action: none; display: flex; flex: none; }
 .grip:hover { color: var(--text); }
