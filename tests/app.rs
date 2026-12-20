@@ -911,6 +911,10 @@ async fn rules_answer_the_react_app_in_json(db: PgPool) {
 #[sqlx::test(migrations = "./migrations")]
 async fn demo_mode_shows_only_made_up_data(db: PgPool) {
     let mut a = signed_in_with_bank(db.clone()).await;
+    // A run that failed leaves its demo database behind; don't let this one reuse it.
+    let name: String = a.scalar("SELECT left(current_database()::text, 58) || '_demo'").await;
+    let drop_demo = format!("DROP DATABASE IF EXISTS \"{name}\" WITH (FORCE)");
+    sqlx::query(&drop_demo).execute(&db).await.unwrap();
     // Something only the real data has, in every place a name can live.
     for sql in [
         "UPDATE accounts SET display_name = 'Zebra Secret Account'",
@@ -942,6 +946,19 @@ async fn demo_mode_shows_only_made_up_data(db: PgPool) {
     a.cookie = Some(real);
     assert!(!a.get("/settings/coverage").await.body.contains("Demo Only Bank"));
     assert!(a.get("/api/v1/transactions").await.body.contains("Zebra Secret"));
+    // Everything the pretend bank made is there, so it doesn't depend on the build day.
+    let tz = a.state.cfg.tz;
+    let date = lumaurel::demo::data_date(a.state.cfg.today());
+    let bank = FakeSimpleFin::new(date, lumaurel::demo::HISTORY_DAYS, tz);
+    let url = fake_simplefin::ACCESS_URL.replace("user:pass@", "") + "/accounts?pending=1";
+    let auth = vec![("Authorization".into(), "Basic dXNlcjpwYXNz".into())];
+    let body = bank.call("GET", &url, auth, None, std::time::Duration::from_secs(1)).await.unwrap().body;
+    let json: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let made: usize = json["accounts"].as_array().unwrap().iter().map(|x| x["transactions"].as_array().unwrap().len()).sum();
+    let demo = lumaurel::demo::Demo::new(&a.state);
+    demo.prepare().await.unwrap();
+    let stored: i64 = sqlx::query_scalar("SELECT count(*) FROM transactions").fetch_one(&demo.state().db).await.unwrap();
+    assert_eq!(stored, made as i64);
     // Old demo data is rebuilt from scratch.
     let demo = lumaurel::demo::Demo::new(&a.state);
     demo.prepare().await.unwrap();
@@ -952,8 +969,7 @@ async fn demo_mode_shows_only_made_up_data(db: PgPool) {
     let watched: i64 = sqlx::query_scalar("SELECT count(*) FROM watched_institutions").fetch_one(&again.state().db).await.unwrap();
     assert_eq!(watched, 0, "rebuilt");
     // The test database is dropped by sqlx; the demo one beside it is ours to remove.
-    let name: String = a.scalar("SELECT left(current_database()::text, 58) || '_demo'").await;
-    sqlx::query(&format!("DROP DATABASE IF EXISTS \"{name}\" WITH (FORCE)")).execute(&db).await.unwrap();
+    sqlx::query(&drop_demo).execute(&db).await.unwrap();
 }
 
 // ---- CSV import -----------------------------------------------------------------------

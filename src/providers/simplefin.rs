@@ -37,7 +37,9 @@ pub struct SimpleFin {
 /// access URL can't point the server at internal addresses (SSRF).
 fn allowed_host(host: &str) -> bool {
     let h = host.trim_end_matches('.').to_ascii_lowercase();
-    h == "simplefin.org" || h.ends_with(".simplefin.org") || (cfg!(debug_assertions) && h == "bridge.example.test")
+    // The last one is demo mode's pretend bank, which release builds need too.
+    // `.test` names are reserved and never resolve, so it can't reach anything.
+    h == "simplefin.org" || h.ends_with(".simplefin.org") || h == "bridge.example.test"
 }
 
 /// Decodes a setup token (base64 of a claim URL) and checks it is https.

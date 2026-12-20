@@ -14,7 +14,7 @@ use axum::extract::{ConnectInfo, Request, State};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum_extra::extract::CookieJar;
-use chrono::{NaiveDate, Utc};
+use chrono::{Datelike, NaiveDate, Utc};
 use chrono_tz::Tz;
 use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
@@ -29,8 +29,14 @@ use crate::sync::policy::Trigger;
 use crate::sync::runner::Runner;
 use crate::web::core::{AppError, DEMO_COOKIE};
 
-/// Building takes a while against a remote database, so the data is kept this long.
-const REBUILD_AFTER_DAYS: i64 = 7;
+/// Days of made-up history.
+pub const HISTORY_DAYS: i64 = 420;
+
+/// The day the made-up data runs up to: last Sunday. Every copy of the app builds the
+/// same data during a given week, whichever day it happens to build on.
+pub fn data_date(today: NaiveDate) -> NaiveDate {
+    today - chrono::Duration::days(i64::from(today.weekday().number_from_monday()))
+}
 
 /// The pretend bank's institutions under invented names (longest match first).
 const NAMES: [(&str, &str); 17] = [
@@ -58,8 +64,8 @@ struct DemoBank(Tz);
 #[async_trait::async_trait]
 impl Http for DemoBank {
     async fn call(&self, method: &str, url: &str, headers: Vec<(String, String)>, body: Option<String>, timeout: Duration) -> Result<BankResponse, ProviderError> {
-        // Built per call, so its dates always run up to today.
-        let bank = FakeSimpleFin::new(Utc::now().with_timezone(&self.0).date_naive(), 420, self.0);
+        let today = Utc::now().with_timezone(&self.0).date_naive();
+        let bank = FakeSimpleFin::new(data_date(today), HISTORY_DAYS, self.0);
         let mut res = bank.call(method, url, headers, body, timeout).await?;
         for (from, to) in NAMES {
             res.body = res.body.replace(from, to);
@@ -72,7 +78,7 @@ pub struct Demo {
     real: PgPool,
     name: String,
     state: AppState,
-    /// The day the demo data in use was built.
+    /// The `data_date` of the demo data in use.
     ready: tokio::sync::Mutex<Option<NaiveDate>>,
 }
 
@@ -114,10 +120,9 @@ impl Demo {
     }
 
     async fn build(&self) -> anyhow::Result<()> {
-        let today = self.state.cfg.today();
-        let fresh = |built: NaiveDate| (today - built).num_days() < REBUILD_AFTER_DAYS;
+        let date = data_date(self.state.cfg.today());
         let mut ready = self.ready.lock().await;
-        if ready.is_some_and(fresh) {
+        if *ready == Some(date) {
             return Ok(());
         }
         // One builder at a time, even across several running copies of the app.
@@ -142,7 +147,7 @@ impl Demo {
         } else {
             None
         };
-        let built = built.and_then(|d| d.parse().ok()).filter(|&d| fresh(d));
+        let built = built.and_then(|d| d.parse::<NaiveDate>().ok()).filter(|&d| d == date);
         if built.is_none() {
             sqlx::query("DROP SCHEMA public CASCADE").execute(&mut *tx).await?;
             sqlx::query("CREATE SCHEMA public").execute(&mut *tx).await?;
@@ -152,16 +157,12 @@ impl Demo {
         migrations.set_locking(false);
         migrations.run(&mut *tx).await?;
         tx.commit().await?;
-        let built = match built {
-            Some(d) => d,
-            None => {
-                self.fill(today).await?;
-                sqlx::query("INSERT INTO app_settings (key, value) VALUES ('demo_built', to_jsonb($1::text))").bind(today.to_string()).execute(db).await?;
-                today
-            }
-        };
+        if built.is_none() {
+            self.fill(date).await?;
+            sqlx::query("INSERT INTO app_settings (key, value) VALUES ('demo_built', to_jsonb($1::text))").bind(date.to_string()).execute(db).await?;
+        }
         lock.commit().await?;
-        *ready = Some(built);
+        *ready = Some(date);
         Ok(())
     }
 
@@ -170,7 +171,13 @@ impl Demo {
         crate::sync::connections::connect_simplefin(db, cfg, bank.as_ref(), &fake_simplefin::setup_token()).await.map_err(anyhow::Error::msg)?;
         let runner = Runner::new(db.clone(), cfg.clone(), bank.clone());
         runner.run(Trigger::Manual).await?;
+        // Only while history is still downloading: a backfill started afresh re-reads
+        // recent days without pending charges, which would remove them.
         for _ in 0..3 {
+            let running: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM app_settings WHERE key LIKE 'backfill:%' AND value ->> 'status' = 'running')").fetch_one(db).await?;
+            if !running {
+                break;
+            }
             runner.run(Trigger::Backfill).await?;
         }
         // Accounts entered by hand: a student loan and an HSA.
@@ -240,11 +247,12 @@ pub async fn switch(State((demo, app)): State<(Arc<Demo>, Router)>, req: Request
 pub async fn sample_extras(db: &sqlx::PgPool, today: chrono::NaiveDate) -> anyhow::Result<()> {
     use chrono::Duration;
     let mut tx = db.begin().await?;
-    for (name, from, to, note, like) in [
-        ("Austin long weekend", 47, 43, "Flew in Friday, BBQ every day.", "(DELTA AIR LINES 0062|HOTEL ZAZA|LYFT|FRANKLIN|ROSE ROOM|SOUTH CONGRESS)"),
-        ("New York visit", 118, 115, "", "(JETBLUE|MTA\\*NYCT|JOE'S PIZZA|MET MUSEUM|KATZ)"),
-    ] {
-        let (start, end) = (today - Duration::days(from), today - Duration::days(to));
+    for ((name, month, day, length), (note, like)) in fake_simplefin::TRIPS.into_iter().zip([
+        ("Flew in Friday, BBQ every day.", "(DELTA AIR LINES 0062|HOTEL ZAZA|LYFT|FRANKLIN|ROSE ROOM|SOUTH CONGRESS)"),
+        ("", "(JETBLUE|MTA\\*NYCT|JOE'S PIZZA|MET MUSEUM|KATZ)"),
+    ]) {
+        let start = fake_simplefin::trip_start(today, month, day, length);
+        let end = start + Duration::days(length);
         let id: i64 = match sqlx::query_scalar::<_, i64>("SELECT id FROM trips WHERE name = $1").bind(name).fetch_optional(&mut *tx).await? {
             Some(id) => id,
             None => {
@@ -374,4 +382,17 @@ async fn demo_history(tx: &mut sqlx::PgConnection, today: chrono::NaiveDate) -> 
         .await?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn demo_data_is_the_same_all_week() {
+        let day = |d| NaiveDate::from_ymd_opt(2026, 12, d).unwrap();
+        // Monday the 14th to Sunday the 20th all show data up to Sunday the 13th.
+        assert!((14..=20).all(|d| data_date(day(d)) == day(13)));
+        assert_eq!(data_date(day(21)), day(20));
+    }
 }

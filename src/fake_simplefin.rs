@@ -72,6 +72,17 @@ impl Rng {
     }
 }
 
+/// The sample trips: name, month and first day, and how many days after that they end.
+/// They're on fixed calendar dates, so they don't move as the demo moves forward.
+pub const TRIPS: [(&str, u32, u32, i64); 2] = [("Austin long weekend", 11, 6, 4), ("New York visit", 8, 21, 3)];
+
+/// The first day of the latest such trip that had ended by `today`.
+pub fn trip_start(today: NaiveDate, month: u32, day: u32, length: i64) -> NaiveDate {
+    let on = |year| NaiveDate::from_ymd_opt(year, month, day).expect("a real date");
+    let this_year = on(today.year());
+    if this_year + Days::days(length) <= today { this_year } else { on(today.year() - 1) }
+}
+
 pub struct FakeSimpleFin {
     accounts: Vec<Value>,
     txns: HashMap<String, Vec<Value>>,
@@ -90,7 +101,6 @@ impl FakeSimpleFin {
 
     fn build(&mut self, today: NaiveDate, days: i64, tz: Tz, seed: u64) {
         let epoch = |d: NaiveDate| tz.from_local_datetime(&d.and_hms_opt(12, 0, 0).unwrap()).earliest().unwrap().timestamp();
-        let mut rng = Rng(seed);
         // Ids come from the date, text and amount (not a running count), so loading
         // the demo again on a later day doesn't create duplicates.
         let mut seen: HashMap<String, u32> = HashMap::new();
@@ -107,8 +117,11 @@ impl FakeSimpleFin {
         let card_keys = ["discover", "capone", "usbank", "rhcard"];
         let mut cards: HashMap<&str, Vec<Value>> = card_keys.iter().map(|k| (*k, vec![])).collect();
         let mut savings = vec![];
+        let mut fidelity_txns = vec![];
         let mut d = start;
         while d <= today {
+            // Seeded by the date, so a given day has the same charges whenever it's built.
+            let mut rng = Rng((seed << 32) ^ d.num_days_from_ce() as u64);
             // Paycheck on the 1st and 15th, rent on the 1st, utilities monthly.
             if d.day() == 1 || d.day() == 15 {
                 checking.push(txn(d, 312_540, "ACME CORP PAYROLL PPD ID 1234", false));
@@ -127,13 +140,17 @@ impl FakeSimpleFin {
                 checking.push(txn(d, -50_000, "WEALTHFRONT EDI TRANSFER", false));
                 savings.push(txn(d, 50_000, "TRANSFER FROM CHASE CHECKING", false));
             }
+            if d.month() == 11 && d.day() == 3 {
+                fidelity_txns.push(txn(d, 100_000, "ELECTRONIC FUNDS TRANSFER RCVD", false));
+            }
             for _ in 0..rng.range(0, 2) {
                 let (name, lo, hi) = CARD_MERCHANTS[rng.range(0, CARD_MERCHANTS.len() as i64 - 1) as usize];
                 if name.starts_with("DELTA") && rng.float() > 0.05 {
                     continue;
                 }
                 let key = card_keys[rng.range(0, 3) as usize];
-                let pending = d > today - Days::days(2) && rng.float() < 0.5;
+                // Drawn for every charge, so a day's numbers don't change once it isn't recent.
+                let pending = rng.float() < 0.5 && d > today - Days::days(2);
                 let amount = rng.range(lo, hi);
                 cards.get_mut(key).unwrap().push(txn(d, -amount, name, pending));
             }
@@ -151,23 +168,34 @@ impl FakeSimpleFin {
             d += Days::days(1);
         }
         // Two trips worth grouping: a long weekend in Austin and a New York visit.
-        for (offset, cents, desc) in [
-            (47, -38_640, "DELTA AIR LINES 0062"),
-            (45, -61_212, "HOTEL ZAZA AUSTIN"),
-            (45, -2_480, "LYFT *RIDE SAT 4PM"),
-            (44, -7_315, "FRANKLIN BARBECUE"),
-            (44, -4_650, "ROSE ROOM AUSTIN"),
-            (43, -2_120, "LYFT *RIDE SUN 11AM"),
-            (43, -3_890, "SOUTH CONGRESS BOOKS"),
-            (118, -27_420, "JETBLUE AIRWAYS"),
-            (117, -1_300, "MTA*NYCT PAYGO"),
-            (116, -9_860, "JOE'S PIZZA BROADWAY"),
-            (116, -14_500, "MET MUSEUM ADMISSION"),
-            (115, -11_240, "KATZ'S DELICATESSEN"),
-        ] {
-            cards.get_mut("discover").unwrap().push(txn(today - Days::days(offset), cents, desc, false));
+        let charges: [&[(i64, i64, &str)]; 2] = [
+            &[
+                (0, -38_640, "DELTA AIR LINES 0062"),
+                (2, -61_212, "HOTEL ZAZA AUSTIN"),
+                (2, -2_480, "LYFT *RIDE SAT 4PM"),
+                (3, -7_315, "FRANKLIN BARBECUE"),
+                (3, -4_650, "ROSE ROOM AUSTIN"),
+                (4, -2_120, "LYFT *RIDE SUN 11AM"),
+                (4, -3_890, "SOUTH CONGRESS BOOKS"),
+            ],
+            &[
+                (0, -27_420, "JETBLUE AIRWAYS"),
+                (1, -1_300, "MTA*NYCT PAYGO"),
+                (2, -9_860, "JOE'S PIZZA BROADWAY"),
+                (2, -14_500, "MET MUSEUM ADMISSION"),
+                (3, -11_240, "KATZ'S DELICATESSEN"),
+            ],
+        ];
+        for ((_, month, day, length), trip) in TRIPS.into_iter().zip(charges) {
+            // Every time it happened within the history, so an older one never disappears early.
+            let mut first = trip_start(today, month, day, length);
+            while first >= start {
+                for (after, cents, desc) in trip {
+                    cards.get_mut("discover").unwrap().push(txn(first + Days::days(*after), *cents, desc, false));
+                }
+                first = first.with_year(first.year() - 1).expect("a real date");
+            }
         }
-        let fidelity_txns = vec![txn(today - Days::days(40), 100_000, "ELECTRONIC FUNDS TRANSFER RCVD", false)];
         let holding = |id: &str, symbol: Option<&str>, desc: &str, shares: f64, price: f64, cost: f64| {
             json!({ "id": id, "symbol": symbol, "description": desc, "shares": shares.to_string(),
                     "market_value": format!("{:.2}", shares * price), "cost_basis": format!("{cost:.2}"), "currency": "USD" })
@@ -286,5 +314,33 @@ impl Http for FakeSimpleFin {
         let finish = q.get("end-date").and_then(|v| v.parse().ok()).unwrap_or(i64::MAX);
         let body = self.payload(start, finish, q.get("balances-only").map(String::as_str) == Some("1"), q.get("pending").map(String::as_str) == Some("1"));
         Ok(Response { status: 200, body: body.to_string() })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every posted charge dated between `from` and `to`.
+    fn between(today: NaiveDate, from: NaiveDate, to: NaiveDate) -> Vec<String> {
+        let bank = FakeSimpleFin::new(today, 420, chrono_tz::UTC);
+        let noon = |d: NaiveDate| d.and_hms_opt(12, 0, 0).unwrap().and_utc().timestamp();
+        let mut out: Vec<String> = bank
+            .txns
+            .iter()
+            .flat_map(|(account, txns)| txns.iter().map(move |t| (account, t)))
+            .filter(|(_, t)| (noon(from)..=noon(to)).contains(&t["transacted_at"].as_i64().unwrap()))
+            .map(|(account, t)| format!("{account} {} {}", t["id"], t["amount"]))
+            .collect();
+        out.sort();
+        out
+    }
+
+    #[test]
+    fn a_date_has_the_same_charges_whenever_it_is_built() {
+        let day = |y, m, d| NaiveDate::from_ymd_opt(y, m, d).unwrap();
+        let (now, later) = (day(2026, 12, 13), day(2027, 2, 14));
+        let (from, to) = (day(2026, 2, 1), now);
+        assert_eq!(between(now, from, to), between(later, from, to));
     }
 }
