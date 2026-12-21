@@ -489,8 +489,8 @@ export function RecurringPage({ o, version, run }: PageProps) {
           <span className="sub">{sum.next ? `${sum.next.name} · ${longDate(sum.next.date)}` : data.suggestions.length ? `${data.suggestions.length} to confirm below` : "No bills yet"}</span>
         </div>
         <div className="kpi">
-          <span className="label">{view === "month" ? "Per month" : "Per year"}</span>
-          <span className="value num">{dollars(totals.out)}</span>
+          <span className="label">{view === "month" ? "Net per month" : "Net per year"}</span>
+          <span className={`value num ${totals.in - totals.out > 0 ? "good" : ""}`}>{signed(totals.in - totals.out, money)}</span>
           <span className="sub">
             {totals.in ? `${dollars(totals.in)} in · ` : ""}
             {dollars(totals.out)} out
