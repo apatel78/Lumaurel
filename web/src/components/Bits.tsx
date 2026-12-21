@@ -129,3 +129,12 @@ export function Chips<T extends string>({ value, options, onChange, label }: { v
     </div>
   )
 }
+
+/** Marks a charge the bank hasn't settled yet: it can still change amount or disappear. */
+export function PendingTag({ pending }: { pending: boolean }) {
+  return pending ? (
+    <span className="pending-tag warn-tag" title="Not settled yet. The amount can still change">
+      Pending
+    </span>
+  ) : null
+}

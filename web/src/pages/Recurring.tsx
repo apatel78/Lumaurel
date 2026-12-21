@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react"
 import { CategoryMark } from "../components/CategoryMark"
-import { api, type Category, type RecurringItem, type RecurringPage as Data, type Suggestion } from "../api"
+import { api, type Category, type HysaRow, type RecurringItem, type RecurringPage as Data, type Suggestion } from "../api"
 import { CADENCE_LABEL, dollars, longDate, money, signed, toInput } from "../format"
 import { BackLink, Chips, useReturnFocus } from "../components/Bits"
 import { confirmDialog } from "../confirm"
@@ -15,6 +15,10 @@ interface Draft {
   category_id: string
   active: boolean
   payee?: string
+  /** Follows what really posts (a loan payment), like a merchant bill does. */
+  followsActual?: boolean
+  /** Interest items only: the account's APY as typed (blank follows the automatic rate). */
+  apy?: string
 }
 
 const draftOf = (x: { name: string; amount_cents: number; cadence: string; next_date: string; category_id: number | null; active?: boolean; payee?: string }): Draft => ({
@@ -28,10 +32,13 @@ const draftOf = (x: { name: string; amount_cents: number; cadence: string; next_
   payee: x.payee,
 })
 
-function RecurringForm({ draft, cats, cadences, submit, onSave, onCancel }: { draft: Draft; cats: Category[]; cadences: Data["cadences"]; submit: string; onSave: (d: Draft) => Promise<boolean>; onCancel: () => void }) {
+function RecurringForm({ draft, cats, cadences, submit, onSave, onCancel, interest }: { draft: Draft; cats: Category[]; cadences: Data["cadences"]; submit: string; onSave: (d: Draft) => Promise<boolean>; onCancel: () => void; interest?: HysaRow }) {
   useReturnFocus()
   const [d, setD] = useState(draft)
   const set = (k: keyof Draft) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => setD({ ...d, [k]: e.target.value })
+  // A bill files under spending categories, a deposit under income ones (an already-saved odd one stays until you change it).
+  const kind = d.direction === "in" ? "income" : "expense"
+  const choices = cats.filter((c) => c.kind === kind || String(c.id) === d.category_id)
   return (
     <form
       className="form-grid"
@@ -45,6 +52,7 @@ function RecurringForm({ draft, cats, cadences, submit, onSave, onCancel }: { dr
         Name
         <input className="input" autoFocus required maxLength={100} value={d.name} onChange={set("name")} />
       </label>
+      {!interest && (
       <div className="field-block wide">
         <span>Is it a bill or a deposit?</span>
         <Chips
@@ -54,36 +62,69 @@ function RecurringForm({ draft, cats, cadences, submit, onSave, onCancel }: { dr
             { key: "out", label: "Bill (money out)" },
             { key: "in", label: "Deposit (money in)" },
           ]}
-          onChange={(k) => setD({ ...d, direction: k })}
+          onChange={(k) => {
+            const want = k === "in" ? "income" : "expense"
+            const keep = cats.find((c) => String(c.id) === d.category_id)?.kind === want
+            setD({ ...d, direction: k, category_id: keep ? d.category_id : "" })
+          }}
         />
       </div>
+      )}
+      {interest ? (
+        <div className="field-block wide">
+          <span>APY</span>
+          <div className="rate-form">
+            <span className="rate-box">
+              <input
+                className="input"
+                inputMode="decimal"
+                maxLength={6}
+                aria-label="APY percent"
+                placeholder={interest.apy ? interest.apy.percent.toFixed(2) : "3.80"}
+                value={d.apy ?? ""}
+                onChange={(e) => setD({ ...d, apy: e.target.value.replace(/[^0-9.]/g, "").replace(/^(\d*\.?\d{0,2}).*$/, "$1") })}
+              />
+              <span aria-hidden="true">%</span>
+            </span>
+          </div>
+          <span className="muted">Leave it blank to use the automatic rate.</span>
+        </div>
+      ) : (
       <label>
         Amount
         <input className="input" required inputMode="decimal" placeholder="15.49" value={d.amount} onChange={set("amount")} />
+        {(draft.payee || draft.followsActual) && <span className="muted">Replaced by the real amount whenever a charge posts</span>}
       </label>
-      <div className="field-block wide">
-        <span>Repeats</span>
-        <Chips label="How often it repeats" value={d.cadence} options={cadences} onChange={(k) => setD({ ...d, cadence: k })} />
-      </div>
-      <label>
-        Next date
-        <input className="input" type="date" required value={d.next_date} onChange={set("next_date")} />
-      </label>
+      )}
+      {!interest && (
+        <>
+          <div className="field-block wide">
+            <span>Repeats</span>
+            <Chips label="How often it repeats" value={d.cadence} options={cadences} onChange={(k) => setD({ ...d, cadence: k })} />
+          </div>
+          <label>
+            Next date
+            <input className="input" type="date" required value={d.next_date} onChange={set("next_date")} />
+          </label>
+        </>
+      )}
       <label>
         Category
         <select className="select" value={d.category_id} onChange={set("category_id")}>
           <option value="">None</option>
-          {cats.map((c) => (
+          {choices.map((c) => (
             <option key={c.id} value={c.id}>
               {c.name}
             </option>
           ))}
         </select>
       </label>
-      <label className="check" style={{ alignSelf: "end" }}>
-        <input type="checkbox" checked={d.active} onChange={(e) => setD({ ...d, active: e.target.checked })} />
-        Show in Upcoming
-      </label>
+      {!interest && (
+        <label className="check" style={{ alignSelf: "end" }}>
+          <input type="checkbox" checked={d.active} onChange={(e) => setD({ ...d, active: e.target.checked })} />
+          Show in Upcoming
+        </label>
+      )}
       <div className="btn-row wide">
         <button className="btn-accent">{submit}</button>
         <button type="button" className="btn-ghost" onClick={onCancel}>
@@ -94,11 +135,170 @@ function RecurringForm({ draft, cats, cadences, submit, onSave, onCancel }: { dr
   )
 }
 
+/** A month of interest on a balance at a yearly rate (APY, compounding). */
+const monthlyInterest = (balance: number | null, apy: number) => (balance && balance > 0 && apy > 0 ? Math.round(balance * ((1 + apy / 100) ** (1 / 12) - 1)) : 0)
+
+/** Track a savings account's interest: no amount to type, just the account and (if you want) your own APY. */
+function InterestForm({ accounts, today, onSave, onCancel }: { accounts: HysaRow[]; today: string; onSave: (f: { account_id: string; apy: string; next_date: string }) => Promise<boolean>; onCancel: () => void }) {
+  useReturnFocus()
+  const [id, setId] = useState(accounts[0]?.id ?? "")
+  const acct = accounts.find((a) => a.id === id)
+  const auto = acct?.apy ? String(acct.apy.percent) : ""
+  const [apy, setApy] = useState<string | null>(null)
+  const [date, setDate] = useState("")
+  const shown = apy ?? auto
+  const rate = Number(shown) || 0
+  return (
+    <form
+      className="form-grid"
+      onKeyDown={(e) => e.key === "Escape" && onCancel()}
+      onSubmit={async (e) => {
+        e.preventDefault()
+        // Only your own rate is sent; left alone it follows the account's rate on every sync.
+        await onSave({ account_id: id, apy: apy !== null && apy !== auto ? apy : "", next_date: date })
+      }}
+    >
+      <label className="wide">
+        Savings account
+        <select className="select" value={id} onChange={(e) => { setId(e.target.value); setApy(null) }}>
+          {accounts.map((a) => (
+            <option key={a.id} value={a.id}>
+              {a.name} · {a.institution}
+            </option>
+          ))}
+        </select>
+      </label>
+      <label>
+        APY %
+        <input className="input" inputMode="decimal" maxLength={6} placeholder="3.80" value={shown} onChange={(e) => setApy(e.target.value.replace(/[^0-9.]/g, "").replace(/^(\d*\.?\d{0,2}).*$/, "$1"))} />
+      </label>
+      <label>
+        Next interest date <span className="muted">(optional)</span>
+        <input className="input" type="date" min={today} value={date} onChange={(e) => setDate(e.target.value)} />
+      </label>
+      <div className="hint wide">
+        {rate > 0 ? (
+          <>
+            About <b>{money(monthlyInterest(acct?.balance_cents ?? null, rate))}</b> a month at {rate.toFixed(2)}% on {acct?.balance_cents == null ? "its balance" : money(acct.balance_cents)}.{" "}
+          </>
+        ) : (
+          "No APY found yet, so type one. "
+        )}
+        {apy === null || apy === auto ? (acct?.apy ? `The rate is ${acct.apy.note.toLowerCase()}.` : "") : "This rate is yours."}
+      </div>
+      <div className="btn-row wide">
+        <button className="btn-accent" disabled={!id || rate <= 0}>
+          Track interest
+        </button>
+        <button type="button" className="btn-ghost" onClick={onCancel}>
+          Cancel
+        </button>
+      </div>
+    </form>
+  )
+}
+
+/** Share one loan payment between loans of your choosing: add or remove loans, set each share, or give one the rest. */
+function SplitEditor({ item, loans, run, onDone }: { item: RecurringItem; loans: Data["loans"]; run: PageProps["run"]; onDone: () => void }) {
+  const total = Math.abs(item.amount_cents)
+  type Row = { account_id: string; amount: string }
+  const [rows, setRows] = useState<Row[]>(() => {
+    // Start from what the servicer's own rows say; the one loan left without a figure gets what remains.
+    const active = loans.filter((l) => l.active)
+    const start = (active.length ? active : loans).slice(0, 6)
+    const given = start.reduce((n, l) => n + (l.due_cents ?? 0), 0)
+    const without = start.filter((l) => !l.due_cents)
+    return start.map((l) => ({
+      account_id: l.id,
+      amount: l.due_cents ? toInput(l.due_cents) : without.length === 1 && given > 0 && given < total ? toInput(total - given) : "",
+    }))
+  })
+  const cents = (v: string) => Math.round(parseFloat(v) * 100) || 0
+  const sum = rows.reduce((n, r) => n + cents(r.amount), 0)
+  const left = total - sum
+  const unused = loans.filter((l) => !rows.some((r) => r.account_id === l.id))
+  const set = (i: number, patch: Partial<Row>) => setRows((rs) => rs.map((r, j) => (j === i ? { ...r, ...patch } : r)))
+  const ok = rows.length >= 2 && left === 0 && rows.every((r) => cents(r.amount) > 0)
+  return (
+    <div className="split-form" onKeyDown={(e) => e.key === "Escape" && onDone()}>
+      <div className="t">Split {money(total)} between your loans</div>
+      <div className="muted" style={{ fontSize: 13 }}>
+        Add the loans this payment covers, remove the ones it doesn't, and set each share. The shares have to add up to the payment.
+      </div>
+      <ul className="rec-list">
+        {rows.map((r, i) => {
+          const loan = loans.find((l) => l.id === r.account_id)
+          return (
+            <li key={r.account_id} className="split-line">
+              <div className="split-top">
+                <select className="select" aria-label="Loan" value={r.account_id} onChange={(e) => set(i, { account_id: e.target.value })}>
+                  {[loan, ...unused].filter((l): l is Data["loans"][number] => !!l).map((l) => (
+                    <option key={l.id} value={l.id}>
+                      {l.name}
+                    </option>
+                  ))}
+                </select>
+                <span className="s">{loan?.active ? `${money(loan.balance_cents ?? 0)} owed` : "Nothing owed"}</span>
+              </div>
+              <div className="split-bottom">
+              <span className="rate-box">
+                <span aria-hidden="true">$</span>
+                <input
+                  className="input"
+                  inputMode="decimal"
+                  placeholder="0.00"
+                  aria-label={`Share for ${loan?.name ?? "loan"}`}
+                  value={r.amount}
+                  onChange={(e) => set(i, { amount: e.target.value.replace(/[^0-9.]/g, "").replace(/^(\d*\.?\d{0,2}).*$/, "$1") })}
+                />
+              </span>
+              {left > 0 && (
+                <button type="button" className="btn-ghost" onClick={() => set(i, { amount: toInput(cents(r.amount) + left) })}>
+                  Use the rest
+                </button>
+              )}
+              <button type="button" className="btn-ghost bad" aria-label={`Remove ${loan?.name ?? "loan"}`} onClick={() => setRows((rs) => rs.filter((_, j) => j !== i))}>
+                Remove
+              </button>
+              </div>
+            </li>
+          )
+        })}
+      </ul>
+      <div className="btn-row">
+        {unused.length > 0 && (
+          <button type="button" className="btn-outline" onClick={() => setRows((rs) => [...rs, { account_id: (unused.find((l) => l.active) ?? unused[0]).id, amount: "" }])}>
+            Add a loan
+          </button>
+        )}
+        <span className={`hint ${left === 0 ? "" : "bad"}`}>{left === 0 ? "The shares add up." : left > 0 ? `${money(left)} still to assign` : `${money(-left)} too much`}</span>
+      </div>
+      <div className="btn-row">
+        <button
+          type="button"
+          className="btn-accent"
+          disabled={!ok}
+          onClick={async () => {
+            if (await run(api.splitRecurring(item.id, rows.map((r) => ({ account_id: r.account_id, amount: r.amount }))))) onDone()
+          }}
+        >
+          Split it
+        </button>
+        <button type="button" className="btn-ghost" onClick={onDone}>
+          Cancel
+        </button>
+      </div>
+    </div>
+  )
+}
+
 const SORTS = [
   ["next", "Next due"],
   ["name", "A to Z"],
   ["high", "Highest to lowest"],
   ["low", "Lowest to highest"],
+  ["category", "Category"],
+  ["type", "Type"],
 ] as const
 type Sort = (typeof SORTS)[number][0]
 const savedSort = (): Sort => {
@@ -121,7 +321,8 @@ const perYear = (i: RecurringItem) => Math.abs(i.amount_cents) * (YEAR_TIMES[i.c
 
 export function RecurringPage({ o, version, run }: PageProps) {
   const [data, setData] = useState<Data | null>(null)
-  const [editing, setEditing] = useState<number | "new" | null>(null)
+  const [editing, setEditing] = useState<number | "new" | "interest" | null>(null)
+  const [splitting, setSplitting] = useState<number | null>(null)
   const [tracking, setTracking] = useState<Suggestion | null>(null)
   const [sort, setSort] = useState<Sort>(savedSort)
   const [view, setView] = useState<View>(savedView)
@@ -139,23 +340,66 @@ export function RecurringPage({ o, version, run }: PageProps) {
     return ok
   }
   const sum = data.summary
+  // Per month when you're viewing per month; otherwise (each charge or per year) the year.
+  const active = data.items.filter((i) => i.active)
+  const totals =
+    view === "month"
+      ? { in: active.filter((i) => i.monthly_cents > 0).reduce((n, i) => n + i.monthly_cents, 0), out: -active.filter((i) => i.monthly_cents < 0).reduce((n, i) => n + i.monthly_cents, 0) }
+      : { in: sum.year_in_cents, out: sum.year_out_cents }
+  const cat = (id: number | null) => o.categories.find((c) => c.id === id)
   const order: Record<Sort, (a: RecurringItem, b: RecurringItem) => number> = {
     next: (a, b) => a.next_date.localeCompare(b.next_date),
     name: (a, b) => a.name.localeCompare(b.name),
     // By the amount on screen: each charge, per month or per year.
     high: (a, b) => Math.abs(shownCents(b)) - Math.abs(shownCents(a)),
     low: (a, b) => Math.abs(shownCents(a)) - Math.abs(shownCents(b)),
+    // Categories A to Z, those without one last.
+    category: (a, b) => {
+      const x = cat(a.category_id)?.name
+      const y = cat(b.category_id)?.name
+      return x && y ? x.localeCompare(y) : x ? -1 : y ? 1 : 0
+    },
+    // Bills (money out) first, then income; soonest first within each.
+    type: (a, b) => Number(a.amount_cents > 0) - Number(b.amount_cents > 0) || a.next_date.localeCompare(b.next_date),
   }
   // The amount each row shows: one charge, or what it comes to a month or a year.
   const shownCents = (i: RecurringItem) => (view === "month" ? i.monthly_cents : view === "year" ? Math.sign(i.amount_cents) * perYear(i) : i.amount_cents)
   // Paused ones always go last.
   const sorted = [...data.items].sort((a, b) => Number(b.active) - Number(a.active) || order[sort](a, b) || a.name.localeCompare(b.name))
-  const cat = (id: number | null) => o.categories.find((c) => c.id === id)
 
   const row = (i: RecurringItem) =>
-    editing === i.id ? (
+    editing === i.id && i.interest ? (
       <li key={i.id} className="rec-edit">
-        <RecurringForm draft={draftOf(i)} cats={cats} cadences={data.cadences} submit="Save" onSave={save(i.id)} onCancel={() => setEditing(null)} />
+        <RecurringForm
+          draft={{ ...draftOf(i), apy: i.interest.apy?.source === "yours" ? String(i.interest.apy.percent) : "" }}
+          interest={i.interest}
+          cats={cats}
+          cadences={data.cadences}
+          submit="Save"
+          onSave={async (d) => {
+            const before = i.interest!.apy?.source === "yours" ? String(i.interest!.apy.percent) : ""
+            const ok = await run(api.saveRecurring(i.id, { ...d, active: d.active }))
+            if (ok && (d.apy ?? "") !== before) await run(api.saveApy(i.interest!.id, d.apy ?? ""))
+            if (ok) setEditing(null)
+            return ok
+          }}
+          onCancel={() => setEditing(null)}
+        />
+      </li>
+    ) : editing === i.id ? (
+      <li key={i.id} className="rec-edit">
+        <RecurringForm draft={{ ...draftOf(i), followsActual: i.loan }} cats={cats} cadences={data.cadences} submit="Save" onSave={save(i.id)} onCancel={() => setEditing(null)} />
+        {i.splittable && (
+          <div className="split-section">
+            {splitting === i.id ? (
+              <SplitEditor item={i} loans={data.loans} run={run} onDone={() => setSplitting(null)} />
+            ) : (
+              <button type="button" className="btn-outline" onClick={() => setSplitting(i.id)}>
+                Split between loans…
+              </button>
+            )}
+          </div>
+        )}
       </li>
     ) : (
       <li key={i.id} className={`rec ${i.active ? "" : "paused"}`}>
@@ -163,12 +407,12 @@ export function RecurringPage({ o, version, run }: PageProps) {
         <div className="grow">
           <div className="t">{i.name}</div>
           <div className="s">
-            {CADENCE_LABEL[i.cadence] ?? i.cadence} · {cat(i.category_id)?.name ?? "No category"}
+            {i.interest ? `Monthly · ${i.interest.apy ? `${i.interest.apy.percent.toFixed(2)}% APY${i.interest.apy.source === "estimated" ? " (est.)" : ""}` : "No APY"}` : `${CADENCE_LABEL[i.cadence] ?? i.cadence} · ${cat(i.category_id)?.name ?? "No category"}`}
             {i.active ? ` · Next ${longDate(i.next_date)}` : " · Paused"}
-            {i.last_seen && ` · Last seen ${longDate(i.last_seen)}`}
           </div>
         </div>
         <div className={`num amt ${i.amount_cents > 0 ? "good" : ""}`}>
+          {i.interest && "≈ "}
           {signed(shownCents(i), money)}
           {view !== "charge" && <span className="unit">{UNIT[view]}</span>}
         </div>
@@ -194,11 +438,31 @@ export function RecurringPage({ o, version, run }: PageProps) {
           <h1>Recurring</h1>
         </div>
         <div className="head-right">
+          {data.hysa.some((h) => !h.tracked) && (
+            <button className="btn-outline" onClick={() => setEditing("interest")}>
+              Add HYSA interest
+            </button>
+          )}
           <button className="btn-accent" onClick={() => setEditing("new")}>
             Add recurring
           </button>
         </div>
       </header>
+      {editing === "interest" && (
+        <section className="card">
+          <h2>Track savings interest</h2>
+          <InterestForm
+            accounts={data.hysa.filter((h) => !h.tracked)}
+            today={o.today}
+            onSave={async (f) => {
+              const ok = await run(api.addInterest(f))
+              if (ok) setEditing(null)
+              return ok
+            }}
+            onCancel={() => setEditing(null)}
+          />
+        </section>
+      )}
       {editing === "new" && (
         <section className="card">
           <h2>New recurring item</h2>
@@ -225,10 +489,11 @@ export function RecurringPage({ o, version, run }: PageProps) {
           <span className="sub">{sum.next ? `${sum.next.name} · ${longDate(sum.next.date)}` : data.suggestions.length ? `${data.suggestions.length} to confirm below` : "No bills yet"}</span>
         </div>
         <div className="kpi">
-          <span className="label">Per year</span>
-          <span className="value num">{dollars(sum.year_out_cents)}</span>
+          <span className="label">{view === "month" ? "Per month" : "Per year"}</span>
+          <span className="value num">{dollars(totals.out)}</span>
           <span className="sub">
-            {sum.year_in_cents ? `${dollars(sum.year_in_cents)} in · ` : ""}about {dollars(Math.round(sum.year_out_cents / 12))} a month in bills
+            {totals.in ? `${dollars(totals.in)} in · ` : ""}
+            {dollars(totals.out)} out
           </span>
         </div>
       </div>

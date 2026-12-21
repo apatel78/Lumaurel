@@ -2,7 +2,7 @@ import { useEffect, useState, type ReactNode } from "react"
 import { api, type AccountFull, type AccountPage as One, type AccountsPage as Data, type LoanTerms, type Apy } from "../api"
 import { cap, dollars, longDate, money, shortDate, signed, toInput } from "../format"
 import { AreaChart } from "../components/Charts"
-import { Chips, Failed, Loading, PageHead, Stat, useReturnFocus } from "../components/Bits"
+import { Chips, Failed, Loading, PageHead, PendingTag, Stat, useReturnFocus } from "../components/Bits"
 import { CategoryPill } from "../components/Transactions"
 import { RowPanel } from "../components/TxnPanel"
 import { Holdings, payoffLine } from "./Investments"
@@ -711,13 +711,14 @@ export function AccountPage({ id, o, version, run }: PageProps & { id: string })
         <table className="tx tx-mini">
           <tbody>
             {d.recent.map((t) => (
-              <tr key={t.id} onClick={() => setOpenId(t.id)}>
+              <tr key={t.id} className={t.pending ? "is-pending" : undefined} onClick={() => setOpenId(t.id)}>
                 <td className="muted" style={{ width: 80 }}>
                   {cap(shortDate(t.date))}
                 </td>
                 <td>
                   <div className="merchant">
                     <button className="link-btn">{t.title}</button>
+                    <PendingTag pending={t.pending} />
                   </div>
                   <div className="raw">{t.description}</div>
                 </td>

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react"
 import { api, type Category, type Trip, type Txn } from "../api"
+import { PendingTag } from "./Bits"
 import { cap, longDate, money, signed, looksLikeCardPayment } from "../format"
 import { SplitEditor } from "./SplitEditor"
 import { CategorySelect } from "./Transactions"
@@ -104,7 +105,10 @@ export function TxnPanel({ t, categories, trips, onClose, run }: Props) {
             <div className="muted" style={{ fontSize: 12 }}>
               {cap(longDate(t.date))} · {t.institution ? `${t.institution} · ` : ""}{t.account}
             </div>
-            <h2>{t.title}</h2>
+            <h2>
+              {t.title}
+              <PendingTag pending={t.pending} />
+            </h2>
           </div>
           <button className="icon-btn" aria-label="Close" onClick={onClose}>
             ✕

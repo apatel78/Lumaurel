@@ -332,21 +332,17 @@ pub async fn rename(State(st): State<AppState>, Path(id): Path<Uuid>, Form(p): P
 pub async fn recurring_list(State(st): State<AppState>, ctx: Ctx) -> Res {
     let mut conn = st.db.acquire().await?;
     let today = ctx.today;
+    recurring::refresh_amounts(&mut conn, today).await?;
     let items = recurring::items(&mut conn).await?;
     let detected = recurring::detect(&mut conn, today).await?;
     let known: std::collections::HashSet<&str> = items.iter().map(|i| i.payee_normalized.as_str()).collect();
-    let last_seen: Vec<(String, NaiveDate)> = sqlx::query_as(
-        "SELECT payee_normalized, max(posted_date) FROM transactions WHERE payee_normalized = ANY($1) GROUP BY 1",
-    )
-    .bind(items.iter().map(|i| i.payee_normalized.clone()).collect::<Vec<_>>())
-    .fetch_all(&mut *conn)
-    .await?;
+    let last_seen = recurring::last_seen(&mut conn, &items).await?;
     // The top of the page: what's due soon, what's next, and the year (yearly items counted once).
     let horizon = today + Duration::days(30);
     let (mut due_out, mut due_in, mut year_out, mut year_in) = (0i64, 0i64, 0i64, 0i64);
     let mut next_bill: Option<(NaiveDate, &recurring::Item)> = None;
     for i in items.iter().filter(|i| i.active && !i.hidden) {
-        let seen = last_seen.iter().find(|l| l.0 == i.payee_normalized).map(|l| l.1);
+        let seen = last_seen.get(&i.id).copied();
         let due = recurring::due_between(&i.cadence, i.next_date, today, horizon, seen).len() as i64 * i.amount_cents;
         let year = recurring::yearly_cents(&i.cadence, i.amount_cents);
         if i.amount_cents < 0 {
@@ -365,16 +361,74 @@ pub async fn recurring_list(State(st): State<AppState>, ctx: Ctx) -> Res {
         "due_out_cents": due_out, "due_in_cents": due_in, "year_out_cents": year_out, "year_in_cents": year_in,
         "next": next_bill.map(|(d, i)| json!({ "name": i.name, "amount_cents": -i.amount_cents, "date": d })),
     });
+    // The high-yield savings accounts, for adding their interest and showing the rate it's worked out from.
+    let hysa: Vec<(Uuid, String, String, Option<i64>)> = sqlx::query_as(
+        "SELECT a.id, COALESCE(a.display_name, a.source_name), a.institution,
+                (SELECT balance_cents FROM balance_snapshots b WHERE b.account_id = a.id ORDER BY as_of_date DESC LIMIT 1)
+         FROM accounts a WHERE a.account_type = 'hysa' AND NOT a.hidden AND a.duplicate_of IS NULL ORDER BY a.display_order, a.created_at",
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    // Active loans, for splitting one payment between them. A loan's own "due" row (the servicer sends one
+    // dated with the payoff date) says what that loan's share is.
+    let loans: Vec<(Uuid, String, Option<i64>, Option<i64>)> = sqlx::query_as(
+        "SELECT a.id, COALESCE(a.display_name, a.source_name),
+                (SELECT balance_cents FROM balance_snapshots b WHERE b.account_id = a.id ORDER BY as_of_date DESC LIMIT 1),
+                (SELECT (x.row_data->>'amount_cents')::bigint FROM archived_transactions x
+                 WHERE x.account_id = a.id AND x.reason = 'loan_junk' AND (x.row_data->>'amount_cents')::bigint > 0 AND x.row_data->>'description_raw' ~ '^[0-9]{1,2}/[0-9]{1,2}/[0-9]{4}$'
+                 ORDER BY x.archived_at DESC, x.id DESC LIMIT 1)
+         FROM accounts a WHERE a.account_type = 'loan' AND NOT a.hidden AND a.duplicate_of IS NULL ORDER BY a.display_order, a.created_at",
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    // Every loan can take a share; the ones with nothing owed are marked so they can be left out by default.
+    let loans_json: Vec<Value> = loans
+        .iter()
+        .map(|(id, name, balance, due)| json!({ "id": id, "name": name, "balance_cents": balance.map(i64::abs), "due_cents": due, "active": balance.unwrap_or(0) != 0 }))
+        .collect();
+    // Merchants that are loan servicers (by what their transactions say), whose payment could cover several loans.
+    let servicer_payees: std::collections::HashSet<String> = sqlx::query_scalar::<_, String>(
+        "SELECT DISTINCT payee_normalized FROM transactions WHERE payee_normalized = ANY($2) AND upper(description_raw || ' ' || coalesce(payee_raw, '')) ~ $1",
+    )
+    .bind(crate::categorize::defaults::LOAN_SERVICERS.replace(r"\b", r"\y"))
+    .bind(items.iter().map(|i| i.payee_normalized.clone()).collect::<Vec<_>>())
+    .fetch_all(&mut *conn)
+    .await?
+    .into_iter()
+    .collect();
+    let mut hysa_json: Vec<Value> = vec![];
+    for (id, name, institution, balance) in &hysa {
+        let apy = crate::apy::for_id(&mut conn, *id, name, today).await?;
+        let tracked = items.iter().any(|i| i.interest_account_id == Some(*id) && !i.hidden);
+        hysa_json.push(json!({ "id": id, "name": name, "institution": institution, "balance_cents": balance, "apy": apy, "tracked": tracked }));
+    }
+    // What each interest item last really paid.
+    let mut paid: std::collections::HashMap<Uuid, i64> = std::collections::HashMap::new();
+    for (account, cents) in sqlx::query_as::<_, (Uuid, i64)>(
+        "SELECT DISTINCT ON (account_id) account_id, amount_cents FROM transactions
+         WHERE account_id = ANY($1) AND amount_cents > 0 AND NOT pending AND (kind = 'interest' OR description_raw ~* 'interest')
+         ORDER BY account_id, posted_date DESC, created_at DESC",
+    )
+    .bind(items.iter().filter_map(|i| i.interest_account_id).collect::<Vec<_>>())
+    .fetch_all(&mut *conn)
+    .await?
+    {
+        paid.insert(account, cents);
+    }
     let items: Vec<Value> = items
         .iter()
         .filter(|i| !i.hidden)
         .map(|i| {
-            let seen = last_seen.iter().find(|l| l.0 == i.payee_normalized).map(|l| l.1);
+            let seen = last_seen.get(&i.id).copied();
             let next = recurring::next_due(&i.cadence, i.next_date, today, seen);
             let monthly = monthly_cents(&i.cadence, i.amount_cents);
+            let interest = i.interest_account_id.and_then(|a| hysa_json.iter().find(|h| h["id"] == json!(a)).cloned());
             json!({ "id": i.id, "name": i.name, "payee": i.payee_normalized, "amount_cents": i.amount_cents, "cadence": i.cadence,
                     "next_date": next, "category_id": i.category_id, "active": i.active, "monthly_cents": monthly,
-                    "last_seen": seen })
+                    "last_seen": seen, "interest": interest, "loan": i.loan_account_id.is_some(),
+                    "splittable": i.interest_account_id.is_none() && i.amount_cents < 0 && loans_json.len() > 1
+                        && (servicer_payees.contains(&i.payee_normalized) || i.name.to_lowercase().contains("loan")),
+                    "last_paid_cents": i.interest_account_id.and_then(|a| paid.get(&a).copied()) })
         })
         .collect();
     let suggestions: Vec<&recurring::Detected> = detected.iter().filter(|d| !known.contains(d.payee.as_str())).collect();
@@ -382,6 +436,8 @@ pub async fn recurring_list(State(st): State<AppState>, ctx: Ctx) -> Res {
         "items": items,
         "summary": summary,
         "suggestions": suggestions,
+        "hysa": hysa_json,
+        "loans": loans_json,
         "cadences": recurring::CADENCES.iter().map(|(k, l)| json!({ "key": k, "label": l })).collect::<Vec<_>>(),
     }))
     .into_response())
@@ -466,6 +522,41 @@ pub async fn create_recurring(State(st): State<AppState>, Form(p): Pairs) -> Res
     ok(format!("Tracking {}", f.name))
 }
 
+/// POST /api/v1/recurring/interest — account_id, apy (optional: only when you want to set your own rate; left out
+/// it follows the account's rate, which is refreshed on every sync), next_date (optional).
+pub async fn create_interest(State(st): State<AppState>, ctx: Ctx, Form(p): Pairs) -> Res {
+    let Ok(account) = field(&p, "account_id").parse::<Uuid>() else { return invalid("Pick a savings account") };
+    let mut conn = st.db.acquire().await?;
+    let row: Option<(String, String, Option<i32>)> =
+        sqlx::query_as("SELECT COALESCE(display_name, source_name), account_type, interest_rate_bps FROM accounts WHERE id = $1").bind(account).fetch_optional(&mut *conn).await?;
+    let Some((name, kind, mut bps)) = row else { return invalid("That account no longer exists") };
+    if kind != "hysa" {
+        return invalid("Interest can only be tracked for a high-yield savings account");
+    }
+    let typed = field(&p, "apy").trim().trim_end_matches('%').trim().to_string();
+    if !typed.is_empty() {
+        match money::parse_dollars(&typed) {
+            Ok(v) if (1..=2_500).contains(&v) => {
+                bps = Some(v as i32);
+                sqlx::query("UPDATE accounts SET interest_rate_bps = $2 WHERE id = $1").bind(account).bind(bps).execute(&mut *conn).await?;
+            }
+            _ => return invalid("Enter the APY as a percentage, like 3.8"),
+        }
+    }
+    if crate::apy::for_account(&mut conn, account, &name, bps, ctx.today).await?.is_none() {
+        return invalid("There's no APY to work from yet. Type it in, or put it in the account's name, like “3.80% APY”");
+    }
+    let next_date = match date_of(field(&p, "next_date")) {
+        Ok(d) => d,
+        Err(e) => return invalid(e),
+    };
+    if !recurring::track_interest(&mut conn, account, &name, next_date, ctx.today).await? {
+        return invalid("That account's interest is already tracked");
+    }
+    recurring::refresh_amounts(&mut conn, ctx.today).await?;
+    ok(format!("Tracking {name} interest"))
+}
+
 /// Shows every transaction from this merchant under `name` (what "Rename every" does), so a
 /// bill named here reads the same in the transaction list.
 async fn name_merchant(db: &sqlx::PgPool, payee: &str, name: &str) -> sqlx::Result<()> {
@@ -487,7 +578,17 @@ async fn name_merchant(db: &sqlx::PgPool, payee: &str, name: &str) -> sqlx::Resu
 }
 
 /// POST /api/v1/recurring/{id}
-pub async fn update_recurring(State(st): State<AppState>, ctx: Ctx, Path(id): Path<i64>, Form(p): Pairs) -> Res {
+pub async fn update_recurring(State(st): State<AppState>, ctx: Ctx, Path(id): Path<i64>, Form(mut p): Pairs) -> Res {
+    // Interest is worked out from the account, so there's no amount to type (or to get wrong).
+    // Only its name, APY (on the account) and category change; it stays monthly on its own date.
+    let interest: Option<(NaiveDate,)> = sqlx::query_as("SELECT next_date FROM recurring WHERE id = $1 AND interest_account_id IS NOT NULL").bind(id).fetch_optional(&st.db).await?;
+    if let Some((next,)) = interest {
+        p.retain(|(k, _)| !["amount", "direction", "cadence", "next_date"].contains(&k.as_str()));
+        p.push(("amount".into(), "0.01".into()));
+        p.push(("direction".into(), "in".into()));
+        p.push(("cadence".into(), "monthly".into()));
+        p.push(("next_date".into(), next.to_string()));
+    }
     let mut f = match recurring_fields(&st.db, &p).await? {
         Ok(f) => f,
         Err(e) => return invalid(e),
@@ -508,7 +609,9 @@ pub async fn update_recurring(State(st): State<AppState>, ctx: Ctx, Path(id): Pa
     {
         f.next_date = saved;
     }
-    let n = sqlx::query("UPDATE recurring SET name = $2, amount_cents = $3, cadence = $4, next_date = $5, category_id = $6, active = $7 WHERE id = $1")
+    let n = sqlx::query(
+        "UPDATE recurring SET name = $2, amount_cents = CASE WHEN interest_account_id IS NULL THEN $3 ELSE amount_cents END, cadence = $4, next_date = $5, category_id = $6, active = $7 WHERE id = $1",
+    )
         .bind(id)
         .bind(&f.name)
         .bind(f.amount_cents)
@@ -528,11 +631,71 @@ pub async fn update_recurring(State(st): State<AppState>, ctx: Ctx, Path(id): Pa
     ok(if f.active { "Saved" } else { "Paused. It won't show in Upcoming" })
 }
 
+/// POST /api/v1/recurring/{id}/split — account_id and amount, repeated once per loan. One payment that really
+/// covers several loans becomes one payment per loan; the parts must add up to the payment. The original is kept
+/// out of sight so it isn't detected again.
+pub async fn split_recurring(State(st): State<AppState>, Path(id): Path<i64>, Form(p): Pairs) -> Res {
+    let mut parts: Vec<(Uuid, i64)> = vec![];
+    let accounts: Vec<&str> = p.iter().filter(|(k, _)| k == "account_id").map(|(_, v)| v.as_str()).collect();
+    let amounts: Vec<&str> = p.iter().filter(|(k, _)| k == "amount").map(|(_, v)| v.as_str()).collect();
+    if accounts.len() != amounts.len() {
+        return invalid("Each loan needs an amount");
+    }
+    for (a, m) in accounts.iter().zip(&amounts) {
+        let Ok(acct) = a.parse::<Uuid>() else { return invalid("Pick the loans") };
+        let Ok(cents) = money::parse_dollars(m) else { return invalid("Amounts are dollars, like 42.99") };
+        if cents <= 0 {
+            return invalid("Each part needs an amount above zero");
+        }
+        if parts.iter().any(|x| x.0 == acct) {
+            return invalid("A loan can only be listed once");
+        }
+        parts.push((acct, cents));
+    }
+    if parts.len() < 2 {
+        return invalid("Split it between at least two loans");
+    }
+    let mut tx = st.db.begin().await?;
+    let row: Option<(i64, String, NaiveDate, Option<i64>, Option<Uuid>)> =
+        sqlx::query_as("SELECT amount_cents, cadence, next_date, category_id, interest_account_id FROM recurring WHERE id = $1 AND NOT hidden").bind(id).fetch_optional(&mut *tx).await?;
+    let Some((total, cadence, next_date, category, interest)) = row else { return Err(AppError::NotFound) };
+    if total >= 0 || interest.is_some() {
+        return invalid("Only a bill can be split between loans");
+    }
+    if parts.iter().map(|x| x.1).sum::<i64>() != -total {
+        return invalid(&format!("The parts have to add up to {}", money::format(-total)));
+    }
+    for (acct, cents) in &parts {
+        let name: Option<(String, String)> = sqlx::query_as("SELECT COALESCE(display_name, source_name), account_type FROM accounts WHERE id = $1").bind(acct).fetch_optional(&mut *tx).await?;
+        let Some((name, kind)) = name else { return invalid("That loan no longer exists") };
+        if kind != "loan" {
+            return invalid("Only loans can share a payment");
+        }
+        sqlx::query(
+            "INSERT INTO recurring (name, payee_normalized, amount_cents, cadence, next_date, category_id, active, loan_account_id) VALUES ($1, '', $2, $3, $4, $5, true, $6)
+             ON CONFLICT (loan_account_id) WHERE loan_account_id IS NOT NULL DO UPDATE
+               SET amount_cents = excluded.amount_cents, cadence = excluded.cadence, next_date = excluded.next_date, category_id = excluded.category_id, active = true, hidden = false",
+        )
+        .bind(format!("{name} payment"))
+        .bind(-cents)
+        .bind(&cadence)
+        .bind(next_date)
+        .bind(category)
+        .bind(acct)
+        .execute(&mut *tx)
+        .await?;
+    }
+    sqlx::query("UPDATE recurring SET hidden = true, active = false WHERE id = $1").bind(id).execute(&mut *tx).await?;
+    tx.commit().await?;
+    ok(format!("Split between {} loans", parts.len()))
+}
+
 /// POST /api/v1/recurring/{id}/delete
 pub async fn delete_recurring(State(st): State<AppState>, Path(id): Path<i64>) -> Res {
     // Kept out of sight rather than removed, so the same bill isn't suggested all over again.
-    sqlx::query("UPDATE recurring SET hidden = true, active = false WHERE id = $1 AND payee_normalized <> ''").bind(id).execute(&st.db).await?;
-    sqlx::query("DELETE FROM recurring WHERE id = $1 AND payee_normalized = ''").bind(id).execute(&st.db).await?;
+    // (A savings account's interest and a loan's payment are kept too, so they aren't started again by themselves.)
+    sqlx::query("UPDATE recurring SET hidden = true, active = false WHERE id = $1 AND (payee_normalized <> '' OR interest_account_id IS NOT NULL OR loan_account_id IS NOT NULL)").bind(id).execute(&st.db).await?;
+    sqlx::query("DELETE FROM recurring WHERE id = $1 AND payee_normalized = '' AND interest_account_id IS NULL AND loan_account_id IS NULL").bind(id).execute(&st.db).await?;
     ok("Stopped tracking it")
 }
 

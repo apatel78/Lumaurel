@@ -4,7 +4,7 @@ import { api, type Category, type Trip, type TripDetail, type TripInput, type Tx
 import { cap, categoryColor, dateRange, dollars, inCurrency, money, shortDate, signed, toInput } from "../format"
 import { CategoryPill } from "../components/Transactions"
 import { confirmDialog } from "../confirm"
-import { useReturnFocus } from "../components/Bits"
+import { PendingTag, useReturnFocus } from "../components/Bits"
 import type { PageProps } from "./types"
 
 function CategoryBar({ parts, cats }: { parts: { category_id: number | null; spent_cents: number }[]; cats: Category[] }) {
@@ -170,6 +170,7 @@ function TxnTable({ rows, cats, action, selectable, selected, onToggle, onOpen }
                 <button className="link-btn" onClick={() => onOpen(t.id)}>
                   {t.title}
                 </button>
+                <PendingTag pending={t.pending} />
               </div>
               <div className="raw">{t.account}</div>
             </td>

@@ -2107,6 +2107,178 @@ async fn linked_duplicates_pool_their_history_and_unlink_cleanly(db: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn savings_interest_is_worked_out_from_the_balance_and_apy(db: PgPool) {
+    let a = signed_in_with_bank(db).await;
+    let h = manual_account(&a, "hysa", "Rainy day").await;
+    let today = a.state.cfg.today();
+    sqlx::query("INSERT INTO balance_snapshots (account_id, as_of_date, balance_cents, source) VALUES ($1, $2, 1000000, 'test')").bind(h).bind(today).execute(&a.state.db).await.unwrap();
+    let id = h.to_string();
+    // No rate anywhere yet.
+    assert_eq!(a.post_api("/api/v1/recurring/interest", &[("account_id", id.clone())]).await.status, StatusCode::UNPROCESSABLE_ENTITY);
+    let other = manual_account(&a, "savings", "Plain").await;
+    assert_eq!(a.post_api("/api/v1/recurring/interest", &[("account_id", other.to_string()), ("apy", "3".into())]).await.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(a.post_api("/api/v1/recurring/interest", &[("account_id", id.clone()), ("apy", "4.00".into())]).await.status, StatusCode::OK);
+    let item = |l: &serde_json::Value| l["items"].as_array().unwrap().iter().find(|i| i["interest"].is_object()).unwrap().clone();
+    let list = a.get_api("/api/v1/recurring").await;
+    // $10,000 at 4% APY pays about $32.74 a month.
+    assert_eq!(item(&list)["amount_cents"], 3274);
+    assert_eq!(list["hysa"][0]["tracked"], true);
+    assert_eq!(a.post_api("/api/v1/recurring/interest", &[("account_id", id.clone()), ("apy", "4".into())]).await.status, StatusCode::UNPROCESSABLE_ENTITY);
+    // A new rate changes the amount without touching the item.
+    assert_eq!(a.post_api(&format!("/accounts/{h}/apy"), &[("rate", "2".into())]).await.status, StatusCode::OK);
+    assert_eq!(item(&a.get_api("/api/v1/recurring").await)["amount_cents"], 1652);
+    // A bigger balance does too (what a sync would bring).
+    sqlx::query("INSERT INTO balance_snapshots (account_id, as_of_date, balance_cents, source) VALUES ($1, $2, 2000000, 'test')").bind(h).bind(today + chrono::Duration::days(1)).execute(&a.state.db).await.unwrap();
+    assert_eq!(item(&a.get_api("/api/v1/recurring").await)["amount_cents"], 3303);
+    // Editing the item never lets an amount in.
+    let rid = item(&a.get_api("/api/v1/recurring").await)["id"].as_i64().unwrap();
+    let r = a.post_api(&format!("/api/v1/recurring/{rid}"), &[("name", "Interest".into()), ("amount", "999".into()), ("direction", "out".into()), ("cadence", "monthly".into()), ("next_date", today.to_string())]).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(item(&a.get_api("/api/v1/recurring").await)["amount_cents"], 3303);
+    // Nor a new cadence or date: it stays monthly on its own day. The name does change.
+    let before = item(&a.get_api("/api/v1/recurring").await);
+    let r = a.post_api(&format!("/api/v1/recurring/{rid}"), &[("name", "Renamed".into()), ("cadence", "weekly".into()), ("next_date", (today + chrono::Duration::days(3)).to_string())]).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let after = item(&a.get_api("/api/v1/recurring").await);
+    assert_eq!((after["name"].as_str(), after["cadence"].as_str(), &after["next_date"]), (Some("Renamed"), Some("monthly"), &before["next_date"]));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_posted_charge_replaces_the_recurring_amount(db: PgPool) {
+    let a = signed_in_with_bank(db).await;
+    let acct = manual_account(&a, "checking", "Main").await;
+    let today = a.state.cfg.today();
+    let add = |id: &'static str, days: i64, cents: i64| {
+        let db = a.state.db.clone();
+        async move {
+            sqlx::query("INSERT INTO transactions (account_id, source_txn_id, posted_date, amount_cents, description_raw, payee_normalized, kind, source) VALUES ($1, $2, $3, $4, 'UTILITY CO', 'utility co', 'expense', 'test')")
+                .bind(acct).bind(id).bind(today - chrono::Duration::days(days)).bind(cents).execute(&db).await.unwrap();
+        }
+    };
+    add("u1", 40, -8000).await;
+    let r = a.post_api("/api/v1/recurring", &[("name", "Utility".into()), ("amount", "80".into()), ("direction", "out".into()), ("cadence", "monthly".into()), ("next_date", (today + chrono::Duration::days(5)).to_string()), ("payee", "utility co".into())]).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let amount = |l: &serde_json::Value| l["items"].as_array().unwrap().iter().find(|i| i["name"] == "Utility").unwrap()["amount_cents"].as_i64().unwrap();
+    // The newest posted charge is what it costs now, not the $80 typed.
+    assert_eq!(amount(&a.get_api("/api/v1/recurring").await), -8000);
+    add("u2", 10, -8412).await;
+    assert_eq!(amount(&a.get_api("/api/v1/recurring").await), -8412);
+    // A refund (the other sign) doesn't rewrite it.
+    add("u3", 2, 500).await;
+    assert_eq!(amount(&a.get_api("/api/v1/recurring").await), -8412);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn savings_with_a_known_rate_is_tracked_by_itself(db: PgPool) {
+    let a = signed_in_with_bank(db).await;
+    let named = manual_account(&a, "hysa", "Online Saver 3.75% APY").await;
+    let bare = manual_account(&a, "hysa", "Plain Saver").await;
+    let guessed = manual_account(&a, "hysa", "Guessed Saver").await;
+    let today = a.state.cfg.today();
+    for acct in [named, bare, guessed] {
+        sqlx::query("INSERT INTO balance_snapshots (account_id, as_of_date, balance_cents, source) VALUES ($1, $2, 1000000, 'test')").bind(acct).bind(today).execute(&a.state.db).await.unwrap();
+    }
+    // The guessed one has paid interest twice lately, enough to estimate a rate from, but that is only a guess.
+    for (i, days) in [(1, 60), (2, 30)] {
+        sqlx::query("INSERT INTO transactions (account_id, source_txn_id, posted_date, amount_cents, description_raw, kind, source) VALUES ($1, $2, $3, 3000, 'INTEREST PAYMENT', 'income', 'test')")
+            .bind(guessed).bind(format!("i{i}")).bind(today - chrono::Duration::days(days)).execute(&a.state.db).await.unwrap();
+    }
+    let tracked = |l: &serde_json::Value| -> Vec<String> {
+        l["items"].as_array().unwrap().iter().filter(|i| i["interest"].is_object()).map(|i| i["name"].as_str().unwrap().to_string()).collect()
+    };
+    let list = a.get_api("/api/v1/recurring").await;
+    assert_eq!(tracked(&list), vec!["Online Saver 3.75% APY interest".to_string()], "only the account with a stated rate");
+    // Typing a rate starts it too.
+    assert_eq!(a.post_api(&format!("/accounts/{bare}/apy"), &[("rate", "4.1".into())]).await.status, StatusCode::OK);
+    assert_eq!(tracked(&a.get_api("/api/v1/recurring").await).len(), 2);
+    // Stopping one keeps it stopped.
+    let id = a.get_api("/api/v1/recurring").await["items"].as_array().unwrap().iter().find(|i| i["name"] == "Plain Saver interest").unwrap()["id"].as_i64().unwrap();
+    assert_eq!(a.post_api(&format!("/api/v1/recurring/{id}/delete"), &[]).await.status, StatusCode::OK);
+    assert_eq!(tracked(&a.get_api("/api/v1/recurring").await).len(), 1);
+    assert_eq!(tracked(&a.get_api("/api/v1/recurring").await).len(), 1);
+    // Asking for it again brings it back.
+    assert_eq!(a.post_api("/api/v1/recurring/interest", &[("account_id", bare.to_string())]).await.status, StatusCode::OK);
+    assert_eq!(tracked(&a.get_api("/api/v1/recurring").await).len(), 2);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_steady_loan_payment_is_tracked_by_itself(db: PgPool) {
+    let a = signed_in_with_bank(db).await;
+    let steady = manual_account(&a, "loan", "Car loan").await;
+    let uneven = manual_account(&a, "loan", "Other loan").await;
+    let today = a.state.cfg.today();
+    let pay = |acct: Uuid, id: &'static str, days: i64, cents: i64| {
+        let db = a.state.db.clone();
+        async move {
+            sqlx::query("INSERT INTO transactions (account_id, source_txn_id, posted_date, amount_cents, description_raw, kind, source) VALUES ($1, $2, $3, $4, 'PAYMENT', 'transfer', 'test')")
+                .bind(acct).bind(id).bind(today - chrono::Duration::days(days)).bind(cents).execute(&db).await.unwrap();
+        }
+    };
+    pay(steady, "s1", 66, 35_000).await;
+    pay(steady, "s2", 36, 35_000).await;
+    pay(steady, "s3", 6, 35_000).await;
+    pay(uneven, "u1", 36, 20_000).await;
+    pay(uneven, "u2", 6, 25_000).await;
+    let loans = |l: &serde_json::Value| -> Vec<(String, i64)> {
+        l["items"].as_array().unwrap().iter().filter(|i| i["loan"] == true).map(|i| (i["name"].as_str().unwrap().to_string(), i["amount_cents"].as_i64().unwrap())).collect()
+    };
+    // Only the loan with repeated identical payments, as a bill, whatever its interest rate.
+    assert_eq!(loans(&a.get_api("/api/v1/recurring").await), vec![("Car loan payment".to_string(), -35_000)]);
+    // The next real payment is what it costs now.
+    pay(steady, "s4", 1, 36_000).await;
+    assert_eq!(loans(&a.get_api("/api/v1/recurring").await), vec![("Car loan payment".to_string(), -36_000)]);
+    // Servicer payments made from another account count too (most loans never show their own payments).
+    let checking = manual_account(&a, "checking", "Main").await;
+    for (id, days) in [("m1", 62), ("m2", 32), ("m3", 2)] {
+        sqlx::query("INSERT INTO transactions (account_id, source_txn_id, posted_date, amount_cents, description_raw, payee_normalized, kind, source) VALUES ($1, $2, $3, -6210, 'EDFINANCIAL SVC PAYMENT', 'edfinancial svc payment', 'transfer', 'test')")
+            .bind(checking).bind(id).bind(today - chrono::Duration::days(days)).execute(&a.state.db).await.unwrap();
+    }
+    sqlx::query("INSERT INTO transactions (account_id, source_txn_id, posted_date, amount_cents, description_raw, payee_normalized, kind, source) VALUES ($1, 'g1', $2, -999, 'COFFEE', 'coffee', 'expense', 'test'), ($1, 'g2', $3, -999, 'COFFEE', 'coffee', 'expense', 'test')")
+        .bind(checking).bind(today - chrono::Duration::days(30)).bind(today - chrono::Duration::days(1)).execute(&a.state.db).await.unwrap();
+    let all = a.get_api("/api/v1/recurring").await;
+    let names: Vec<&str> = all["items"].as_array().unwrap().iter().map(|i| i["name"].as_str().unwrap()).collect();
+    assert!(names.iter().any(|n| n.to_lowercase().contains("edfinancial")), "{names:?}");
+    assert!(!names.iter().any(|n| n.to_lowercase().contains("coffee")), "only loan servicers: {names:?}");
+    // Stopping it keeps it stopped.
+    let id = a.get_api("/api/v1/recurring").await["items"].as_array().unwrap().iter().find(|i| i["loan"] == true).unwrap()["id"].as_i64().unwrap();
+    assert_eq!(a.post_api(&format!("/api/v1/recurring/{id}/delete"), &[]).await.status, StatusCode::OK);
+    assert!(loans(&a.get_api("/api/v1/recurring").await).is_empty());
+    assert!(loans(&a.get_api("/api/v1/recurring").await).is_empty());
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn one_loan_payment_can_be_split_between_loans(db: PgPool) {
+    let a = signed_in_with_bank(db).await;
+    let l1 = manual_account(&a, "loan", "Loan 103").await;
+    let l2 = manual_account(&a, "loan", "Loan 104").await;
+    let today = a.state.cfg.today();
+    for (acct, bal) in [(l1, -300_075i64), (l2, -125_050)] {
+        sqlx::query("INSERT INTO balance_snapshots (account_id, as_of_date, balance_cents, source) VALUES ($1, $2, $3, 'test')").bind(acct).bind(today).bind(bal).execute(&a.state.db).await.unwrap();
+    }
+    // The servicer's own row for loan 103 (dated with the payoff date) carries its payment.
+    sqlx::query("INSERT INTO archived_transactions (transaction_id, account_id, reason, row_data) VALUES (gen_random_uuid(), $1, 'loan_junk', '{\"amount_cents\": 4299, \"description_raw\": \"09/19/2033\"}'::jsonb)")
+        .bind(l1).execute(&a.state.db).await.unwrap();
+    let r = a.post_api("/api/v1/recurring", &[("name", "Student loan".into()), ("amount", "62.10".into()), ("direction", "out".into()), ("cadence", "monthly".into()), ("next_date", (today + chrono::Duration::days(5)).to_string())]).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let list = a.get_api("/api/v1/recurring").await;
+    let item = list["items"].as_array().unwrap().iter().find(|i| i["name"] == "Student loan").unwrap().clone();
+    assert_eq!(item["splittable"], true);
+    let due = list["loans"].as_array().unwrap().iter().find(|l| l["name"] == "Loan 103").unwrap()["due_cents"].as_i64();
+    assert_eq!(due, Some(4299));
+    let url = format!("/api/v1/recurring/{}/split", item["id"]);
+    // The parts must add up, name two different loans, and be positive.
+    assert_eq!(a.post_api(&url, &[("account_id", l1.to_string()), ("amount", "42.99".into()), ("account_id", l2.to_string()), ("amount", "20".into())]).await.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(a.post_api(&url, &[("account_id", l1.to_string()), ("amount", "62.10".into())]).await.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(a.post_api(&url, &[("account_id", l1.to_string()), ("amount", "42.99".into()), ("account_id", l1.to_string()), ("amount", "19.11".into())]).await.status, StatusCode::UNPROCESSABLE_ENTITY);
+    let r = a.post_api(&url, &[("account_id", l1.to_string()), ("amount", "42.99".into()), ("account_id", l2.to_string()), ("amount", "19.11".into())]).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let after = a.get_api("/api/v1/recurring").await;
+    let mut got: Vec<(String, i64)> = after["items"].as_array().unwrap().iter().map(|i| (i["name"].as_str().unwrap().to_string(), i["amount_cents"].as_i64().unwrap())).collect();
+    got.sort();
+    assert_eq!(got, vec![("Loan 103 payment".to_string(), -4299), ("Loan 104 payment".to_string(), -1911)]);
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn a_file_neither_renames_a_security_nor_invents_a_gain(db: PgPool) {
     let a = signed_in_with_bank(db).await;
     let (symbol, name): (String, String) =

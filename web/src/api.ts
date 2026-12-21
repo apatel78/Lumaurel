@@ -248,6 +248,23 @@ export interface RecurringItem {
   active: boolean
   monthly_cents: Cents
   last_seen: string | null
+  /** Set for a savings account's interest: the amount follows the account's balance and APY. */
+  interest?: HysaRow | null
+  /** A loan's payment, found from the payments made. */
+  loan?: boolean
+  /** A loan payment that could be split between your loans. */
+  splittable?: boolean
+  /** What an interest item last really paid. */
+  last_paid_cents?: Cents | null
+}
+
+export interface HysaRow {
+  id: string
+  name: string
+  institution: string
+  balance_cents: Cents | null
+  apy: Apy | null
+  tracked: boolean
 }
 
 export interface Suggestion {
@@ -266,6 +283,9 @@ export interface RecurringPage {
   /** Bills and deposits, all positive. `next` is the next bill. */
   summary: { due_out_cents: Cents; due_in_cents: Cents; year_out_cents: Cents; year_in_cents: Cents; next: { name: string; amount_cents: Cents; date: string } | null }
   suggestions: Suggestion[]
+  hysa: HysaRow[]
+  /** Every loan, with the share the servicer's own row gives when there is one. `active` is false once nothing is owed. */
+  loans: { id: string; name: string; balance_cents: Cents | null; due_cents: Cents | null; active: boolean }[]
   cadences: { key: string; label: string }[]
 }
 
@@ -507,6 +527,9 @@ export const api = {
 
   recurring: () => get<RecurringPage>("/api/v1/recurring"),
   saveRecurring: (id: number | null, f: Form) => post<Msg>(id == null ? "/api/v1/recurring" : `/api/v1/recurring/${id}`, pairs(f)),
+  addInterest: (f: { account_id: string; apy: string; next_date: string }) => post<Msg>("/api/v1/recurring/interest", pairs(f)),
+  splitRecurring: (id: number, parts: { account_id: string; amount: string }[]) =>
+    post<Msg>(`/api/v1/recurring/${id}/split`, parts.flatMap((p): [string, string][] => [["account_id", p.account_id], ["amount", p.amount]])),
   deleteRecurring: (id: number) => post<Msg>(`/api/v1/recurring/${id}/delete`, []),
   dismissRecurring: (s: Suggestion) => post<Msg>("/api/v1/recurring/dismiss", pairs({ payee: s.payee, name: s.name, amount_cents: s.amount_cents })),
 

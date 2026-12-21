@@ -690,3 +690,22 @@ html:has(dialog.panel[open]) { overflow: hidden; }
 .dup-seg { gap: 8px; background: transparent; padding: 0; }
 .dup-seg button { background: var(--chip); box-shadow: inset 0 0 0 1px var(--hover-line, var(--line)); }
 .dup-seg button[aria-pressed="true"] { background: var(--seg-on); box-shadow: inset 0 0 0 1px var(--faint); }
+
+/* A charge the bank hasn't settled: tagged, and its amount reads as provisional. */
+.pending-tag.warn-tag { white-space: nowrap; }
+tr.is-pending td.num { font-style: italic; opacity: 0.8; }
+.split-section { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--line); }
+.split-form { display: flex; flex-direction: column; gap: 10px; }
+.split-row { gap: 10px 12px; flex-wrap: wrap; }
+.split-row .select { max-width: 340px; }
+
+.split-line { list-style: none; display: flex; flex-direction: column; gap: 10px; padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--card, transparent); }
+.split-top { display: flex; align-items: center; gap: 12px; }
+.split-top .select { flex: 1; min-width: 0; max-width: 360px; }
+.split-top .s { white-space: nowrap; color: var(--muted); font-size: 13px; }
+.split-bottom { display: flex; align-items: center; gap: 8px; }
+.split-bottom .rate-box { flex: none; }
+.split-bottom .btn-ghost { height: 36px; padding: 0 12px; white-space: nowrap; flex: none; }
+.split-bottom .btn-ghost.bad { margin-left: auto; }
+.split-form .rec-list { display: flex; flex-direction: column; gap: 10px; padding: 0; margin: 0; }
+.split-form .btn-row .btn-accent, .split-form .btn-row .btn-outline, .split-form .btn-row .btn-ghost { height: 38px; padding: 0 16px; }

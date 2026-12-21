@@ -3,6 +3,7 @@ import { CategoryMark, categoryLabel } from "./CategoryMark"
 import { api, type Account, type Category, type Trip, type Txn, type TxnPage } from "../api"
 import { cap, money, shortDate, signed } from "../format"
 import { TxnPanel } from "./TxnPanel"
+import { PendingTag } from "./Bits"
 
 type Show = "all" | "review" | "pending"
 
@@ -277,7 +278,7 @@ export function Transactions({ accounts, categories, uncategorized, query, versi
           </thead>
           <tbody>
             {shown.map((t, i) => (
-              <tr key={t.id} className={openId === t.id ? "open" : undefined} onClick={(e) => (e.target as HTMLElement).closest("input, button") || setOpenId(t.id)}>
+              <tr key={t.id} className={[openId === t.id ? "open" : "", t.pending ? "is-pending" : ""].join(" ").trim() || undefined} onClick={(e) => (e.target as HTMLElement).closest("input, button") || setOpenId(t.id)}>
                 <td>
                   <input type="checkbox" aria-label={`Select ${t.title}`} checked={selected.has(t.id)} onChange={(e) => pick(i, (e.nativeEvent as MouseEvent).shiftKey)} />
                 </td>
@@ -287,7 +288,7 @@ export function Transactions({ accounts, categories, uncategorized, query, versi
                     <button className="link-btn" onClick={() => setOpenId(t.id)}>
                       {t.title}
                     </button>
-                    {t.pending && <span className="pending-tag">Pending</span>}
+                    <PendingTag pending={t.pending} />
                     {t.trip_name && <span className="trip-tag">{t.trip_name}</span>}
                   </div>
                   {t.description !== t.title && <div className="raw">{t.description}</div>}

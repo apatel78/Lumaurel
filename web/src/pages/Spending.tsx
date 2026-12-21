@@ -2,7 +2,7 @@ import { useEffect, useState } from "react"
 import { CategoryMark, categoryLabel } from "../components/CategoryMark"
 import { api, type Category, type SpendingCategoryPage, type SpendingPage as Data } from "../api"
 import { cap, categoryColor, dollars, money, shortDate, signed, toInput } from "../format"
-import { Failed, Loading, MonthBars, MonthSwitch, PageHead, Stat, useReturnFocus } from "../components/Bits"
+import { Failed, Loading, MonthBars, PendingTag, MonthSwitch, PageHead, Stat, useReturnFocus } from "../components/Bits"
 import { CategoryPill } from "../components/Transactions"
 import { RowPanel } from "../components/TxnPanel"
 import type { PageProps } from "./types"
@@ -330,6 +330,7 @@ export function CategoryDetail({ id, o, version, run, kind }: PageProps & { id: 
                 <td>
                   <div className="merchant">
                     <button className="link-btn">{t.title}</button>
+                    <PendingTag pending={t.pending} />
                   </div>
                   <div className="raw">{t.account}</div>
                 </td>
