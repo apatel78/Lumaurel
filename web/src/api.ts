@@ -543,7 +543,7 @@ export const api = {
 
   /** Is "require a passkey to turn off demo mode" on, and is this device locked into demo mode right now? */
   demoLock: () => get<{ required: boolean; locked: boolean }>("/api/v1/demo/lock"),
-  setDemoLockRequired: (required: boolean) => json<Done>("/api/v1/demo/lock", { required }),
+  setDemoLockRequired: (required: boolean, credential?: unknown) => json<Done>("/api/v1/demo/lock", { required, credential }),
   /** Demo mode was just turned on: lock it if the setting asks for that. */
   demoLockStart: () => json<{ locked: boolean }>("/api/v1/demo/lock/start", {}),
   demoLeaveOptions: () => json<{ options: unknown }>("/api/v1/demo/leave/options", {}),

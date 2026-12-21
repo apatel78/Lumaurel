@@ -2543,5 +2543,15 @@ async fn a_locked_demo_stays_demo_until_a_passkey_is_used(db: PgPool) {
 
     // With the passkey accepted (simulated here), the session is free again.
     sqlx::query("UPDATE owner_sessions SET demo_locked = false").execute(&db).await.unwrap();
+    a.cookie = Some(real);
+
+    // Even unlocked, turning the protection off takes a passkey: none, or a made-up one, changes nothing.
+    for body in [serde_json::json!({ "required": false }), serde_json::json!({ "required": false, "credential": {} })] {
+        let r = a.post_json("/api/v1/demo/lock", body, None).await;
+        assert!(r.status.is_client_error(), "{}", r.body);
+    }
+    assert!(a.get_api("/api/v1/demo/lock").await["required"].as_bool().unwrap(), "still on");
+    // Turning it on needs nothing, and doing so again is harmless.
+    assert_eq!(a.post_json("/api/v1/demo/lock", serde_json::json!({ "required": true }), None).await.status, StatusCode::OK);
     assert!(a.get("/api/v1/transactions").await.body.contains("Zebra Secret"));
 }

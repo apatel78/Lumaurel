@@ -11,8 +11,8 @@ const toB64 = (buf: ArrayBuffer) => {
   return btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "")
 }
 
-/** Asks for a passkey and has the server check it. Throws if it isn't accepted. */
-async function proveItsYou(): Promise<void> {
+/** Asks for a passkey; the answer is for the server to check. Throws if it was cancelled. */
+export async function askForPasskey(): Promise<unknown> {
   if (!window.PublicKeyCredential) throw new Error("This browser doesn't support passkeys")
   const { options } = await api.demoLeaveOptions()
   const o = ((options as { publicKey?: Record<string, unknown> }).publicKey ?? options) as { challenge: string; allowCredentials?: { id: string }[] }
@@ -25,7 +25,7 @@ async function proveItsYou(): Promise<void> {
     throw new Error((e as Error).name === "NotAllowedError" ? "Cancelled or timed out. Demo mode is still on" : "Couldn't use your passkey")
   }
   const r = credential.response as AuthenticatorAssertionResponse
-  await api.demoLeave({
+  return {
     id: credential.id,
     rawId: toB64(credential.rawId),
     type: credential.type,
@@ -36,7 +36,11 @@ async function proveItsYou(): Promise<void> {
       ...(r.userHandle ? { userHandle: toB64(r.userHandle) } : {}),
     },
     extensions: credential.getClientExtensionResults(),
-  })
+  }
+}
+
+async function proveItsYou(): Promise<void> {
+  await api.demoLeave(await askForPasskey())
 }
 
 /** Before demo mode goes off: confirm, and if it's locked, a passkey. False means stay in demo mode. */

@@ -401,14 +401,30 @@ pub async fn demo_lock_status(State(st): State<AppState>, ctx: Ctx) -> Res {
 #[derive(Deserialize)]
 pub struct LockSetting {
     required: bool,
+    /// A passkey answer, needed to turn the setting off.
+    credential: Option<Value>,
 }
 
-/// POST: turns the setting on or off. While locked into demo mode it can't be changed.
-pub async fn demo_lock_settings(State(st): State<AppState>, ctx: Ctx, Json(body): Json<LockSetting>) -> Res {
+/// POST: turns the setting on, or off (with a passkey). While locked into demo mode it can't be changed.
+pub async fn demo_lock_settings(State(st): State<AppState>, ctx: Ctx, headers: axum::http::HeaderMap, Json(body): Json<LockSetting>) -> Res {
     if ctx.session.as_ref().is_some_and(|s| s.demo_locked) {
         return Ok(json_error(StatusCode::FORBIDDEN, "Leave demo mode with your passkey first"));
     }
     let mut conn = st.db.acquire().await?;
+    // Turning the protection off takes a passkey too, or whoever has the device could just do that first.
+    if !body.required && lock_setting(&mut conn).await? {
+        if rate_limit::blocked(&mut conn, &ctx.ip, "login").await? {
+            return Ok(too_many());
+        }
+        let ok = match body.credential {
+            Some(credential) => passkeys::complete_authentication(&mut conn, &st.webauthn, credential, &ceremony_id(&headers)).await?.is_some(),
+            None => false,
+        };
+        rate_limit::record(&mut conn, &ctx.ip, "login", ok).await?;
+        if !ok {
+            return Ok(json_error(StatusCode::UNAUTHORIZED, "Use your passkey to turn this off"));
+        }
+    }
     crate::models::settings::set(&mut conn, DEMO_LOCK_SETTING, &json!(body.required)).await?;
     Ok(Json(json!({ "ok": true, "required": body.required })).into_response())
 }

@@ -4,6 +4,7 @@ import { AppearancePicker, CategoryMark } from "../components/CategoryMark"
 import { api, tabCache, type CategoryFull, type SettingsInfo } from "../api"
 import { Failed, Loading, PageHead } from "../components/Bits"
 import { confirmDialog } from "../confirm"
+import { askForPasskey } from "../demo"
 import { isRounded, setRounded } from "../format"
 import type { PageProps } from "./types"
 
@@ -103,7 +104,17 @@ export function GeneralPage({ run }: PageProps) {
                 disabled={!lock || lock.locked}
                 onChange={async (e) => {
                   const required = e.target.checked
-                  if (await run(api.setDemoLockRequired(required))) setLock({ required, locked: lock?.locked ?? false })
+                  // Turning it off takes your passkey, so it can't be switched off by whoever has the device.
+                  let credential: unknown
+                  if (!required) {
+                    try {
+                      credential = await askForPasskey()
+                    } catch (err) {
+                      alert((err as Error).message)
+                      return
+                    }
+                  }
+                  if (await run(api.setDemoLockRequired(required, credential))) setLock({ required, locked: lock?.locked ?? false })
                 }}
               />
               <span />
@@ -111,7 +122,7 @@ export function GeneralPage({ run }: PageProps) {
           </span>
           <span className="muted">
             {lock?.required
-              ? "On. Anyone using this device in demo mode can't see your real numbers without your passkey"
+              ? "Anyone using this device in demo mode can't see your real numbers without your passkey"
               : "Require a passkey to turn off demo mode, so you can hand someone your device while it's on"}
           </span>
         </label>
