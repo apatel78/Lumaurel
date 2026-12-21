@@ -5,7 +5,7 @@ import { INext, IPrev, ISearch } from "./components/Icons"
 import { Sidebar } from "./components/Sidebar"
 import { Transactions } from "./components/Transactions"
 import { addMonths, isDemo, monthKey, setDemo } from "./format"
-import { confirmDialog } from "./confirm"
+import { lockDemoIfAsked, mayLeaveDemo, syncLockedDemo } from "./demo"
 import { RecurringPage } from "./pages/Recurring"
 import { RulesPage } from "./pages/Rules"
 import { TripPage, TripsPage } from "./pages/Trips"
@@ -13,7 +13,7 @@ import type { PageProps } from "./pages/types"
 import { AccountPage, AccountsPage } from "./pages/Accounts"
 import { IncomePage } from "./pages/Income"
 import { HsaPage, InvestmentsPage, LoansPage } from "./pages/Investments"
-import { CategoriesPage, SettingsPage } from "./pages/Settings"
+import { CategoriesPage, GeneralPage, SettingsPage } from "./pages/Settings"
 import { CategoryDetail, SpendingPage } from "./pages/Spending"
 
 /** #/trips/3?x=1 → ["trips", "3"] */
@@ -87,10 +87,12 @@ export default function App() {
   }, [data])
 
   const toggleDemo = useCallback(async () => {
-    // Turning it off puts real money on screen, maybe in front of whoever you're showing.
-    if (isDemo() && !(await confirmDialog("Leave demo mode and show your real numbers?", { confirm: "Show them", danger: false }))) return
+    // Turning it off puts real money on screen, maybe in front of whoever you're showing. If the
+    // lock is on, that takes your passkey.
+    if (isDemo() && !(await mayLeaveDemo((m) => setToast(m)))) return
     refocus.current = !!document.activeElement?.closest(".demo-toggle")
     setDemo(!isDemo())
+    if (isDemo()) await lockDemoIfAsked()
     setDemoState(isDemo())
     // Demo mode is a different set of data, so an open account or trip doesn't exist there.
     const [section, id] = routeOf()
@@ -98,6 +100,11 @@ export default function App() {
     setMonth(undefined)
     tabCache.clear()
     setData(null)
+  }, [])
+
+  // If the server has this device locked into demo mode but the screen lost track, line them up again.
+  useEffect(() => {
+    syncLockedDemo().then((changed) => changed && location.reload())
   }, [])
 
   useEffect(() => {
@@ -253,6 +260,8 @@ export default function App() {
     body = <AccountPage id={route[1]} {...props} />
   } else if (page === "accounts") {
     body = <AccountsPage {...props} />
+  } else if (page === "settings" && route[1] === "general") {
+    body = <GeneralPage {...props} />
   } else if (page === "settings" && route[1] === "categories") {
     body = <CategoriesPage {...props} />
   } else if (page === "settings") {

@@ -643,3 +643,17 @@ html:has(dialog.panel[open]) { overflow: hidden; }
 
 /* A line of small print starts with a capital, whatever text it was built from */
 .kpi .sub::first-letter, .rec .s::first-letter, .head-left > .muted::first-letter { text-transform: uppercase; }
+
+/* A handful of options as chips, rather than a dropdown. */
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip-choice {
+  display: inline-flex; align-items: center; min-height: 32px; padding: 0 12px; border: 1px solid var(--control); border-radius: 999px;
+  background: transparent; color: var(--text-2); font: inherit; font-size: 13px; cursor: pointer;
+}
+.chip-choice:hover { border-color: var(--faint); color: var(--text); }
+.chip-choice[aria-checked="true"] { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--text); font-weight: 500; }
+.chip-choice:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.field-block { display: grid; gap: 6px; }
+.field-block.wide { grid-column: 1 / -1; }
+@media (max-width: 640px) { .chip-choice { min-height: 40px; } }
+.form-grid .field-block > span { font-size: 12px; color: var(--muted); }

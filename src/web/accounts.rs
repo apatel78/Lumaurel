@@ -67,6 +67,21 @@ pub async fn delete(State(st): State<AppState>, ctx: Ctx, Path(id): Path<Uuid>) 
     Ok(ctx.redirect_notice("/accounts", "Account deleted"))
 }
 
+/// Inserts an account you keep by hand and returns its id.
+pub async fn insert_manual(db: &mut PgConnection, name: &str, institution: &str, account_type: &str) -> sqlx::Result<Uuid> {
+    sqlx::query_scalar(
+        "INSERT INTO accounts (source_account_id, institution, source_name, account_type, type_locked, is_manual, include_in_spending, display_order, last_new_data_at)
+         VALUES ($1, $2, $3, $4, true, true, $5, (SELECT coalesce(max(display_order), 0) + 1 FROM accounts), now()) RETURNING id",
+    )
+    .bind(format!("manual:{}", Uuid::new_v4()))
+    .bind(institution)
+    .bind(name)
+    .bind(account_type)
+    .bind(!NOT_SPENDING.contains(&account_type))
+    .fetch_one(db)
+    .await
+}
+
 /// Add a manual account (loans, the HSA, anything SimpleFIN and Plaid can't reach).
 pub async fn create(State(st): State<AppState>, ctx: Ctx, Form(f): Form<NewAccount>) -> Res {
     let name: String = f.name.unwrap_or_default().trim().chars().take(80).collect();
@@ -93,17 +108,7 @@ pub async fn create(State(st): State<AppState>, ctx: Ctx, Form(f): Form<NewAccou
         return Ok(ctx.redirect_alert("/accounts", e));
     }
     let mut tx = st.db.begin().await?;
-    let id: Uuid = sqlx::query_scalar(
-        "INSERT INTO accounts (source_account_id, institution, source_name, account_type, type_locked, is_manual, include_in_spending, display_order, last_new_data_at)
-         VALUES ($1, $2, $3, $4, true, true, $5, (SELECT coalesce(max(display_order), 0) + 1 FROM accounts), now()) RETURNING id",
-    )
-    .bind(format!("manual:{}", Uuid::new_v4()))
-    .bind(&institution)
-    .bind(&name)
-    .bind(&t)
-    .bind(!NOT_SPENDING.contains(&t.as_str()))
-    .fetch_one(&mut *tx)
-    .await?;
+    let id = insert_manual(&mut tx, &name, &institution, &t).await?;
     record_balance(&mut tx, id, &t, cents.unwrap(), date.unwrap()).await?;
     tx.commit().await?;
     Ok(ctx.redirect_notice(&format!("/accounts/{id}"), &format!("Added {name}")))

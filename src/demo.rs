@@ -229,8 +229,14 @@ impl Demo {
 
 /// Sends a signed-in request to the demo copy of the app when the demo cookie is set.
 pub async fn switch(State((demo, app)): State<(Arc<Demo>, Router)>, req: Request, next: Next) -> Response {
-    let on = CookieJar::from_headers(req.headers()).get(DEMO_COOKIE).is_some_and(|c| c.value() == "1");
-    if !on {
+    let cookie_on = CookieJar::from_headers(req.headers()).get(DEMO_COOKIE).is_some_and(|c| c.value() == "1");
+    // A locked session is in demo whatever its cookie says: only a passkey gets it out.
+    let locked = req.extensions().get::<Session>().is_some_and(|s| s.demo_locked);
+    // These decide whether you're in demo, so they always talk to the real app.
+    if req.uri().path().starts_with("/api/v1/demo/") {
+        return next.run(req).await;
+    }
+    if !cookie_on && !locked {
         return next.run(req).await;
     }
     // Sign-in settings belong to the real app; in the demo they'd only mislead.
@@ -255,7 +261,15 @@ pub async fn switch(State((demo, app)): State<(Arc<Demo>, Router)>, req: Request
     if let Some(a) = parts.extensions.get::<ConnectInfo<SocketAddr>>() {
         fresh.extensions_mut().insert(*a);
     }
-    app.oneshot(fresh).await.into_response()
+    let mut reply = app.oneshot(fresh).await.into_response();
+    if locked && !cookie_on {
+        // Put the screen back in step with the server.
+        let c = format!("{DEMO_COOKIE}=1; Path=/; Max-Age=31536000; SameSite=Lax");
+        if let Ok(v) = axum::http::HeaderValue::from_str(&c) {
+            reply.headers_mut().append(axum::http::header::SET_COOKIE, v);
+        }
+    }
+    reply
 }
 
 /// Sample trips, recurring bills, renamed merchants and rules, so every screen

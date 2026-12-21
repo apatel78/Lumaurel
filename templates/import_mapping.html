@@ -14,6 +14,11 @@
 </section>
 
 <form method="post" action="/settings/import" class="card form-grid">
+  <button class="sr-only" tabindex="-1" aria-hidden="true" name="commit_action" value="preview">Preview</button>
+  <div class="detected">
+    <span>We read this as a <strong>{% if kind == "transactions" %}transactions{% else %}holdings{% endif %}</strong> file</span>
+    <button class="btn small" name="commit_action" value="{% if kind == "transactions" %}as_holdings{% else %}as_transactions{% endif %}">Not right? Read it as {% if kind == "transactions" %}holdings{% else %}transactions{% endif %}</button>
+  </div>
   <input type="hidden" name="account_id" value="{{ account_id }}">
   <input type="hidden" name="kind" value="{{ kind }}">
   <textarea name="csv" hidden>{{ csv }}</textarea>
@@ -21,15 +26,22 @@
   {% if kind == "transactions" %}
     <div class="form-grid two">
       <label class="field"><span>Date</span>{% let key = "date" %}{% include "import_select.html" %}</label>
-      <label class="field"><span>Date order</span><select name="mapping[date_order]">
-        {% for (v, label) in [("MDY", "Month/day/year (US)"), ("DMY", "Day/month/year"), ("YMD", "Year-month-day only")] %}<option value="{{ v }}"{% if self.val("date_order") == *v %} selected{% endif %}>{{ label }}</option>{% endfor %}
-      </select></label>
-      <label class="field"><span>Description</span>{% let key = "description" %}{% include "import_select.html" %}</label>
+      <fieldset class="field"><legend>How dates are written</legend>
+        <div class="chips">
+        {% for (v, label) in [("MDY", "Month/day/year"), ("DMY", "Day/month/year"), ("YMD", "Year-month-day")] %}<label class="chip-choice"><input type="radio" name="mapping[date_order]" value="{{ v }}"{% if self.val("date_order") == *v %} checked{% endif %}><span>{{ label }}</span></label>{% endfor %}
+        </div>
+      </fieldset>
+      <label class="field"><span>Description (optional)</span>{% let key = "description" %}{% include "import_select.html" %}</label>
       <label class="field"><span>Payee (optional)</span>{% let key = "payee" %}{% include "import_select.html" %}</label>
-      <label class="field"><span>Amount (one signed column)</span>{% let key = "amount" %}{% include "import_select.html" %}</label>
+      <label class="field"><span>Amount (one column, with + and −)</span>{% let key = "amount" %}{% include "import_select.html" %}</label>
       <label class="field"><span>Memo (optional)</span>{% let key = "memo" %}{% include "import_select.html" %}</label>
-      <label class="field"><span>Or money out</span>{% let key = "debit" %}{% include "import_select.html" %}</label>
-      <label class="field"><span>and money in</span>{% let key = "credit" %}{% include "import_select.html" %}</label>
+      <details class="field wide separate"{% if !self.val("debit").is_empty() || !self.val("credit").is_empty() %} open{% endif %}>
+        <summary>This file has separate money-out and money-in columns</summary>
+        <div class="form-grid two">
+          <label class="field"><span>Money out</span>{% let key = "debit" %}{% include "import_select.html" %}</label>
+          <label class="field"><span>Money in</span>{% let key = "credit" %}{% include "import_select.html" %}</label>
+        </div>
+      </details>
       <label class="field"><span>Running balance (optional)</span>{% let key = "balance" %}{% include "import_select.html" %}</label>
     </div>
     <input type="hidden" name="mapping[negate]" value="0">
@@ -53,7 +65,7 @@
     <div class="stack">
       <h3>Preview</h3>
       <table class="plain"><tbody>
-        {% for p in r.preview %}<tr><td>{{ self.short(p.date) }}</td><td>{{ p.description }}</td>{% if r.kind == "transactions" %}<td class="muted">{% if p.amount_cents < 0 %}spent{% else %}received{% endif %}</td>{% endif %}<td class="r"><span class="amount">{{ l.money(p.amount_cents) }}</span></td></tr>{% endfor %}
+        {% for p in r.preview %}<tr><td>{{ self.short(p.date) }}</td><td>{{ p.description }}</td><td class="r"><span class="amount">{{ l.money(p.amount_cents) }}</span></td></tr>{% endfor %}
       </tbody></table>
       <p class="muted">{{ crate::ui::plural(r.rows as i64, "row") }}{% if let Some(rg) = r.range %} · {{ rg.first }} to {{ rg.last }}{% endif %}{% if r.kind == "transactions" %} · {{ r.added }} new, {{ r.updated }} updated, {{ r.unchanged }} already there{% endif %}{% if let Some(b) = r.resulting_balance %} · balance after import <span class="amount">{{ l.money(&b.cents) }}</span>{% endif %}</p>
       {% for w in r.warnings.iter() %}<p class="warn">{{ w }}</p>{% endfor %}
@@ -64,6 +76,7 @@
     </div>
   {% endif %}
   <div class="row">
+    {% if fresh %}<button class="btn ghost" formaction="/settings/import/{{ account_id }}/discard" formnovalidate>Cancel</button>{% endif %}
     <button class="btn" name="commit_action" value="preview">Preview</button>
     <button class="btn primary" name="commit_action" value="import" data-busy="Importing…">Import</button>
   </div>

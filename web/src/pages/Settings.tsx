@@ -16,6 +16,7 @@ export function SettingsPage({ version }: PageProps) {
   if (error) return <Failed error={error} />
   if (!d) return <Loading />
   const items: [string, string, string][] = [
+    ["#/settings/general", "General", "Display and other app-wide options"],
     ["#/settings/categories", "Categories", "Categorize spending and income"],
     ["#/rules", "Autosort", "Autocategorize transactions when they appear"],
     ["#/recurring", "Recurring", "Edit bills and income that repeat"],
@@ -39,6 +40,24 @@ export function SettingsPage({ version }: PageProps) {
             <span className="muted">{sub}</span>
           </a>
         ))}
+      </div>
+      <form method="post" action="/logout" onSubmit={() => tabCache.clear()}>
+        <button className="btn-ghost bad">Sign out</button>
+      </form>
+    </>
+  )
+}
+
+/** App-wide options that aren't about money data. More will live here over time. */
+export function GeneralPage({ run }: PageProps) {
+  const [lock, setLock] = useState<{ required: boolean; locked: boolean } | null>(null)
+  useEffect(() => {
+    api.demoLock().then(setLock, () => setLock({ required: false, locked: false }))
+  }, [])
+  return (
+    <>
+      <PageHead title="General" back={{ href: "#/settings", label: "settings" }} />
+      <div className="settings-grid">
         <label className="card settings-item rounded-setting">
           <span className="rounded-title">
             <strong>Rounded figures</strong>
@@ -59,10 +78,31 @@ export function SettingsPage({ version }: PageProps) {
           </span>
           <span className="muted">Show amounts to the nearest dollar</span>
         </label>
+        <label className="card settings-item rounded-setting">
+          <span className="rounded-title">
+            <strong>Passkey to leave demo mode</strong>
+            <span className="switch">
+              <input
+                type="checkbox"
+                role="switch"
+                aria-label="Require a passkey to turn off demo mode"
+                checked={lock?.required ?? false}
+                disabled={!lock || lock.locked}
+                onChange={async (e) => {
+                  const required = e.target.checked
+                  if (await run(api.setDemoLockRequired(required))) setLock({ required, locked: lock?.locked ?? false })
+                }}
+              />
+              <span />
+            </span>
+          </span>
+          <span className="muted">
+            {lock?.required
+              ? "On. Anyone using this device in demo mode can't see your real numbers without your passkey"
+              : "Require a passkey to turn off demo mode, so you can hand someone your device while it's on"}
+          </span>
+        </label>
       </div>
-      <form method="post" action="/logout" onSubmit={() => tabCache.clear()}>
-        <button className="btn-ghost bad">Sign out</button>
-      </form>
     </>
   )
 }

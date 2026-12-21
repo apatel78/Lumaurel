@@ -100,6 +100,10 @@ pub fn to_txns(header: &[String], data: &[Vec<String>], m: &TxnMapping) -> Resul
             if description.is_empty() {
                 description = payee.clone();
             }
+            // A file with no text column at all (a loan's payment history) gets a plain word.
+            if description.is_empty() && m.description.is_none() && m.payee.is_none() {
+                description = "Transaction".into();
+            }
             if description.is_empty() {
                 return Err("No description".into());
             }

@@ -12,33 +12,43 @@
 {% endif %}
 
 <section class="card">
-  <div class="card-head"><h2>Passkeys</h2><span class="muted">Keep at least two</span></div>
-  <ul class="list">
+  <div class="card-head"><h2>Passkeys</h2>
+    {% if passkeys.len() < 2 %}<span class="badge warn">Add a spare</span>{% else %}<span class="badge">{{ passkeys.len() }} saved</span>{% endif %}
+  </div>
+  <p class="muted">A passkey is how you sign in: your fingerprint, face or device PIN instead of a password. Save one on each device you use, plus a spare, so you can't get locked out</p>
+  <ul class="list pk-list">
     {% for pk in passkeys %}
-      <li class="item" style="padding-left:0;padding-right:0;flex-wrap:wrap">
-        <form method="post" action="/settings/security/passkeys/{{ pk.id }}" class="row" style="flex:1;min-width:200px">
-          <input type="text" name="device_label" value="{{ pk.label }}" maxlength="60" aria-label="Passkey name">
-          <button class="btn small">Rename</button>
-        </form>
-        <span class="item-sub">{{ pk.sub }}</span>
+      <li class="item pk">
+        <div class="item-main">
+          <strong>{{ pk.label }}</strong>
+          <span class="item-sub">{{ pk.sub }}</span>
+          <details class="pk-edit">
+            <summary>Rename</summary>
+            <form method="post" action="/settings/security/passkeys/{{ pk.id }}" class="row">
+              <input type="text" name="device_label" value="{{ pk.label }}" maxlength="60" aria-label="Passkey name">
+              <button class="btn small primary">Save</button>
+            </form>
+          </details>
+        </div>
         <form method="post" action="/settings/security/passkeys/{{ pk.id }}/remove" class="inline" data-confirm="Remove the passkey &quot;{{ pk.label }}&quot;?">
-          <button class="btn small danger"{% if passkeys.len() <= 1 %} disabled{% endif %}>Remove</button>
+          <button class="btn small danger"{% if passkeys.len() <= 1 %} disabled title="You need at least one passkey to sign in"{% endif %}>Remove</button>
         </form>
       </li>
     {% endfor %}
   </ul>
-  <div class="stack" data-passkey data-mode="create" data-options-url="/settings/security/passkeys/options" data-verify-url="/settings/security/passkeys">
+  <div class="stack pk-add" data-passkey data-mode="create" data-options-url="/settings/security/passkeys/options" data-verify-url="/settings/security/passkeys">
+    <strong>Save a passkey on this device</strong>
     <div class="row">
-      <input type="text" maxlength="60" placeholder="Name, e.g. MacBook" data-passkey-label aria-label="New passkey name">
-      <button class="btn primary" data-passkey-run>Add a passkey</button>
+      <input type="text" maxlength="60" placeholder="Name it, like MacBook" data-passkey-label aria-label="New passkey name">
+      <button class="btn primary" data-passkey-run>Add passkey</button>
     </div>
     <p class="danger" data-passkey-error role="alert"></p>
   </div>
 </section>
 
 <section class="card">
-  <h2>Add your phone or another device</h2>
-  <p class="muted">Makes a one-time link and QR code (10 minutes, single use). Scan it with the other device's camera, then create a passkey there. Use this when your passkey doesn't sync to that device.</p>
+  <h2>Use another device</h2>
+  <p class="muted">Want to sign in on your phone or another computer? This makes a one-time link and QR code (10 minutes, single use). Open it on that device to save a passkey there</p>
   <form method="post" action="/settings/security/enroll_link"><button class="btn">Show a one-time link</button></form>
 </section>
 

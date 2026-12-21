@@ -2,7 +2,7 @@ import { useEffect, useState, type ReactNode } from "react"
 import { api, type AccountFull, type AccountPage as One, type AccountsPage as Data, type LoanTerms } from "../api"
 import { dollars, longDate, money, shortDate, signed, toInput } from "../format"
 import { AreaChart, Sparkline } from "../components/Charts"
-import { Failed, Loading, PageHead, Stat, useReturnFocus } from "../components/Bits"
+import { Chips, Failed, Loading, PageHead, Stat, useReturnFocus } from "../components/Bits"
 import { CategoryPill } from "../components/Transactions"
 import { RowPanel } from "../components/TxnPanel"
 import { Holdings, payoffLine } from "./Investments"
@@ -35,19 +35,10 @@ function AddAccount({ types, today, run, onDone }: { types: Data["types"]; today
           Institution
           <input className="input" required maxLength={80} placeholder="Loan servicer" value={f.institution} onChange={set("institution")} />
         </label>
-        <label>
-          Type
-          <select className="select" required value={f.account_type} onChange={set("account_type")}>
-            <option value="" disabled>
-              Choose type
-            </option>
-            {types.map((t) => (
-              <option key={t.key} value={t.key}>
-                {t.label}
-              </option>
-            ))}
-          </select>
-        </label>
+        <div className="field-block wide">
+          <span>Type</span>
+          <Chips label="Account type" value={f.account_type} options={types} onChange={(k) => setF({ ...f, account_type: k })} />
+        </div>
         <label>
           {f.account_type === "loan" || f.account_type === "credit_card" ? "Amount owed" : "Balance"}
           <input className="input" required inputMode="decimal" placeholder="12500" value={f.balance} onChange={set("balance")} />

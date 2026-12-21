@@ -324,3 +324,53 @@ body.hide-dups-on .conn-accounts li.dup { display: none; }
 .more-history span { font-size: 13px; }
 .more-history .btn.small { min-height: 32px; height: 32px; padding: 0 14px; font-size: 14px; }
 @media (max-width: 640px) { .more-history .btn.small { min-height: 40px; height: 40px; } }
+
+/* Passkeys: a clear list, with Rename tucked away until wanted. */
+.pk-list .item { padding-left: 0; padding-right: 0; align-items: flex-start; }
+.pk-edit summary { display: inline-block; margin-top: 2px; font-size: 13px; color: var(--muted-fg); cursor: pointer; text-decoration: underline; text-underline-offset: 3px; list-style: none; }
+.pk-edit summary::-webkit-details-marker { display: none; }
+.pk-edit[open] summary { margin-bottom: 8px; }
+.pk-edit .row { display: flex; gap: 8px; align-items: center; }
+.pk-add { border-top: 1px solid var(--border); padding-top: 14px; margin-top: 6px; }
+
+/* ---- Choices: radio cards and chips, used instead of dropdowns where there are only a few options */
+fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
+legend { padding: 0; font-size: 13px; font-weight: 500; margin-bottom: 6px; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; padding: 0; margin: -1px; }
+.choices { display: grid; gap: 8px; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); }
+.choice { position: relative; display: flex; align-items: flex-start; gap: 10px; padding: 11px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--bg); cursor: pointer; }
+.choice:hover { border-color: var(--input-line); }
+.choice input { position: absolute; opacity: 0; pointer-events: none; }
+.choice::before { content: ""; flex: none; width: 16px; height: 16px; margin-top: 2px; border: 1.5px solid var(--input-line); border-radius: 50%; }
+.choice:has(input:checked) { border-color: var(--primary); background: color-mix(in srgb, var(--primary) 10%, var(--bg)); }
+.choice:has(input:checked)::before { border-color: var(--primary); background: radial-gradient(var(--primary) 0 45%, transparent 50%); }
+.choice:has(input:focus-visible) { outline: 2px solid var(--chart); outline-offset: 1px; }
+.choice span { display: grid; gap: 2px; min-width: 0; }
+.choice small { color: var(--muted-fg); font-size: 12.5px; overflow-wrap: anywhere; }
+.choice.new strong { color: var(--primary); }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip-choice { position: relative; }
+.chip-choice input { position: absolute; opacity: 0; pointer-events: none; }
+.chip-choice span { display: inline-flex; align-items: center; min-height: 34px; padding: 0 14px; border: 1px solid var(--border); border-radius: 999px; background: var(--bg); font-size: 14px; cursor: pointer; }
+.chip-choice:hover span { border-color: var(--input-line); }
+.chip-choice input:checked + span { border-color: var(--primary); background: color-mix(in srgb, var(--primary) 14%, var(--bg)); font-weight: 500; }
+.chip-choice input:focus-visible + span { outline: 2px solid var(--chart); outline-offset: 1px; }
+.import-form .new-account { display: none; padding: 14px; border: 1px dashed var(--input-line); border-radius: 10px; }
+.import-form:has(input[name="account_id"][value="new"]:checked) .new-account { display: grid; }
+.new-account .wide { grid-column: 1 / -1; }
+.detected { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; padding: 10px 12px; border-radius: 10px; background: var(--accent); font-size: 14px; }
+button.linklike { background: none; border: 0; padding: 0; color: var(--muted-fg); font: inherit; font-size: 13px; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; min-height: 0; }
+button.linklike:hover { color: var(--fg); }
+@media (max-width: 640px) { .chip-choice span { min-height: 40px; } .choices { grid-template-columns: 1fr; } }
+
+/* Dropdowns: one calm look everywhere (the list itself is drawn by the browser). */
+select { cursor: pointer; text-overflow: ellipsis; transition: border-color 0.12s; }
+select:hover { border-color: var(--input-line); }
+select option { background: var(--card); color: var(--fg); }
+
+/* Long names wrap inside their card instead of stretching the page. */
+.choices { grid-template-columns: repeat(auto-fill, minmax(min(220px, 100%), 1fr)); }
+.choice { min-width: 0; }
+.choice strong { overflow-wrap: anywhere; }
+.item-sub, .item-main { overflow-wrap: anywhere; }
+details.separate > summary { cursor: pointer; font-size: 13px; color: var(--muted-fg); margin-bottom: 8px; }

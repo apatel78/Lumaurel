@@ -152,6 +152,19 @@ export interface TxnPage {
   outflow_cents: Cents
 }
 
+/** POST a JSON body (the passkey and settings endpoints speak JSON, not forms). */
+async function json<T>(path: string, body: unknown): Promise<T> {
+  const res = await fetch(path, {
+    method: "POST",
+    headers: { Accept: "application/json", "Content-Type": "application/json" },
+    credentials: "same-origin",
+    body: JSON.stringify(body),
+  })
+  const out = await res.json().catch(() => ({}))
+  if (!res.ok) throw new Error(out.error ?? `${res.status} ${res.statusText}`)
+  return out as T
+}
+
 async function get<T>(path: string): Promise<T> {
   const res = await fetch(path, { headers: { Accept: "application/json" }, credentials: "same-origin" })
   if (res.status === 401) {
@@ -527,6 +540,14 @@ export const api = {
     if (!res.ok) throw new Error(body.error ?? `${res.status} ${res.statusText}`)
     return body as Done
   },
+
+  /** Is "require a passkey to turn off demo mode" on, and is this device locked into demo mode right now? */
+  demoLock: () => get<{ required: boolean; locked: boolean }>("/api/v1/demo/lock"),
+  setDemoLockRequired: (required: boolean) => json<Done>("/api/v1/demo/lock", { required }),
+  /** Demo mode was just turned on: lock it if the setting asks for that. */
+  demoLockStart: () => json<{ locked: boolean }>("/api/v1/demo/lock/start", {}),
+  demoLeaveOptions: () => json<{ options: unknown }>("/api/v1/demo/leave/options", {}),
+  demoLeave: (credential: unknown) => json<Done>("/api/v1/demo/leave", { credential }),
 
   categories: () => get<{ categories: CategoryFull[] }>("/api/v1/categories"),
   /** One kind's category ids, in their new order. */

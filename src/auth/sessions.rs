@@ -16,6 +16,8 @@ pub struct Session {
     pub user_agent: Option<String>,
     pub restricted: bool,
     pub trusted: bool,
+    /// Demo mode is locked on for this session until a passkey is used.
+    pub demo_locked: bool,
 }
 
 /// How long a restricted session lasts.
@@ -63,7 +65,7 @@ pub async fn from_token(db: &mut PgConnection, key: &[u8], token: &str) -> sqlx:
     }
     let id = id_for(key, token);
     let s: Option<Session> =
-        sqlx::query_as("SELECT id, created_at, last_seen_at, expires_at, user_agent, restricted, trusted FROM owner_sessions WHERE id = $1")
+        sqlx::query_as("SELECT id, created_at, last_seen_at, expires_at, user_agent, restricted, trusted, demo_locked FROM owner_sessions WHERE id = $1")
             .bind(&id)
             .fetch_optional(&mut *db)
             .await?;
@@ -88,7 +90,7 @@ pub async fn end_token(db: &mut PgConnection, key: &[u8], token: &str) -> sqlx::
 }
 
 pub async fn all(db: &mut PgConnection) -> sqlx::Result<Vec<Session>> {
-    sqlx::query_as("SELECT id, created_at, last_seen_at, expires_at, user_agent, restricted, trusted FROM owner_sessions ORDER BY last_seen_at DESC")
+    sqlx::query_as("SELECT id, created_at, last_seen_at, expires_at, user_agent, restricted, trusted, demo_locked FROM owner_sessions ORDER BY last_seen_at DESC")
         .fetch_all(db)
         .await
 }

@@ -19,6 +19,7 @@ pub struct ManualRow {
     pub id: Uuid,
     pub label: String,
     pub name: String,
+    pub brief: String,
     pub sub: String,
 }
 
@@ -37,6 +38,7 @@ struct ImportPage {
     imports: Vec<PastImport>,
     /// The account you came from, picked in the list.
     selected: Option<Uuid>,
+    types: Vec<(&'static str, &'static str)>,
 }
 
 #[derive(serde::Deserialize)]
@@ -55,11 +57,15 @@ async fn manual_rows(st: &AppState, ctx: &Ctx) -> Res<Vec<ManualRow>> {
             let mine: Vec<&(Uuid, String, Option<DateTime<Utc>>)> = maps.iter().filter(|m| m.0 == a.id).collect();
             let last = mine.iter().filter_map(|m| m.2).max();
             let kinds: Vec<&str> = mine.iter().map(|m| m.1.as_str()).collect();
-            let mut sub = format!("{} · {} · Last import {}", a.institution, a.type_label(), ui::time_label(last, ctx.tz));
+            let mut sub = format!("{} · {}", a.institution, a.type_label());
+            // Only say so when there has been an import; an account made by hand may never get one.
+            if last.is_some() {
+                sub.push_str(&format!(" · Last import {}", ui::time_label(last, ctx.tz)));
+            }
             if !kinds.is_empty() {
                 sub.push_str(&format!(" · Saved columns: {}", kinds.join(", ")));
             }
-            ManualRow { id: a.id, label: format!("{} ({})", a.name(), a.institution), name: a.name(), sub }
+            ManualRow { id: a.id, label: format!("{} ({})", a.name(), a.institution), name: a.name(), brief: format!("{} · {}", a.institution, a.type_label()), sub }
         })
         .collect())
 }
@@ -95,7 +101,8 @@ pub async fn import_page(State(st): State<AppState>, ctx: Ctx, axum::extract::Qu
         })
         .collect();
     let selected = q.account.and_then(|a| Uuid::parse_str(&a).ok());
-    render(ImportPage { l: ctx.layout("Import Data"), accounts, imports, selected })
+    let types = crate::models::ACCOUNT_TYPES.iter().map(|t| (*t, crate::models::type_label(t))).collect();
+    render(ImportPage { l: ctx.layout("Import Data"), accounts, imports, selected, types })
 }
 
 #[derive(Template)]
@@ -114,6 +121,8 @@ struct MappingPage {
     file_name: String,
     result: Option<ImportResult>,
     error: Option<String>,
+    /// An account with nothing in it yet (just made for this file), which Cancel removes.
+    fresh: bool,
 }
 
 impl MappingPage {
@@ -137,13 +146,15 @@ impl MappingPage {
 /// Step 1: the uploaded file, its columns guessed (or your saved choice).
 pub async fn inspect_import(State(st): State<AppState>, ctx: Ctx, mut mp: Multipart) -> Res {
     let mut account_id = String::new();
-    let mut kind = String::new();
+    let (mut new_name, mut new_institution, mut new_type) = (String::new(), String::new(), String::new());
     let mut bytes: Option<Vec<u8>> = None;
     let mut file_name = String::new();
     while let Ok(Some(field)) = mp.next_field().await {
         match field.name().unwrap_or("") {
             "account_id" => account_id = field.text().await.unwrap_or_default(),
-            "kind" => kind = field.text().await.unwrap_or_default(),
+            "new_name" => new_name = field.text().await.unwrap_or_default(),
+            "new_institution" => new_institution = field.text().await.unwrap_or_default(),
+            "new_type" => new_type = field.text().await.unwrap_or_default(),
             "file" => {
                 file_name = field.file_name().unwrap_or_default().chars().take(100).collect();
                 match field.bytes().await {
@@ -154,13 +165,53 @@ pub async fn inspect_import(State(st): State<AppState>, ctx: Ctx, mut mp: Multip
             _ => {}
         }
     }
-    let Ok(account_id) = Uuid::parse_str(account_id.trim()) else { return Ok(ctx.redirect_alert("/settings/import", "Pick an account")) };
-    let kind = if importer::KINDS.contains(&kind.as_str()) { kind } else { "transactions".into() };
     let Some(bytes) = bytes.filter(|b| !b.is_empty()) else { return Ok(ctx.redirect_alert("/settings/import", "Choose a CSV file")) };
     if bytes.len() > importer::MAX_CSV_BYTES {
         return Ok(ctx.redirect_alert("/settings/import", "The file is larger than 2 MB"));
     }
     let csv = importer::decode(&bytes);
+    // The file is checked first, so a bad one doesn't leave a new account behind.
+    let kind = match importer::detect_kind(&csv) {
+        Ok(k) => k.to_string(),
+        Err(e) => return Ok(ctx.redirect_alert("/settings/import", &e.to_string())),
+    };
+    let account_id = if account_id.trim() == "new" {
+        let name: String = new_name.trim().chars().take(80).collect();
+        let institution: String = new_institution.trim().chars().take(80).collect();
+        if name.is_empty() {
+            return Ok(ctx.redirect_alert("/settings/import", "Name the new account"));
+        }
+        if institution.is_empty() {
+            return Ok(ctx.redirect_alert("/settings/import", "Say which institution the new account is at"));
+        }
+        if !crate::models::ACCOUNT_TYPES.contains(&new_type.as_str()) {
+            return Ok(ctx.redirect_alert("/settings/import", "Choose what kind of account it is"));
+        }
+        let mut conn = st.db.acquire().await?;
+        // The same account named twice in a row is reused, not doubled.
+        let same: Option<Uuid> = sqlx::query_scalar("SELECT id FROM accounts WHERE is_manual AND lower(institution) = lower($1) AND lower(coalesce(display_name, source_name)) = lower($2) LIMIT 1")
+            .bind(&institution)
+            .bind(&name)
+            .fetch_optional(&mut *conn)
+            .await?;
+        // The same name and institution as one you have, but a different kind: say so rather than guess.
+        if let Some(id) = same {
+            let have: String = sqlx::query_scalar("SELECT account_type FROM accounts WHERE id = $1").bind(id).fetch_one(&mut *conn).await?;
+            if have != new_type {
+                return Ok(ctx.redirect_alert(
+                    "/settings/import",
+                    &format!("You already have a {} account called {name} at {institution}. Pick it from the list, or give the new one a different name", crate::models::type_label(&have).to_lowercase()),
+                ));
+            }
+        }
+        match same {
+            Some(id) => id,
+            None => crate::web::accounts::insert_manual(&mut conn, &name, &institution, &new_type).await?,
+        }
+    } else {
+        let Ok(id) = Uuid::parse_str(account_id.trim()) else { return Ok(ctx.redirect_alert("/settings/import", "Pick an account")) };
+        id
+    };
     let info = match importer::inspect_file(&st.db, account_id, &kind, &csv).await {
         Ok(i) => i,
         Err(e) => return Ok(ctx.redirect_alert("/settings/import", &e.to_string())),
@@ -181,6 +232,7 @@ pub async fn inspect_import(State(st): State<AppState>, ctx: Ctx, mut mp: Multip
         file_name,
         result: None,
         error: None,
+        fresh: is_fresh(&st.db, account_id).await,
     })
 }
 
@@ -200,11 +252,36 @@ pub async fn run_import(State(st): State<AppState>, ctx: Ctx, Form(pairs): Form<
     let balance_raw = get("balance");
     let as_of_raw = get("as_of_date");
     let bfh = all_values(&pairs, "balance_from_holdings").iter().any(|v| v == "1");
-    let dry_run = get("commit_action") == "preview";
+    let action = get("commit_action");
+    // "It's really holdings / transactions": read the same file the other way, with fresh guesses.
+    if let Some(other) = action.strip_prefix("as_").filter(|k| importer::KINDS.contains(k)) {
+        let Ok(info) = importer::inspect_file(&st.db, account_id, other, &csv).await else { return Ok(ctx.redirect_alert("/settings/import", "That file can't be read that way")) };
+        let mut conn = st.db.acquire().await?;
+        let account = Account::find(&mut conn, account_id).await?.or_404()?;
+        return render(MappingPage {
+            l: ctx.layout("Check columns"),
+            account_id,
+            account_name: account.name(),
+            m: info.guess.clone(),
+            kind: other.to_string(),
+            csv,
+            info,
+            balance: String::new(),
+            as_of_date: ctx.today.to_string(),
+            balance_from_holdings: true,
+            file_name: get("file_name").chars().take(100).collect(),
+            result: None,
+            error: None,
+            fresh: is_fresh(&st.db, account_id).await,
+        });
+    }
+    // Only the Import button saves anything; any other action just previews.
+    let dry_run = action != "import";
     let file_name: String = get("file_name").chars().take(100).collect();
     let mut conn = st.db.acquire().await?;
-    let account = Account::find(&mut conn, account_id).await?.or_404()?;
+    let Some(account) = Account::find(&mut conn, account_id).await? else { return Ok(ctx.redirect_alert("/settings/import", "Pick an account")) };
     drop(conn);
+    let fresh_now = is_fresh(&st.db, account_id).await;
     let page = |result: Option<ImportResult>, error: Option<String>, info: Inspection| MappingPage {
         l: ctx.layout("Check columns"),
         account_id,
@@ -219,6 +296,7 @@ pub async fn run_import(State(st): State<AppState>, ctx: Ctx, Form(pairs): Form<
         file_name: file_name.clone(),
         result,
         error,
+        fresh: fresh_now,
     };
     let balance = if balance_raw.trim().is_empty() {
         None
@@ -290,4 +368,28 @@ pub fn import_message(r: &ImportResult) -> String {
         let newer = r.newer_balance.map(|d| format!(". The balance from {} is newer, so it stays current", d.format("%b %-d, %Y"))).unwrap_or_default();
         format!("Imported: {} new, {} updated, {} already there{skipped}{newer}", r.added, r.updated, r.unchanged)
     }
+}
+
+/// A manual account with no data of any kind yet.
+async fn is_fresh(db: &sqlx::PgPool, id: Uuid) -> bool {
+    sqlx::query_scalar(
+        "SELECT a.is_manual AND NOT EXISTS (SELECT 1 FROM transactions WHERE account_id = a.id) AND NOT EXISTS (SELECT 1 FROM balance_snapshots WHERE account_id = a.id)
+           AND NOT EXISTS (SELECT 1 FROM holding_snapshots WHERE account_id = a.id) AND NOT EXISTS (SELECT 1 FROM csv_imports WHERE account_id = a.id)
+         FROM accounts a WHERE a.id = $1",
+    )
+    .bind(id)
+    .fetch_optional(db)
+    .await
+    .ok()
+    .flatten()
+    .unwrap_or(false)
+}
+
+/// Cancel on "Check columns": drops the account made for this file if nothing was imported into it.
+pub async fn discard_import(State(st): State<AppState>, Path(id): Path<Uuid>) -> Res {
+    if is_fresh(&st.db, id).await {
+        sqlx::query("DELETE FROM csv_mappings WHERE account_id = $1").bind(id).execute(&st.db).await?;
+        sqlx::query("DELETE FROM accounts WHERE id = $1").bind(id).execute(&st.db).await?;
+    }
+    Ok(redirect("/settings/import"))
 }

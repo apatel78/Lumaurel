@@ -347,6 +347,9 @@ pub async fn passkey_options(State(st): State<AppState>, ctx: Ctx) -> Res {
     if ctx.session.is_none() {
         return Ok(json_error(StatusCode::UNAUTHORIZED, "Not signed in"));
     }
+    if ctx.session.as_ref().is_some_and(|s| s.demo_locked) {
+        return Ok(json_error(StatusCode::FORBIDDEN, "Leave demo mode with your passkey first"));
+    }
     let mut conn = st.db.acquire().await?;
     let (options, id) = passkeys::registration_options(&mut conn, &st.webauthn).await?;
     Ok(options_reply(options, &id, ctx.secure))
@@ -354,6 +357,9 @@ pub async fn passkey_options(State(st): State<AppState>, ctx: Ctx) -> Res {
 
 pub async fn add_passkey(State(st): State<AppState>, ctx: Ctx, headers: axum::http::HeaderMap, Json(body): Json<CredentialBody>) -> Res {
     let Some(session) = &ctx.session else { return Ok(json_error(StatusCode::UNAUTHORIZED, "Not signed in")) };
+    if session.demo_locked {
+        return Ok(json_error(StatusCode::FORBIDDEN, "Leave demo mode with your passkey first"));
+    }
     let label = body.device_label.clone().filter(|l| !l.trim().is_empty()).unwrap_or_else(|| policy::device_label(ctx.user_agent.as_deref()).into());
     let mut conn = st.db.acquire().await?;
     if passkeys::complete_registration(&mut conn, &st.webauthn, body.credential, &ceremony_id(&headers), &label).await?.is_none() {
@@ -367,4 +373,81 @@ pub async fn add_passkey(State(st): State<AppState>, ctx: Ctx, headers: axum::ht
         add_cookie(&mut r, &session_cookie(&token, ctx.secure, false));
     }
     Ok(with_flash(r, "Passkey added", ctx.secure))
+}
+
+// ---- Demo mode lock ----------------------------------------------------------
+//
+// "Require a passkey to turn off demo mode": a session that starts demo mode while this is on is
+// locked into it on the server. Clearing cookies or storage doesn't help; only a passkey does.
+
+const DEMO_LOCK_SETTING: &str = "demo_requires_passkey";
+
+async fn lock_setting(conn: &mut sqlx::PgConnection) -> sqlx::Result<bool> {
+    Ok(crate::models::settings::get(conn, DEMO_LOCK_SETTING).await?.and_then(|v| v.as_bool()).unwrap_or(false))
+}
+
+fn session_id(ctx: &Ctx) -> Option<&str> {
+    ctx.session.as_ref().map(|s| s.id.as_str())
+}
+
+/// GET: whether the setting is on, and whether this session is locked into demo mode.
+pub async fn demo_lock_status(State(st): State<AppState>, ctx: Ctx) -> Res {
+    let mut conn = st.db.acquire().await?;
+    let required = lock_setting(&mut conn).await?;
+    let locked = ctx.session.as_ref().is_some_and(|s| s.demo_locked);
+    Ok(Json(json!({ "required": required, "locked": locked })).into_response())
+}
+
+#[derive(Deserialize)]
+pub struct LockSetting {
+    required: bool,
+}
+
+/// POST: turns the setting on or off. While locked into demo mode it can't be changed.
+pub async fn demo_lock_settings(State(st): State<AppState>, ctx: Ctx, Json(body): Json<LockSetting>) -> Res {
+    if ctx.session.as_ref().is_some_and(|s| s.demo_locked) {
+        return Ok(json_error(StatusCode::FORBIDDEN, "Leave demo mode with your passkey first"));
+    }
+    let mut conn = st.db.acquire().await?;
+    crate::models::settings::set(&mut conn, DEMO_LOCK_SETTING, &json!(body.required)).await?;
+    Ok(Json(json!({ "ok": true, "required": body.required })).into_response())
+}
+
+/// POST: demo mode was just turned on. With the setting on, this session is locked into it.
+pub async fn demo_lock_start(State(st): State<AppState>, ctx: Ctx) -> Res {
+    let mut conn = st.db.acquire().await?;
+    let required = lock_setting(&mut conn).await?;
+    if required && let Some(id) = session_id(&ctx) {
+        sqlx::query("UPDATE owner_sessions SET demo_locked = true WHERE id = $1").bind(id).execute(&mut *conn).await?;
+    }
+    Ok(Json(json!({ "locked": required && session_id(&ctx).is_some() })).into_response())
+}
+
+/// POST: a passkey challenge for leaving a locked demo.
+pub async fn demo_leave_options(State(st): State<AppState>, ctx: Ctx) -> Res {
+    let mut conn = st.db.acquire().await?;
+    if rate_limit::blocked(&mut conn, &ctx.ip, "login").await? {
+        return Ok(too_many());
+    }
+    match passkeys::authentication_options(&mut conn, &st.webauthn).await {
+        Ok((options, id)) => Ok(options_reply(options, &id, ctx.secure)),
+        Err(e) => Ok(json_error(StatusCode::UNPROCESSABLE_ENTITY, &e.to_string())),
+    }
+}
+
+/// POST: the passkey's answer. If it checks out, this session leaves demo mode for good.
+pub async fn demo_leave(State(st): State<AppState>, ctx: Ctx, headers: axum::http::HeaderMap, Json(body): Json<CredentialBody>) -> Res {
+    let mut conn = st.db.acquire().await?;
+    if rate_limit::blocked(&mut conn, &ctx.ip, "login").await? {
+        return Ok(too_many());
+    }
+    let ok = passkeys::complete_authentication(&mut conn, &st.webauthn, body.credential, &ceremony_id(&headers)).await?;
+    rate_limit::record(&mut conn, &ctx.ip, "login", ok.is_some()).await?;
+    if ok.is_none() {
+        return Ok(json_error(StatusCode::UNAUTHORIZED, "That passkey was not accepted"));
+    }
+    if let Some(id) = session_id(&ctx) {
+        sqlx::query("UPDATE owner_sessions SET demo_locked = false WHERE id = $1").bind(id).execute(&mut *conn).await?;
+    }
+    Ok(Json(json!({ "ok": true })).into_response())
 }

@@ -116,3 +116,16 @@ export function useReturnFocus() {
     [opener, label],
   )
 }
+
+/** A few options shown as tappable chips, instead of a dropdown. */
+export function Chips<T extends string>({ value, options, onChange, label }: { value: T | ""; options: { key: T; label: string }[]; onChange: (key: T) => void; label: string }) {
+  return (
+    <div className="chips" role="radiogroup" aria-label={label}>
+      {options.map((o) => (
+        <button type="button" key={o.key} role="radio" aria-checked={value === o.key} className="chip-choice" onClick={() => onChange(o.key)}>
+          {o.label}
+        </button>
+      ))}
+    </div>
+  )
+}

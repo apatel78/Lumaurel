@@ -135,6 +135,7 @@ fn owner_routes() -> Router<AppState> {
         .route("/settings/import", get(settings::import_page).post(settings::run_import).layer(import_limit()))
         .route("/settings/import/inspect", post(settings::inspect_import).layer(import_limit()))
         .route("/settings/import/{id}/undo", post(settings::undo_import))
+        .route("/settings/import/{id}/discard", post(settings::discard_import))
         .route("/settings/export", get(settings::export_page))
         .route("/settings/export/{kind}", get(settings::export_download))
         // JSON for the React app in web/ (served from /app/).
@@ -164,6 +165,10 @@ fn owner_routes() -> Router<AppState> {
         .route("/api/v1/accounts/arrange", post(accounts::arrange))
         .route("/api/v1/categories", get(api_pages::categories))
         .route("/api/v1/settings", get(api_pages::settings))
+        .route("/api/v1/demo/lock", get(auth::demo_lock_status).post(auth::demo_lock_settings))
+        .route("/api/v1/demo/lock/start", post(auth::demo_lock_start))
+        .route("/api/v1/demo/leave/options", post(auth::demo_leave_options))
+        .route("/api/v1/demo/leave", post(auth::demo_leave))
         .route("/api/v1/sidebar", get(api_v1::sidebar))
         .route("/api/v1/rules/{id}/toggle", post(organize::toggle_rule))
 }

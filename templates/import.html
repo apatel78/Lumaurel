@@ -3,19 +3,32 @@
 <header class="page-head"><div class="head-title"><a class="back-link" href="/app/#/settings" aria-label="Back to settings" title="Back to settings"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg></a><h1>Import Data</h1></div></header>
 <p class="muted">For institutions SimpleFIN and Plaid can't reach. Download a CSV from the institution's website, then import it into a manual account. Re-importing overlapping files never creates duplicates.</p>
 
-{% if accounts.is_empty() %}
-  <section class="card"><p class="muted">First add a manual account (type Loan for a student loan, HSA for an HSA) on <a href="/accounts">Accounts</a></p></section>
-{% else %}
-  <form method="post" action="/settings/import/inspect" enctype="multipart/form-data" class="card form-grid">
-    <label class="field"><span>Account</span>
-      <select name="account_id">{% for a in accounts %}<option value="{{ a.id }}"{% if let Some(s) = selected %}{% if s.to_string() == a.id.to_string() %} selected{% endif %}{% endif %}>{{ a.label }}</option>{% endfor %}</select>
-    </label>
-    <label class="field"><span>What's in the file</span>
-      <select name="kind"><option value="transactions">Transactions (activity, history)</option><option value="holdings">Holdings (positions)</option></select>
-    </label>
-    <label class="field"><span>CSV file</span><input type="file" name="file" accept=".csv,text/csv,text/plain" required></label>
-    <div><button class="btn primary">Next: check columns</button></div>
-  </form>
+<form method="post" action="/settings/import/inspect" enctype="multipart/form-data" class="card form-grid import-form">
+  <fieldset class="field">
+    <legend>Which account is the file for?</legend>
+    <div class="choices">
+      <label class="choice new"><input type="radio" name="account_id" value="new" required{% if accounts.is_empty() %} checked{% endif %}>
+        <span><strong>+ New manual account</strong><small>For an institution you don't have yet</small></span></label>
+      {% for a in accounts %}
+        <label class="choice"><input type="radio" name="account_id" value="{{ a.id }}" required{% if let Some(s) = selected %}{% if s.to_string() == a.id.to_string() %} checked{% endif %}{% endif %}>
+          <span><strong>{{ a.name }}</strong><small>{{ a.brief }}</small></span></label>
+      {% endfor %}
+    </div>
+  </fieldset>
+  <div class="new-account form-grid two">
+    <label class="field"><span>Account name</span><input type="text" name="new_name" maxlength="80" placeholder="Direct Loan"></label>
+    <label class="field"><span>Institution</span><input type="text" name="new_institution" maxlength="80" placeholder="Loan servicer"></label>
+    <fieldset class="field wide">
+      <legend>Kind of account</legend>
+      <div class="chips">
+        {% for (v, label) in types %}<label class="chip-choice"><input type="radio" name="new_type" value="{{ v }}"><span>{{ label }}</span></label>{% endfor %}
+      </div>
+    </fieldset>
+  </div>
+  <label class="field"><span>CSV file</span><input type="file" name="file" accept=".csv,text/csv,text/plain" required></label>
+  <p class="muted">We'll work out whether it lists transactions or holdings, then you check the columns before anything is saved</p>
+  <div><button class="btn primary">Next: check columns</button></div>
+</form>
 
   {% if !imports.is_empty() %}
   <section class="card flush">
@@ -27,6 +40,7 @@
   </section>
   {% endif %}
 
+  {% if !accounts.is_empty() %}
   <section class="card flush">
     <div class="card-head"><h2>Manual accounts</h2></div>
     <ul class="list">

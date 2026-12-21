@@ -2192,7 +2192,7 @@ async fn card_files_guess_the_sign_and_trips_skip_unconfirmed_bills(db: PgPool) 
     let seen = importer::inspect_file(&a.state.db, card, "transactions", normal).await.unwrap();
     assert_ne!(seen.guess.get("negate").map(String::as_str), Some("true"));
     let page = a.get(&format!("/settings/import?account={card}")).await.body;
-    assert!(page.contains(&format!(r#"<option value="{card}" selected>"#)), "{page}");
+    assert!(page.contains(&format!(r#"value="{card}" required checked"#)), "{page}");
 
     // Rent that repeats but hasn't been confirmed still isn't suggested for a trip.
     let today = a.state.cfg.today();
@@ -2378,4 +2378,155 @@ async fn paid_off_loans_and_payoff_dates_are_not_transactions(db: PgPool) {
     let left: i64 = a.scalar(&format!("SELECT count(*) FROM transactions WHERE account_id = '{loan}'")).await;
     let kept: i64 = a.scalar("SELECT count(*) FROM archived_transactions WHERE reason = 'loan_junk'").await;
     assert_eq!((left, kept), (0, 2), "removed rows are archived, not lost");
+}
+
+async fn upload(a: &App, fields: &[(&str, &str)], csv: &str) -> Reply {
+    let boundary = "XBOUNDARY";
+    let mut body = String::new();
+    for (k, v) in fields {
+        body.push_str(&format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{k}\"\r\n\r\n{v}\r\n"));
+    }
+    body.push_str(&format!("--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.csv\"\r\nContent-Type: text/csv\r\n\r\n{csv}\r\n--{boundary}--\r\n"));
+    a.send(a.req("POST", "/settings/import/inspect").header(header::CONTENT_TYPE, format!("multipart/form-data; boundary={boundary}")).body(Body::from(body)).unwrap()).await
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn an_import_can_make_its_own_account_and_works_out_what_the_file_holds(db: PgPool) {
+    let mut a = app(db);
+    a.sign_in().await;
+    let page = a.get("/settings/import").await.body;
+    assert!(page.contains("New manual account") && !page.contains(r#"name="kind""#), "no kind dropdown: {page}");
+
+    // Activity is read as transactions, in a brand-new account.
+    let new = [("account_id", "new"), ("new_name", "Direct Loan"), ("new_institution", "Servicer"), ("new_type", "loan")];
+    let r = upload(&a, &new, "Date,Description,Amount\n11/01/2026,Payment,350.00\n").await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert!(r.body.contains("We read this as a <strong>transactions</strong> file"), "{}", r.body);
+    assert_eq!(a.scalar::<i64>("SELECT count(*) FROM accounts WHERE is_manual AND source_name = 'Direct Loan' AND account_type = 'loan'").await, 1);
+
+    // The same new account named again is reused, and a list of positions is read as holdings.
+    let r = upload(&a, &new, "Symbol,Description,Quantity,Price,Market Value\nVTI,Total Market,10,250,2500\n").await;
+    assert!(r.body.contains("<strong>holdings</strong>"), "{}", r.body);
+    assert_eq!(a.scalar::<i64>("SELECT count(*) FROM accounts WHERE source_name = 'Direct Loan'").await, 1);
+
+    // Incomplete or unreadable: no account is left behind.
+    let r = upload(&a, &[("account_id", "new"), ("new_name", "Half"), ("new_institution", ""), ("new_type", "loan")], "Date,Description,Amount\n11/01/2026,A,1\n").await;
+    assert_eq!(r.status, StatusCode::SEE_OTHER);
+    let r = upload(&a, &[("account_id", "new"), ("new_name", "Junk"), ("new_institution", "X"), ("new_type", "loan")], "not a table").await;
+    assert_eq!(r.status, StatusCode::SEE_OTHER);
+    assert_eq!(a.scalar::<i64>("SELECT count(*) FROM accounts WHERE source_name IN ('Half', 'Junk')").await, 0);
+
+    // Not right? Read it the other way.
+    let id: Uuid = sqlx::query_scalar("SELECT id FROM accounts WHERE source_name = 'Direct Loan'").fetch_one(&a.state.db).await.unwrap();
+    let r = a
+        .post_form("/settings/import", &[("account_id", id.to_string()), ("kind", "transactions".into()), ("csv", "Date,Description,Amount\n11/01/2026,Payment,350.00\n".into()), ("commit_action", "as_holdings".into())])
+        .await;
+    assert!(r.body.contains("<strong>holdings</strong>"), "{}", r.body);
+
+    // An account made by hand and never imported into doesn't claim a "last import".
+    assert!(!a.get("/settings/import").await.body.contains("Last import never"));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn export_starts_with_the_last_month_and_leaves_out_duplicate_accounts(db: PgPool) {
+    let a = signed_in_with_bank(db).await;
+    let page = a.get("/settings/export").await.body;
+    let today = a.state.cfg.today();
+    let month_ago = today.checked_sub_months(chrono::Months::new(1)).unwrap();
+    assert!(page.contains(&format!(r#"name="from" value="{month_ago}""#)) && page.contains(&format!(r#"name="to" value="{today}""#)), "{page}");
+    assert!(page.contains("Download your data as a CSV file"));
+
+    let all = a.get("/settings/export/transactions").await.body;
+    let before = all.lines().count();
+    sqlx::query("UPDATE accounts SET hidden = true, duplicate_of = (SELECT id FROM accounts WHERE id <> a.id LIMIT 1) FROM accounts a WHERE accounts.id = a.id AND accounts.id = (SELECT id FROM accounts ORDER BY id LIMIT 1)")
+        .execute(&a.state.db)
+        .await
+        .unwrap();
+    let after = a.get("/settings/export/transactions").await.body.lines().count();
+    assert!(after < before, "a duplicate account's rows are left out ({after} vs {before})");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn cancelling_check_columns_removes_the_account_made_for_the_file(db: PgPool) {
+    let mut a = app(db);
+    a.sign_in().await;
+    let new = [("account_id", "new"), ("new_name", "Temp"), ("new_institution", "Somewhere"), ("new_type", "checking")];
+    upload(&a, &new, "Date,Description,Amount\n2026-11-01,Coffee,-4\n").await;
+    let id: Uuid = sqlx::query_scalar("SELECT id FROM accounts WHERE source_name = 'Temp'").fetch_one(&a.state.db).await.unwrap();
+    // Dates written year-first are guessed as such, and Cancel leaves nothing behind.
+    let page = upload(&a, &new, "Date,Description,Amount\n2026-11-01,Coffee,-4\n").await.body;
+    assert!(page.contains(r#"value="YMD" checked"#), "{page}");
+    a.post_form(&format!("/settings/import/{id}/discard"), &[]).await;
+    assert_eq!(a.scalar::<i64>("SELECT count(*) FROM accounts WHERE source_name = 'Temp'").await, 0);
+
+    // An account that already has data is never removed by it.
+    let kept = manual_account(&a, "loan", "Has data").await;
+    sqlx::query("INSERT INTO balance_snapshots (account_id, as_of_date, balance_cents, source) VALUES ($1, '2026-11-01', -100, 'manual')").bind(kept).execute(&a.state.db).await.unwrap();
+    a.post_form(&format!("/settings/import/{kept}/discard"), &[]).await;
+    assert_eq!(a.scalar::<i64>(&format!("SELECT count(*) FROM accounts WHERE id = '{kept}'")).await, 1);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn repeat_imports_say_what_would_go_wrong_and_do_not_pile_up(db: PgPool) {
+    let a = app(db);
+    let card = manual_account(&a, "credit_card", "Blue Card").await;
+    let file = "Date,Description,Amount\n11/01/2026,Coffee,4.00\n11/02/2026,Books,20.00\n";
+    import(&a, card, "transactions", file, None).await;
+    // The same file again with the signs flipped would double every row: warn about it.
+    let mut req = import_req(card, "transactions", file);
+    req.dry_run = true;
+    req.mapping = Some(lumaurel::imports::mappings::RawMapping::from([("date".into(), "Date".into()), ("description".into(), "Description".into()), ("amount".into(), "Amount".into()), ("negate".into(), "true".into())]));
+    let r = importer::run(&a.state.db, &a.state.cfg, req).await.unwrap();
+    assert!(r.warnings.iter().any(|w| w.contains("opposite sign")), "{:?}", r.warnings);
+
+    // The same positions again aren't another entry in the history.
+    let brokerage = manual_account(&a, "brokerage", "Brokerage").await;
+    let positions = "Symbol,Description,Quantity,Price,Market Value\nVTI,Vanguard ETF,10,250,2500\n";
+    import(&a, brokerage, "holdings", positions, None).await;
+    import(&a, brokerage, "holdings", positions, None).await;
+    let n: i64 = a.scalar(&format!("SELECT count(*) FROM csv_imports WHERE account_id = '{brokerage}' AND kind = 'holdings'")).await;
+    assert_eq!(n, 1);
+
+    // A new account with the name of one you have, but another kind, is refused rather than guessed.
+    let mut a = a;
+    a.sign_in().await;
+    let r = upload(&a, &[("account_id", "new"), ("new_name", "Blue Card"), ("new_institution", "Manual"), ("new_type", "savings")], file).await;
+    assert_eq!(r.status, StatusCode::SEE_OTHER);
+    assert_eq!(a.scalar::<i64>("SELECT count(*) FROM accounts WHERE source_name = 'Blue Card'").await, 1);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_locked_demo_stays_demo_until_a_passkey_is_used(db: PgPool) {
+    let mut a = signed_in_with_bank(db.clone()).await;
+    let name: String = a.scalar("SELECT left(current_database()::text, 58) || '_demo'").await;
+    sqlx::query(&format!("DROP DATABASE IF EXISTS \"{name}\" WITH (FORCE)")).execute(&db).await.unwrap();
+    sqlx::query("UPDATE accounts SET display_name = 'Zebra Secret Account'").execute(&db).await.unwrap();
+    let real = a.cookie.clone().unwrap();
+
+    // Off by default: demo mode is only a cookie, and starting it locks nothing.
+    let s = a.get_api("/api/v1/demo/lock").await;
+    assert_eq!((s["required"].as_bool(), s["locked"].as_bool()), (Some(false), Some(false)));
+    assert_eq!(a.post_json("/api/v1/demo/lock/start", serde_json::json!({}), None).await.json()["locked"], false);
+
+    // Turn the setting on, then start demo mode: this session is locked in.
+    assert_eq!(a.post_json("/api/v1/demo/lock", serde_json::json!({ "required": true }), None).await.status, StatusCode::OK);
+    assert_eq!(a.post_json("/api/v1/demo/lock/start", serde_json::json!({}), None).await.json()["locked"], true);
+
+    // Clearing the demo cookie doesn't bring the real numbers back: the server still answers with demo data.
+    a.cookie = Some(real.clone());
+    let accounts = a.get("/api/v1/accounts").await;
+    assert!(!accounts.body.contains("Zebra Secret") && accounts.body.contains("Northwind"), "{}", accounts.body);
+    assert!(a.get("/settings/export/transactions").await.body.lines().count() > 1);
+    assert!(!a.get("/settings/export/transactions").await.body.contains("Zebra"), "exports are demo data too");
+
+    // Nothing else lets the person at the keyboard out: not the setting, not a made-up passkey, not adding their own.
+    assert_eq!(a.post_json("/api/v1/demo/lock", serde_json::json!({ "required": false }), None).await.status, StatusCode::FORBIDDEN);
+    let r = a.post_json("/api/v1/demo/leave", serde_json::json!({ "credential": {} }), None).await;
+    assert!(r.status.is_client_error(), "{}", r.body);
+    assert_eq!(a.post_json("/settings/security/passkeys/options", serde_json::json!({}), None).await.status, StatusCode::FORBIDDEN);
+    assert!(!a.get("/api/v1/accounts").await.body.contains("Zebra Secret"), "still demo");
+
+    // With the passkey accepted (simulated here), the session is free again.
+    sqlx::query("UPDATE owner_sessions SET demo_locked = false").execute(&db).await.unwrap();
+    assert!(a.get("/api/v1/transactions").await.body.contains("Zebra Secret"));
 }

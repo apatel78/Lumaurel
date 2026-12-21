@@ -4,6 +4,7 @@ import { StrictMode, useEffect, useState } from "react"
 import { createRoot } from "react-dom/client"
 import { api, tabCache, type SidebarData } from "./api"
 import { Sidebar } from "./components/Sidebar"
+import { lockDemoIfAsked, mayLeaveDemo } from "./demo"
 import { isDemo, setDemo } from "./format"
 import css from "./sidebar.css?inline"
 import confirmCss from "./confirm.css?inline"
@@ -38,8 +39,10 @@ function Shell({ page }: { page: string }) {
       syncing={syncing}
       onSync={sync}
       demo={isDemo()}
-      onToggleDemo={() => {
+      onToggleDemo={async () => {
+        if (isDemo() && !(await mayLeaveDemo((m) => alert(m)))) return
         setDemo(!isDemo())
+        if (isDemo()) await lockDemoIfAsked()
         tabCache.clear()
         location.reload()
       }}

@@ -2,7 +2,7 @@ import { useEffect, useState } from "react"
 import { CategoryMark } from "../components/CategoryMark"
 import { api, type Category, type RecurringItem, type RecurringPage as Data, type Suggestion } from "../api"
 import { CADENCE_LABEL, dollars, longDate, money, signed, toInput } from "../format"
-import { BackLink, useReturnFocus } from "../components/Bits"
+import { BackLink, Chips, useReturnFocus } from "../components/Bits"
 import { confirmDialog } from "../confirm"
 import type { PageProps } from "./types"
 
@@ -45,26 +45,26 @@ function RecurringForm({ draft, cats, cadences, submit, onSave, onCancel }: { dr
         Name
         <input className="input" autoFocus required maxLength={100} value={d.name} onChange={set("name")} />
       </label>
+      <div className="field-block wide">
+        <span>Is it a bill or a deposit?</span>
+        <Chips
+          label="Money in or out"
+          value={d.direction}
+          options={[
+            { key: "out", label: "Bill (money out)" },
+            { key: "in", label: "Deposit (money in)" },
+          ]}
+          onChange={(k) => setD({ ...d, direction: k })}
+        />
+      </div>
       <label>
         Amount
-        <span className="input-group">
-          <select className="select" aria-label="Money in or out" value={d.direction} onChange={set("direction")}>
-            <option value="out">Bill (out)</option>
-            <option value="in">Deposit (in)</option>
-          </select>
-          <input className="input" required inputMode="decimal" placeholder="15.49" value={d.amount} onChange={set("amount")} />
-        </span>
+        <input className="input" required inputMode="decimal" placeholder="15.49" value={d.amount} onChange={set("amount")} />
       </label>
-      <label>
-        Repeats
-        <select className="select" value={d.cadence} onChange={set("cadence")}>
-          {cadences.map((c) => (
-            <option key={c.key} value={c.key}>
-              {c.label}
-            </option>
-          ))}
-        </select>
-      </label>
+      <div className="field-block wide">
+        <span>Repeats</span>
+        <Chips label="How often it repeats" value={d.cadence} options={cadences} onChange={(k) => setD({ ...d, cadence: k })} />
+      </div>
       <label>
         Next date
         <input className="input" type="date" required value={d.next_date} onChange={set("next_date")} />

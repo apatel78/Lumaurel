@@ -122,9 +122,6 @@ pub fn txn_problem(m: &TxnMapping) -> Option<&'static str> {
     if m.date.is_none() {
         return Some("Choose the date column");
     }
-    if m.description.is_none() {
-        return Some("Choose the description column");
-    }
     if m.amount.is_none() && m.debit.is_none() && m.credit.is_none() {
         return Some("Choose an amount column, or money-out and money-in columns");
     }
@@ -181,17 +178,17 @@ fn pick(header: &[String], taken: &mut HashSet<String>, patterns: &[&str]) -> Op
 /// A first guess from the header row.
 pub fn guess_txn(header: &[String]) -> TxnMapping {
     let mut taken = HashSet::new();
-    let date = pick(header, &mut taken, &["^post(ed|ing)? date$", "^(transaction |trans )?date$", "date"]);
+    let date = pick(header, &mut taken, &["^post(ed|ing)? date$", "^(transaction |trans )?date$", "date", "^(fecha|datum|buchungstag|buchungsdatum|data|datum)( .*)?$"]);
     let balance = pick(header, &mut taken, &["balance", r"\bbal\b"]);
-    let debit = pick(header, &mut taken, &["^(debit|withdrawal|withdrawals|money out|charge|charges)( amount)?$"]);
-    let credit = pick(header, &mut taken, &["^(credit|deposit|deposits|money in|payment|payments)( amount)?$"]);
-    let amount = if debit.is_some() || credit.is_some() { None } else { pick(header, &mut taken, &["^(transaction )?amount$", "amount|amt"]) };
+    let debit = pick(header, &mut taken, &["^(debit|withdrawal|withdrawals|money out|charge|charges)( amount)?$", "^(cargo|debe|soll|debit|retrait)$"]);
+    let credit = pick(header, &mut taken, &["^(credit|deposit|deposits|money in|payment|payments)( amount)?$", "^(abono|haber|haben|credit|depot)$"]);
+    let amount = if debit.is_some() || credit.is_some() { None } else { pick(header, &mut taken, &["^(transaction )?amount$", "amount|amt", "total paid|amount paid|^paid$", "^(importe|monto|betrag|montant|importo|valor)$"]) };
     let description = pick(
         header,
         &mut taken,
-        &["^description$", "^(transaction )?(description|details)$", "description|details|narrative", "^name$", "merchant", "payee", "memo"],
+        &["^description$", "^(transaction )?(description|details)$", "^(action|transaction|type)$", "description|details|narrative", "^(concepto|descripcion|descripci n|beschreibung|verwendungszweck|buchungstext|libelle|libell|descrizione|descri o)$", "^name$", "merchant", "payee", "memo"],
     );
-    let payee = pick(header, &mut taken, &["^(payee|merchant)( name)?$"]);
+    let payee = pick(header, &mut taken, &["^(payee|merchant)( name)?$", "^security( description| name)?$"]);
     let memo = pick(header, &mut taken, &["^memo$|^notes?$"]);
     TxnMapping { date, description, payee, memo, amount, debit, credit, balance, negate: false, date_order: mdy() }
 }
@@ -224,5 +221,18 @@ mod tests {
         let m = guess_holdings(&h);
         assert_eq!(m.value.as_deref(), Some("Market Value"));
         assert_eq!(m.name.as_deref(), Some("Description"));
+    }
+
+    #[test]
+    fn guesses_brokerage_activity_and_loan_histories() {
+        let h = |cols: &[&str]| cols.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let m = guess_txn(&h(&["Run Date", "Action", "Symbol", "Security Description", "Quantity", "Price ($)", "Amount ($)"]));
+        assert_eq!(m.description.as_deref(), Some("Action"), "what happened beats the fund's name");
+        assert_eq!(m.payee.as_deref(), Some("Security Description"));
+        assert_eq!(m.amount.as_deref(), Some("Amount ($)"));
+        let m = guess_txn(&h(&["Payment Date", "Principal", "Interest", "Total Paid", "Remaining Balance"]));
+        assert_eq!(m.amount.as_deref(), Some("Total Paid"));
+        assert_eq!(m.balance.as_deref(), Some("Remaining Balance"));
+        assert!(txn_problem(&m).is_none(), "a file with no text column is still importable");
     }
 }

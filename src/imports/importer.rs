@@ -144,6 +144,17 @@ pub fn table(csv: &str) -> Result<Table, ImportError> {
 
 /// Text of an uploaded file: UTF-8, or Windows-1252 as banks often send.
 pub fn decode(bytes: &[u8]) -> String {
+    // Excel's "Unicode text" and some bank tools save UTF-16, which starts with a byte-order mark.
+    let utf16 = |rest: &[u8], le: bool| -> String {
+        let units: Vec<u16> = rest.as_chunks::<2>().0.iter().map(|p| if le { u16::from_le_bytes(*p) } else { u16::from_be_bytes(*p) }).collect();
+        String::from_utf16_lossy(&units)
+    };
+    if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
+        return utf16(rest, true);
+    }
+    if let Some(rest) = bytes.strip_prefix(&[0xFE, 0xFF]) {
+        return utf16(rest, false);
+    }
     match std::str::from_utf8(bytes) {
         Ok(s) => s.to_string(),
         Err(_) => bytes.iter().map(|&b| cp1252(b)).collect(),
@@ -227,6 +238,26 @@ fn warnings(account_type: &str, t: &Table, m: &mappings::TxnMapping, txns: &[Txn
         out.push(format!("{payments} {what}. Check they're filed under Transfers so the money isn't counted twice"));
     }
     out
+}
+
+/// Rows already in the account with the same date and text but the opposite sign: a sign that
+/// "flip signs" is set the wrong way round, which would add every row a second time.
+async fn opposite_sign_warning(db: &mut PgConnection, account_id: Uuid, txns: &[Txn]) -> sqlx::Result<Option<String>> {
+    let (Some(first), Some(last)) = (txns.iter().filter_map(|t| t.posted_date).min(), txns.iter().filter_map(|t| t.posted_date).max()) else { return Ok(None) };
+    let have: Vec<(NaiveDate, String, i64)> =
+        sqlx::query_as("SELECT posted_date, description_raw, amount_cents FROM transactions WHERE account_id = $1 AND posted_date BETWEEN $2 AND $3")
+            .bind(account_id)
+            .bind(first)
+            .bind(last)
+            .fetch_all(db)
+            .await?;
+    let have: std::collections::HashSet<(NaiveDate, &str, i64)> = have.iter().map(|(d, s, c)| (*d, s.as_str(), *c)).collect();
+    let flipped = txns
+        .iter()
+        .filter(|t| t.posted_date.is_some_and(|d| have.contains(&(d, t.description.as_str(), -t.amount_cents)) && !have.contains(&(d, t.description.as_str(), t.amount_cents))))
+        .count();
+    Ok((flipped > 0 && flipped * 2 >= txns.len())
+        .then(|| format!("{flipped} of these rows are already in this account with the opposite sign. If you've imported this file before, the \"flip signs\" box is set the other way this time, and importing would add them again")))
 }
 
 async fn latest_balance(db: &mut PgConnection, account: &ManualAccount) -> sqlx::Result<Option<BalanceOut>> {
@@ -391,6 +422,9 @@ pub async fn run(db: &PgPool, cfg: &Config, req: Request) -> Result<ImportResult
             return failed(first_errors("No rows could be read", &parsed.errors));
         }
         result.warnings = warnings(&account.account_type, &t, &m, &parsed.txns, first_time);
+        if let Some(w) = opposite_sign_warning(&mut tx, account.id, &parsed.txns).await? {
+            result.warnings.push(w);
+        }
         // A preview does the whole import and then throws it away, so its numbers are real.
         let (first, last) = (parsed.first.unwrap(), parsed.last.unwrap());
         let before: std::collections::HashSet<Uuid> = ids_of(&mut tx, account.id).await?.into_iter().collect();
@@ -481,11 +515,25 @@ pub async fn run(db: &PgPool, cfg: &Config, req: Request) -> Result<ImportResult
                 .bind(as_of)
                 .fetch_one(&mut *tx)
                 .await?;
+        let shape = "SELECT jsonb_agg(jsonb_build_array(security_id, quantity, market_value_cents) ORDER BY security_id) FROM holding_snapshots WHERE account_id = $1 AND as_of_date = $2";
+        let shape_before: Option<Value> = sqlx::query_scalar(shape).bind(account.id).bind(as_of).fetch_one(&mut *tx).await?;
         holdings_ingest::ingest(&mut tx, account.id, as_of, &parsed.holdings, "csv", now).await?;
+        let shape_after: Option<Value> = sqlx::query_scalar(shape).bind(account.id).bind(as_of).fetch_one(&mut *tx).await?;
         let mut previous = None;
+        let mut balance_changed = false;
         if let Some(c) = cents {
             previous = balance_on(&mut tx, account.id, as_of).await?;
             write_balance(&mut tx, &account, as_of, c).await?;
+            balance_changed = balance_on(&mut tx, account.id, as_of).await?.map(|b| b.0) != previous.as_ref().map(|p| p.0);
+        }
+        // Importing the same positions again changes nothing, so it isn't another entry to undo.
+        if shape_before == shape_after && !balance_changed {
+            result.resulting_balance = latest_balance(&mut tx, &account).await?;
+            if req.dry_run {
+                return Ok(result);
+            }
+            tx.commit().await?;
+            return Ok(result);
         }
         sqlx::query(
             "INSERT INTO csv_imports (account_id, transaction_ids, kind, balance_date, previous_balance_cents, previous_balance_source,
@@ -551,6 +599,17 @@ fn wrong_date_order(t: &Table, column: &str, chosen: &str) -> Option<&'static st
     (only(other, chosen) && !only(chosen, other)).then_some(other)
 }
 
+/// Transactions or holdings? Read from the header: a date plus an amount is activity;
+/// shares plus a value (and no date) is a list of positions.
+pub fn detect_kind(csv: &str) -> Result<&'static str, ImportError> {
+    let t = table(csv)?;
+    let txn = mappings::guess_txn(&t.header);
+    let hold = mappings::guess_holdings(&t.header);
+    let looks_like_activity = txn.date.is_some() && (txn.amount.is_some() || txn.debit.is_some() || txn.credit.is_some());
+    let looks_like_positions = hold.quantity.is_some() && hold.value.is_some();
+    Ok(if looks_like_activity || !looks_like_positions { "transactions" } else { "holdings" })
+}
+
 pub struct Inspection {
     pub header: Vec<String>,
     pub sample: Vec<Vec<String>>,
@@ -589,6 +648,13 @@ pub async fn inspect_file(db: &PgPool, account_id: Uuid, kind: &str, csv: &str) 
             if let Some(order) = m.date.as_ref().and_then(|col| wrong_date_order(&t, col, &m.date_order)) {
                 m.date_order = order.into();
             }
+            // Dates written year-first (2026-09-01) are year-first, whatever else is guessed.
+            if let Some(at) = m.date.as_ref().and_then(|col| t.header.iter().position(|h| h == col))
+                && t.data.iter().filter_map(|r| r.get(at)).filter(|c| !c.trim().is_empty()).all(|c| csv_file::parse_date(c, "YMD").is_some())
+                && t.data.iter().any(|r| r.get(at).is_some_and(|c| !c.trim().is_empty()))
+            {
+                m.date_order = "YMD".into();
+            }
             // A card file that's mostly "money in" lists purchases as positive.
             if account.account_type == "credit_card"
                 && rows::to_txns(&t.header, &t.data, &m).is_ok_and(|p| p.txns.len() > 1 && mostly_money_in(&p.txns))
@@ -600,4 +666,31 @@ pub async fn inspect_file(db: &PgPool, account_id: Uuid, kind: &str, csv: &str) 
         None => mappings::holdings_raw(&mappings::guess_holdings(&t.header)),
     };
     Ok(Inspection { sample: t.data.iter().take(5).cloned().collect(), row_count: t.data.len(), saved: saved.is_some(), guess, header: t.header })
+}
+
+#[cfg(test)]
+mod detect_tests {
+    use super::detect_kind;
+
+    #[test]
+    fn tells_activity_from_positions_by_the_header() {
+        assert_eq!(detect_kind("Date,Description,Amount\n01/02/2026,Coffee,-4.50\n").unwrap(), "transactions");
+        assert_eq!(detect_kind("Posting Date,Description,Debit,Credit,Balance\n01/02/2026,Coffee,4.50,,100\n").unwrap(), "transactions");
+        assert_eq!(detect_kind("Symbol,Description,Quantity,Price,Market Value\nVTI,Total Market,10,250,2500\n").unwrap(), "holdings");
+        // A brokerage's activity list also has shares, but it has dates and amounts.
+        assert_eq!(detect_kind("Date,Action,Symbol,Quantity,Price,Amount\n01/02/2026,Buy,VTI,1,250,-250\n").unwrap(), "transactions");
+        assert!(detect_kind("only a header").is_err());
+    }
+
+    #[test]
+    fn reads_utf16_files_and_foreign_headers() {
+        let mut bytes = vec![0xFF, 0xFE];
+        for u in "Date,Description,Amount\n".encode_utf16() {
+            bytes.extend(u.to_le_bytes());
+        }
+        assert_eq!(super::decode(&bytes), "Date,Description,Amount\n");
+        assert_eq!(super::detect_kind("Fecha,Concepto,Importe\n15/12/2026,Supermercado,-23.50\n").unwrap(), "transactions");
+        let m = super::mappings::guess_txn(&["Fecha".to_string(), "Concepto".to_string(), "Importe".to_string()]);
+        assert_eq!((m.date.as_deref(), m.description.as_deref(), m.amount.as_deref()), (Some("Fecha"), Some("Concepto"), Some("Importe")));
+    }
 }
