@@ -2438,10 +2438,14 @@ async fn export_starts_with_the_last_month_and_leaves_out_duplicate_accounts(db:
 
     let all = a.get("/settings/export/transactions").await.body;
     let before = all.lines().count();
-    sqlx::query("UPDATE accounts SET hidden = true, duplicate_of = (SELECT id FROM accounts WHERE id <> a.id LIMIT 1) FROM accounts a WHERE accounts.id = a.id AND accounts.id = (SELECT id FROM accounts ORDER BY id LIMIT 1)")
-        .execute(&a.state.db)
-        .await
-        .unwrap();
+    // Make the account that has the most transactions a copy of another one.
+    sqlx::query(
+        "UPDATE accounts SET hidden = true, duplicate_of = (SELECT id FROM accounts o WHERE o.id <> accounts.id LIMIT 1)
+         WHERE id = (SELECT account_id FROM transactions GROUP BY account_id ORDER BY count(*) DESC, account_id LIMIT 1)",
+    )
+    .execute(&a.state.db)
+    .await
+    .unwrap();
     let after = a.get("/settings/export/transactions").await.body.lines().count();
     assert!(after < before, "a duplicate account's rows are left out ({after} vs {before})");
 }
@@ -2508,9 +2512,11 @@ async fn a_locked_demo_stays_demo_until_a_passkey_is_used(db: PgPool) {
     assert_eq!((s["required"].as_bool(), s["locked"].as_bool()), (Some(false), Some(false)));
     assert_eq!(a.post_json("/api/v1/demo/lock/start", serde_json::json!({}), None).await.json()["locked"], false);
 
-    // Turn the setting on, then start demo mode: this session is locked in.
+    // Turn the setting on, then start demo mode the way the screen does: the demo cookie first, then the lock request.
     assert_eq!(a.post_json("/api/v1/demo/lock", serde_json::json!({ "required": true }), None).await.status, StatusCode::OK);
+    a.cookie = Some(format!("{real}; lumaurel_demo=1"));
     assert_eq!(a.post_json("/api/v1/demo/lock/start", serde_json::json!({}), None).await.json()["locked"], true);
+    assert!(a.get_api("/api/v1/demo/lock").await["locked"].as_bool().unwrap(), "status is readable from inside demo");
 
     // Clearing the demo cookie doesn't bring the real numbers back: the server still answers with demo data.
     a.cookie = Some(real.clone());
