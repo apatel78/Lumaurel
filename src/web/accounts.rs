@@ -308,3 +308,29 @@ pub async fn loan_terms(State(st): State<AppState>, ctx: Ctx, Path(id): Path<Uui
     }
     Ok(ctx.redirect_notice(&to, "Loan terms saved"))
 }
+
+#[derive(Deserialize)]
+pub struct ApyForm {
+    rate: Option<String>,
+}
+
+/// POST /accounts/{id}/apy: the rate a high-yield savings account pays, typed by hand. Empty clears it.
+pub async fn set_apy(State(st): State<AppState>, ctx: Ctx, Path(id): Path<Uuid>, Form(f): Form<ApyForm>) -> Res {
+    let to = format!("/accounts/{id}");
+    let rate = f.rate.unwrap_or_default().trim().trim_end_matches('%').trim().to_string();
+    let bps = match money::parse_dollars(&rate) {
+        _ if rate.is_empty() => None,
+        Ok(v) if (1..=2_500).contains(&v) => Some(v as i32),
+        _ => return Ok(ctx.redirect_alert(&to, "Enter the APY as a percentage, like 3.8")),
+    };
+    let n = sqlx::query("UPDATE accounts SET interest_rate_bps = $2 WHERE id = $1 AND account_type = 'hysa'")
+        .bind(id)
+        .bind(bps)
+        .execute(&st.db)
+        .await?
+        .rows_affected();
+    if n == 0 {
+        return Ok(ctx.redirect_alert(&to, "That isn't a high-yield savings account"));
+    }
+    Ok(ctx.redirect_notice(&to, if bps.is_some() { "APY saved" } else { "APY cleared" }))
+}

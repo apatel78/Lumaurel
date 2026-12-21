@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react"
-import { api, type AccountFull, type AccountPage as One, type AccountsPage as Data, type LoanTerms } from "../api"
+import { api, type AccountFull, type AccountPage as One, type AccountsPage as Data, type LoanTerms, type Apy } from "../api"
 import { dollars, longDate, money, shortDate, signed, toInput } from "../format"
 import { AreaChart, Sparkline } from "../components/Charts"
 import { Chips, Failed, Loading, PageHead, Stat, useReturnFocus } from "../components/Bits"
@@ -171,6 +171,7 @@ function Row({ a, action }: { a: AccountFull; action?: ReactNode }) {
         </div>
         <div className="s">
           {a.institution || "—"} · {a.type_label}
+          {a.apy && ` · ${a.apy.percent.toFixed(2)}% APY${a.apy.source === "estimated" ? " (est.)" : ""}`}
           {a.balance_date && ` · As of ${longDate(a.balance_date)}`}
         </div>
       </a>
@@ -329,6 +330,31 @@ function LoanTermsCard({ id, balance, terms, run }: { id: string; balance: numbe
   )
 }
 
+function ApyCard({ id, apy, run }: { id: string; apy: Apy | null; run: PageProps["run"] }) {
+  const [rate, setRate] = useState(apy?.source === "yours" ? String(apy.percent) : "")
+  return (
+    <section className="card">
+      <h2>APY</h2>
+      <p className="muted" style={{ margin: 0 }}>
+        {apy ? `${apy.percent.toFixed(2)}% APY · ${apy.note}` : "Banks don't send the rate. Type it in, or put it in the account name, like “3.80% APY”"}
+      </p>
+      <form
+        className="inline-form"
+        onSubmit={async (e) => {
+          e.preventDefault()
+          await run(api.saveApy(id, rate))
+        }}
+      >
+        <label>
+          APY %
+          <input className="input" inputMode="decimal" placeholder="3.8" value={rate} onChange={(e) => setRate(e.target.value)} />
+        </label>
+        <button className="btn-outline">Save</button>
+      </form>
+    </section>
+  )
+}
+
 export function AccountPage({ id, o, version, run }: PageProps & { id: string }) {
   const [d, setD] = useState<One | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -450,6 +476,7 @@ export function AccountPage({ id, o, version, run }: PageProps & { id: string })
           )}
         </section>
       </div>
+      {a.account_type === "hysa" && <ApyCard key={`${a.id}-${d.apy?.percent}-${d.apy?.source}`} id={a.id} apy={d.apy ?? null} run={run} />}
       {d.loan && <LoanTermsCard key={`${a.id}-${d.loan.rate_bps}-${d.loan.payment_cents}`} id={a.id} balance={a.balance_cents} terms={d.loan} run={run} />}
       {!!d.holdings?.length && <Holdings d={{ holdings: d.holdings }} period={false} />}
       <section className="tx-card">

@@ -31,7 +31,7 @@ pub async fn refresh(db: &mut PgConnection, today: NaiveDate) -> sqlx::Result<i6
          JOIN accounts a ON a.id = t.account_id
          LEFT JOIN categories c ON c.id = t.category_id
          WHERE t.amount_cents > 0 AND t.posted_date >= $1 AND NOT t.pending AND NOT a.hidden
-           AND a.account_type IN ('checking', 'savings')
+           AND a.account_type IN ('checking', 'savings', 'hysa')
            AND t.kind NOT IN ('transfer', 'refund', 'interest')
            AND coalesce(c.key, '') NOT IN ('interest', 'dividends', 'transfer')
            AND (c.kind IS NULL OR c.kind = 'income')

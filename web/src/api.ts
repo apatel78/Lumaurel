@@ -404,6 +404,7 @@ export interface AccountFull extends Account {
   include_in_spending: boolean
   last_new_data_at: string | null
   sparkline?: Cents[]
+  apy?: Apy | null
   /** "SimpleFIN", "Plaid", "Manual" or "Disconnected". */
   source: string
   /** Set when this is a second copy of another account; it's hidden and not counted. */
@@ -419,8 +420,15 @@ export interface AccountsPage {
   today: string
 }
 
+export interface Apy {
+  percent: number
+  source: "yours" | "name" | "estimated"
+  note: string
+}
+
 export interface AccountPage {
   loan?: LoanTerms | null
+  apy?: Apy | null
   holdings?: InvestHolding[]
   account: AccountFull
   history: Series
@@ -575,6 +583,7 @@ export const api = {
     const r = await post<Done & { changes?: RuleChange[] }>(id == null ? "/settings/rules" : `/settings/rules/${id}`, pairs({ ...f, preview: "1" }))
     return { count: Number(r.message), changes: r.changes ?? [] }
   },
+  saveApy: (id: string, rate: string) => post<Done>(`/accounts/${id}/apy`, pairs({ rate })),
   saveLoanTerms: (id: string, rate: string, payment: string) => post<Done>(`/accounts/${id}/loan`, pairs({ rate, payment })),
   bulkUndo: () => post<Msg>("/transactions/bulk_undo", []),
 }

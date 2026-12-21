@@ -7,7 +7,7 @@ use uuid::Uuid;
 
 use crate::categorize::payees;
 
-pub const ACCOUNT_TYPES: [&str; 8] = ["checking", "savings", "credit_card", "brokerage", "retirement", "hsa", "loan", "other"];
+pub const ACCOUNT_TYPES: [&str; 9] = ["checking", "savings", "hysa", "credit_card", "brokerage", "retirement", "hsa", "loan", "other"];
 pub const LIABILITIES: [&str; 2] = ["credit_card", "loan"];
 /// Purchases in these accounts are not day-to-day spending by default.
 pub const NOT_SPENDING: [&str; 3] = ["brokerage", "retirement", "loan"];
@@ -18,6 +18,7 @@ pub fn type_label(t: &str) -> &'static str {
     match t {
         "checking" => "Checking",
         "savings" => "Savings",
+        "hysa" => "HYSA",
         "credit_card" => "Credit card",
         "brokerage" => "Brokerage",
         "retirement" => "Retirement",
@@ -29,7 +30,7 @@ pub fn type_label(t: &str) -> &'static str {
 
 pub fn group_of(t: &str) -> &'static str {
     match t {
-        "checking" | "savings" => "cash",
+        "checking" | "savings" | "hysa" => "cash",
         "credit_card" => "credit",
         "brokerage" | "retirement" => "investments",
         "hsa" => "hsa",
@@ -74,7 +75,8 @@ pub fn guess_account_type(name: &str, institution: &str, has_holdings: bool) -> 
     });
     static RETIRE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b(roth|ira|401 ?\(?k\)?|403 ?\(?b\)?|457|sep|retirement|pension)\b").unwrap());
     static CHECKING: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"checking|spend(ing)?\b|debit").unwrap());
-    static SAVINGS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"savings|hysa|\bapy\b|high.?yield|money market|\bcash account\b|\bcash\b|vault").unwrap());
+    static HYSA: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"hysa|\bapy\b|high.?yield").unwrap());
+    static SAVINGS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"savings|money market|\bcash account\b|\bcash\b|vault").unwrap());
     static BROKER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"brokerage|individual|invest|stocks?|crypto|automated|portfolio|joint|trust").unwrap());
     static CARD_BANKS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"capital one|discover|american express|\bciti\b|barclays|synchrony").unwrap());
     static NOT_CARD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"360|bank").unwrap());
@@ -93,6 +95,8 @@ pub fn guess_account_type(name: &str, institution: &str, has_holdings: bool) -> 
         "retirement"
     } else if CHECKING.is_match(&n) {
         "checking"
+    } else if HYSA.is_match(&n) {
+        "hysa"
     } else if SAVINGS.is_match(&n) {
         "savings"
     } else if has_holdings || BROKER.is_match(&n) {
@@ -393,11 +397,11 @@ mod tests {
     fn guesses_account_and_security_types() {
         assert_eq!(guess_account_type("Discover it Card", "Discover", false), "credit_card");
         assert_eq!(guess_account_type("Vanguard 401(k)", "Vanguard", true), "retirement");
-        assert_eq!(guess_account_type("Marcus High Yield Savings", "Marcus", false), "savings");
+        assert_eq!(guess_account_type("Marcus High Yield Savings", "Marcus", false), "hysa");
         assert_eq!(guess_account_type("Direct Loan", "Nelnet", false), "loan");
         assert_eq!(guess_account_type("Robinhood Individual", "Robinhood", true), "brokerage");
         assert_eq!(guess_account_type("BTC Wallet", "Kraken", false), "brokerage");
-        assert_eq!(guess_account_type("Individual 3.80% APY (6104)", "Wealthfront", false), "savings");
+        assert_eq!(guess_account_type("Individual 3.80% APY (6104)", "Wealthfront", false), "hysa");
         assert_eq!(guess_account_type("Premier", "Barclays", false), "credit_card", "a card bank's account without a type word");
         assert_eq!(guess_security_type(Some("FXAIX"), "Fidelity 500 Index Fund"), "mutual_fund");
         assert_eq!(guess_security_type(Some("BTC"), "Bitcoin"), "crypto");

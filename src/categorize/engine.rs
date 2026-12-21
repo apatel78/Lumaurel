@@ -10,7 +10,7 @@ use uuid::Uuid;
 use super::defaults;
 
 pub const TRANSFER_WINDOW_DAYS: i64 = 4;
-pub const CASH: [&str; 2] = ["checking", "savings"];
+pub const CASH: [&str; 3] = ["checking", "savings", "hysa"];
 pub const LIABILITY: [&str; 2] = ["credit_card", "loan"];
 pub const INVEST: [&str; 3] = ["brokerage", "retirement", "hsa"];
 

@@ -374,9 +374,16 @@ pub async fn accounts(State(st): State<AppState>, ctx: Ctx) -> Res {
     for (id, _, c) in hist {
         spark.entry(id).or_default().push(display_balance(types[&id], c));
     }
+    let mut rates: HashMap<Uuid, Value> = HashMap::new();
+    for a in all.iter().filter(|a| a.account_type == "hysa" && !a.hidden) {
+        if let Some(r) = crate::apy::for_id(&mut conn, a.id, &a.name(), ctx.today).await? {
+            rates.insert(a.id, json!(r));
+        }
+    }
     let with_spark = |a: &Account| {
         let mut v = account_json(a, now);
         v["sparkline"] = json!(spark.get(&a.id).cloned().unwrap_or_default());
+        v["apy"] = rates.get(&a.id).cloned().unwrap_or(Value::Null);
         v
     };
     let groups: Vec<Value> = GROUP_ORDER
@@ -424,9 +431,11 @@ pub async fn account(State(st): State<AppState>, ctx: Ctx, Path(id): Path<Uuid>)
     let params = Params { account: Some(id.to_string()), ..Default::default() };
     let (recent, _) = Search::new(&params).rows(&mut conn).await?;
     let loan = if a.account_type == "loan" { Some(loan_json(&mut conn, id, ctx.today).await?) } else { None };
+    let apy = if a.account_type == "hysa" { crate::apy::for_id(&mut conn, id, &a.name(), ctx.today).await? } else { None };
     let holdings = if a.investment() { report::holdings(&mut conn, &[id], ctx.today - Duration::days(30)).await? } else { vec![] };
     Ok(Json(json!({
         "loan": loan,
+        "apy": apy,
         "holdings": holdings.iter().map(holding_json).collect::<Vec<_>>(),
         "account": account_json(&a, chrono::Utc::now()),
         "history": series(&history),

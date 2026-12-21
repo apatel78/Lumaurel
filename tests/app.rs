@@ -2044,6 +2044,26 @@ async fn loan_terms_and_holdings_show_on_the_account(db: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn a_high_yield_savings_account_shows_its_apy(db: PgPool) {
+    let a = signed_in_with_bank(db).await;
+    let h = manual_account(&a, "hysa", "Rainy day").await;
+    let url = format!("/accounts/{h}/apy");
+    for bad in ["abc", "0", "40"] {
+        assert_eq!(a.post_api(&url, &[("rate", bad.into())]).await.status, StatusCode::UNPROCESSABLE_ENTITY, "{bad}");
+    }
+    assert!(a.get_api(&format!("/api/v1/accounts/{h}")).await["apy"].is_null());
+    assert_eq!(a.post_api(&url, &[("rate", "3.85%".into())]).await.status, StatusCode::OK);
+    let d = a.get_api(&format!("/api/v1/accounts/{h}")).await;
+    assert_eq!((d["apy"]["percent"].as_f64(), d["apy"]["source"].as_str()), (Some(3.85), Some("yours")));
+    assert_eq!(a.post_api(&url, &[("rate", "".into())]).await.status, StatusCode::OK);
+    assert!(a.get_api(&format!("/api/v1/accounts/{h}")).await["apy"].is_null());
+    let list = a.get_api("/api/v1/accounts").await;
+    assert!(list["types"].as_array().unwrap().iter().any(|t| t["key"] == "hysa"));
+    let other = manual_account(&a, "savings", "Plain").await;
+    assert_eq!(a.post_api(&format!("/accounts/{other}/apy"), &[("rate", "1".into())]).await.status, StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn a_file_neither_renames_a_security_nor_invents_a_gain(db: PgPool) {
     let a = signed_in_with_bank(db).await;
     let (symbol, name): (String, String) =
