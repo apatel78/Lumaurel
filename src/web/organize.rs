@@ -361,11 +361,11 @@ pub async fn recurring_list(State(st): State<AppState>, ctx: Ctx) -> Res {
         "due_out_cents": due_out, "due_in_cents": due_in, "year_out_cents": year_out, "year_in_cents": year_in,
         "next": next_bill.map(|(d, i)| json!({ "name": i.name, "amount_cents": -i.amount_cents, "date": d })),
     });
-    // The high-yield savings accounts, for adding their interest and showing the rate it's worked out from.
+    // The accounts that can pay interest (savings first), for adding their interest and showing the rate it's worked out from.
     let hysa: Vec<(Uuid, String, String, Option<i64>)> = sqlx::query_as(
         "SELECT a.id, COALESCE(a.display_name, a.source_name), a.institution,
                 (SELECT balance_cents FROM balance_snapshots b WHERE b.account_id = a.id ORDER BY as_of_date DESC LIMIT 1)
-         FROM accounts a WHERE a.account_type = 'hysa' AND NOT a.hidden AND a.duplicate_of IS NULL ORDER BY a.display_order, a.created_at",
+         FROM accounts a WHERE a.account_type NOT IN ('loan', 'credit_card') AND NOT a.hidden AND a.duplicate_of IS NULL ORDER BY (a.account_type <> 'hysa'), a.display_order, a.created_at",
     )
     .fetch_all(&mut *conn)
     .await?;
@@ -525,13 +525,13 @@ pub async fn create_recurring(State(st): State<AppState>, Form(p): Pairs) -> Res
 /// POST /api/v1/recurring/interest — account_id, apy (optional: only when you want to set your own rate; left out
 /// it follows the account's rate, which is refreshed on every sync), next_date (optional).
 pub async fn create_interest(State(st): State<AppState>, ctx: Ctx, Form(p): Pairs) -> Res {
-    let Ok(account) = field(&p, "account_id").parse::<Uuid>() else { return invalid("Pick a savings account") };
+    let Ok(account) = field(&p, "account_id").parse::<Uuid>() else { return invalid("Pick an account") };
     let mut conn = st.db.acquire().await?;
     let row: Option<(String, String, Option<i32>)> =
         sqlx::query_as("SELECT COALESCE(display_name, source_name), account_type, interest_rate_bps FROM accounts WHERE id = $1").bind(account).fetch_optional(&mut *conn).await?;
     let Some((name, kind, mut bps)) = row else { return invalid("That account no longer exists") };
-    if kind != "hysa" {
-        return invalid("Interest can only be tracked for a high-yield savings account");
+    if kind == "loan" || kind == "credit_card" {
+        return invalid("Interest can only be tracked for an account that earns it, not a loan or credit card");
     }
     let typed = field(&p, "apy").trim().trim_end_matches('%').trim().to_string();
     if !typed.is_empty() {

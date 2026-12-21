@@ -159,7 +159,7 @@ function InterestForm({ accounts, today, onSave, onCancel }: { accounts: HysaRow
       }}
     >
       <label className="wide">
-        Savings account
+        Account
         <select className="select" value={id} onChange={(e) => { setId(e.target.value); setApy(null) }}>
           {accounts.map((a) => (
             <option key={a.id} value={a.id}>
@@ -440,7 +440,7 @@ export function RecurringPage({ o, version, run }: PageProps) {
         <div className="head-right">
           {data.hysa.some((h) => !h.tracked) && (
             <button className="btn-outline" onClick={() => setEditing("interest")}>
-              Add HYSA interest
+              Add interest
             </button>
           )}
           <button className="btn-accent" onClick={() => setEditing("new")}>
@@ -450,7 +450,7 @@ export function RecurringPage({ o, version, run }: PageProps) {
       </header>
       {editing === "interest" && (
         <section className="card">
-          <h2>Track savings interest</h2>
+          <h2>Track interest</h2>
           <InterestForm
             accounts={data.hysa.filter((h) => !h.tracked)}
             today={o.today}

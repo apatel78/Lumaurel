@@ -2115,8 +2115,11 @@ async fn savings_interest_is_worked_out_from_the_balance_and_apy(db: PgPool) {
     let id = h.to_string();
     // No rate anywhere yet.
     assert_eq!(a.post_api("/api/v1/recurring/interest", &[("account_id", id.clone())]).await.status, StatusCode::UNPROCESSABLE_ENTITY);
-    let other = manual_account(&a, "savings", "Plain").await;
-    assert_eq!(a.post_api("/api/v1/recurring/interest", &[("account_id", other.to_string()), ("apy", "3".into())]).await.status, StatusCode::UNPROCESSABLE_ENTITY);
+    // A loan or credit card isn't an interest earner; any other kind of account can be.
+    let loan = manual_account(&a, "loan", "Car loan").await;
+    assert_eq!(a.post_api("/api/v1/recurring/interest", &[("account_id", loan.to_string()), ("apy", "3".into())]).await.status, StatusCode::UNPROCESSABLE_ENTITY);
+    let listed: Vec<String> = a.get_api("/api/v1/recurring").await["hysa"].as_array().unwrap().iter().map(|h| h["id"].as_str().unwrap().to_string()).collect();
+    assert!(listed.contains(&id) && !listed.contains(&loan.to_string()));
     assert_eq!(a.post_api("/api/v1/recurring/interest", &[("account_id", id.clone()), ("apy", "4.00".into())]).await.status, StatusCode::OK);
     let item = |l: &serde_json::Value| l["items"].as_array().unwrap().iter().find(|i| i["interest"].is_object()).unwrap().clone();
     let list = a.get_api("/api/v1/recurring").await;
@@ -2141,6 +2144,12 @@ async fn savings_interest_is_worked_out_from_the_balance_and_apy(db: PgPool) {
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
     let after = item(&a.get_api("/api/v1/recurring").await);
     assert_eq!((after["name"].as_str(), after["cadence"].as_str(), &after["next_date"]), (Some("Renamed"), Some("monthly"), &before["next_date"]));
+    // A plain checking account can earn tracked interest too.
+    let checking = manual_account(&a, "checking", "Everyday").await;
+    sqlx::query("INSERT INTO balance_snapshots (account_id, as_of_date, balance_cents, source) VALUES ($1, $2, 500000, 'test')").bind(checking).bind(today).execute(&a.state.db).await.unwrap();
+    assert_eq!(a.post_api("/api/v1/recurring/interest", &[("account_id", checking.to_string()), ("apy", "1".into())]).await.status, StatusCode::OK);
+    let n = a.get_api("/api/v1/recurring").await["items"].as_array().unwrap().iter().filter(|i| i["interest"].is_object()).count();
+    assert_eq!(n, 2);
 }
 
 #[sqlx::test(migrations = "./migrations")]
