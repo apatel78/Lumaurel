@@ -407,6 +407,8 @@ export interface AccountFull extends Account {
   apy?: Apy | null
   /** The rate you typed (APY for a HYSA, interest rate for a loan), when there is one. */
   typed_rate?: number | null
+  /** For the two copies of a duplicate: what that source itself has. */
+  stats?: { txns: number; first: string | null; last: string | null; holdings: number } | null
   /** "SimpleFIN", "Plaid", "Manual" or "Disconnected". */
   source: string
   /** Set when this is a second copy of another account; it's hidden and not counted. */

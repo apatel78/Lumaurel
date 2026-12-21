@@ -76,14 +76,8 @@ fn reason(text: &str) -> String {
     out.join(". ")
 }
 
-/// "Today", "Yesterday", a weekday for the last week, then a date (with the year when it isn't this one).
 fn run_day(date: chrono::NaiveDate, today: chrono::NaiveDate) -> String {
-    match (today - date).num_days() {
-        0 => "Today".into(),
-        1 => "Yesterday".into(),
-        2..=6 => date.format("%A").to_string(),
-        _ => ui::short_date(date, today),
-    }
+    ui::day_label(date, today)
 }
 
 pub struct RunView {

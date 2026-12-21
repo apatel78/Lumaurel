@@ -411,6 +411,24 @@ pub async fn accounts(State(st): State<AppState>, ctx: Ctx) -> Res {
             })
         })
         .collect();
+    // What each side of a pair really has from its own source (not what was pooled in).
+    let pair_ids: Vec<Uuid> = all.iter().filter(|a| a.duplicate_of.is_some()).flat_map(|a| [a.id, a.duplicate_of.unwrap_or(a.id)]).collect();
+    let stat_rows: Vec<(Uuid, i64, Option<NaiveDate>, Option<NaiveDate>, i64)> = sqlx::query_as(
+        "SELECT a.id,
+                (SELECT count(*) FROM transactions t WHERE t.account_id = a.id AND t.merged_from IS NULL),
+                (SELECT min(posted_date) FROM transactions t WHERE t.account_id = a.id AND t.merged_from IS NULL),
+                (SELECT max(posted_date) FROM transactions t WHERE t.account_id = a.id AND t.merged_from IS NULL),
+                (SELECT count(*) FROM holding_snapshots h WHERE h.account_id = a.id
+                   AND h.as_of_date = (SELECT max(as_of_date) FROM holding_snapshots WHERE account_id = a.id))
+         FROM accounts a WHERE a.id = ANY($1)",
+    )
+    .bind(&pair_ids)
+    .fetch_all(&mut *conn)
+    .await?;
+    let stats: HashMap<Uuid, Value> = stat_rows
+        .into_iter()
+        .map(|(id, txns, first, last, holdings)| (id, json!({ "txns": txns, "first": first, "last": last, "holdings": holdings })))
+        .collect();
     let last_sync = last_sync_success(&mut conn).await?;
     Ok(Json(json!({
         "groups": groups,
@@ -419,7 +437,10 @@ pub async fn accounts(State(st): State<AppState>, ctx: Ctx) -> Res {
         "duplicates": all.iter().filter_map(|a| {
             let kept = all.iter().find(|k| Some(k.id) == a.duplicate_of)?;
             let mut v = account_json(a, now);
-            v["kept"] = account_json(kept, now);
+            v["stats"] = stats.get(&a.id).cloned().unwrap_or(Value::Null);
+            let mut k = account_json(kept, now);
+            k["stats"] = stats.get(&kept.id).cloned().unwrap_or(Value::Null);
+            v["kept"] = k;
             Some(v)
         }).collect::<Vec<_>>(),
         "types": types_json(),

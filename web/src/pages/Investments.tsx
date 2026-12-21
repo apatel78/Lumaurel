@@ -286,7 +286,7 @@ export function LoansPage({ version }: PageProps) {
                     <div className="t">{l.name}</div>
                     <div className="s">
                       {l.institution}
-                      {l.balance_date && ` · As of ${longDate(l.balance_date)}`}
+                      {l.balance_date && ` · Updated ${longDate(l.balance_date)}`}
                       {l.rate_bps != null && ` · ${l.rate_bps / 100}%`}
                       {payoffLine(l.balance_cents, l) && ` · ${cap(payoffLine(l.balance_cents, l)!)}`}
                     </div>

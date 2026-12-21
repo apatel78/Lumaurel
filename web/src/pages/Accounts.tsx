@@ -1,7 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react"
 import { api, type AccountFull, type AccountPage as One, type AccountsPage as Data, type LoanTerms, type Apy } from "../api"
-import { dollars, longDate, money, shortDate, signed, toInput } from "../format"
-import { AreaChart, Sparkline } from "../components/Charts"
+import { cap, dollars, longDate, money, shortDate, signed, toInput } from "../format"
+import { AreaChart } from "../components/Charts"
 import { Chips, Failed, Loading, PageHead, Stat, useReturnFocus } from "../components/Bits"
 import { CategoryPill } from "../components/Transactions"
 import { RowPanel } from "../components/TxnPanel"
@@ -30,14 +30,16 @@ function useCollapsed() {
   return { isShut: (key: string) => shut.includes(key), toggle }
 }
 
-/** A card title that folds the card away. */
+/** A card title that folds the card away: click it, or the chevron on the right. */
 function FoldHead({ title, shut, onToggle, children }: { title: string; shut: boolean; onToggle: () => void; children?: ReactNode }) {
   return (
-    <div className="card-head">
-      <button type="button" className="fold-btn" aria-expanded={!shut} onClick={onToggle}>
-        <span className={`fold-chev${shut ? " shut" : ""}`} aria-hidden="true">
-          ▾
-        </span>
+    <div className="card-head fold-head">
+      <button type="button" className={`fold-chev${shut ? " shut" : ""}`} aria-label={`${shut ? "Expand" : "Collapse"} ${title}`} aria-expanded={!shut} onClick={onToggle}>
+        <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <path d="M3 5.25 7 9l4-3.75" />
+        </svg>
+      </button>
+      <button type="button" className="fold-title" aria-expanded={!shut} onClick={onToggle}>
         <h2>{title}</h2>
       </button>
       {children}
@@ -110,7 +112,7 @@ function AddAccount({ types, today, run, onDone }: { types: Data["types"]; today
           <input className="input" required inputMode="decimal" placeholder="12500" value={f.balance} onChange={set("balance")} />
         </label>
         <label>
-          As of
+          Updated
           <input className="input" type="date" required max={today} value={f.date} onChange={set("date")} />
         </label>
         <div className="btn-row wide">
@@ -264,6 +266,53 @@ function EditAccounts({ d, run, onDone }: { d: Data; run: PageProps["run"]; onDo
   )
 }
 
+const sourcesNote = (dups: AccountFull[]) => {
+  const names = [...new Set(dups.flatMap((x) => [x.source, (x as AccountFull & { kept: AccountFull }).kept.source]))]
+  return names.length ? `These accounts are seen by ${names.join(" and ")}.` : "An account seen by two sources counts once."
+}
+
+/** One account seen through two sources: the name each calls it, and which one counts. */
+function DuplicatePair({ x, run }: { x: AccountFull & { kept: AccountFull }; run: PageProps["run"] }) {
+  // The same order on every row, and nothing picked to start with: which copy counts is the app's call until you choose.
+  const sides = [x.kept, x].sort((p, q) => p.source.localeCompare(q.source))
+  const [choice, setChoice] = useState<string | null>(null)
+  const save = async () => {
+    const pick = sides.find((a) => a.id === choice)
+    if (!pick) return
+    const ok = await confirmDialog(`Count only ${pick.source} for ${x.kept.name}?\n\nSome transactions may not appear if only one source is used.`, { confirm: "Save", danger: false })
+    if (!ok) return setChoice(null)
+    if (pick.id === x.kept.id) setChoice(null)
+    else if (await run(api.useThisCopy(x.id))) setChoice(null)
+  }
+  return (
+    <li className="rec dup-row">
+      <div className="grow dup-names">
+        {sides.map((a) => (
+          <div key={a.id}>
+            <span className="dup-src">{a.source}</span>
+            <span className="t">{a.name}</span>
+          </div>
+        ))}
+      </div>
+      <div className="seg dup-seg" role="group" aria-label={`Count only one source for ${x.kept.name}`}>
+        {sides.map((a) => (
+          <button key={a.id} type="button" aria-pressed={choice === a.id} onClick={() => setChoice(choice === a.id ? null : a.id)}>
+            {a.source}
+          </button>
+        ))}
+      </div>
+      {choice && (
+        <button className="btn-accent" onClick={save}>
+          Save
+        </button>
+      )}
+      <button className="btn-ghost" onClick={() => run(api.notADuplicate(x.id))}>
+        Not a duplicate
+      </button>
+    </li>
+  )
+}
+
 function Row({ a, action }: { a: AccountFull; action?: ReactNode }) {
   return (
     <li className="rec">
@@ -274,10 +323,9 @@ function Row({ a, action }: { a: AccountFull; action?: ReactNode }) {
         <div className="s">
           {a.institution || "—"} · {a.type_label}
           {a.apy && ` · ${a.apy.percent.toFixed(2)}% ${a.account_type === "loan" ? "interest" : "APY"}${a.apy.source === "estimated" ? " (est.)" : ""}`}
-          {a.balance_date && ` · As of ${longDate(a.balance_date)}`}
+          {a.balance_date && ` · Updated ${longDate(a.balance_date)}`}
         </div>
       </a>
-      {a.sparkline && a.sparkline.length > 1 && <Sparkline points={a.sparkline.map((v, i) => [String(i), v])} />}
       <div className="num amt">{a.balance_cents == null ? "—" : money(a.balance_cents)}</div>
       {action}
     </li>
@@ -360,13 +408,13 @@ export function AccountsPage({ version, run }: PageProps) {
         <section className="card">
           <FoldHead title="Seen through two sources" shut={isShut("duplicates")} onToggle={() => toggle("duplicates")}>
             <button type="button" className="btn-outline" onClick={() => setLinking((l) => !l)}>
-              {linking ? "Cancel" : "Link two accounts"}
+              {linking ? "Cancel" : "Combine two accounts"}
             </button>
           </FoldHead>
           {!isShut("duplicates") && (
             <>
               <p className="hint" style={{ marginTop: -8 }}>
-                When one account arrives through two sources it counts once, and the counted copy is given the transactions and balances only the other copy had, so it holds the most history possible. “Not a duplicate” undoes that and shows both again.
+                {sourcesNote(d.duplicates)} Transactions are combined between them and duplicates are removed. To count just one source, pick it and save.
               </p>
               {linking && (
                 <form
@@ -409,22 +457,7 @@ export function AccountsPage({ version, run }: PageProps) {
               {d.duplicates.length === 0 && !linking && <div className="empty">None yet. If the same account shows up twice, use Link two accounts.</div>}
               <ul className="rec-list">
                 {d.duplicates.map((x) => (
-                  <li key={x.id} className="rec">
-                    <div className="grow">
-                      <div className="t">{x.kept.name}</div>
-                      <div className="s">
-                        Counting the {x.kept.source} copy, with the {x.source} copy’s extra history added. The {x.source} copy is “{x.name}”{x.balance_cents == null ? "" : ` (${money(x.balance_cents)})`}, left out of every total.
-                      </div>
-                    </div>
-                    <div className="btn-row">
-                      <button className="btn-ghost" onClick={() => run(api.useThisCopy(x.id))}>
-                        Count the {x.source} copy instead
-                      </button>
-                      <button className="btn-ghost" onClick={() => run(api.notADuplicate(x.id))}>
-                        Not a duplicate
-                      </button>
-                    </div>
-                  </li>
+                  <DuplicatePair key={x.id} x={x} run={run} />
                 ))}
               </ul>
             </>
@@ -582,7 +615,7 @@ export function AccountPage({ id, o, version, run }: PageProps & { id: string })
         </a>
       </PageHead>
       <div className="kpis">
-        <Stat label={a.group === "credit" || a.group === "loans" ? "Owed" : "Balance"} value={a.balance_cents == null ? "—" : money(a.balance_cents)} sub={a.balance_date ? `as of ${longDate(a.balance_date)}` : "no balance yet"} />
+        <Stat label={a.group === "credit" || a.group === "loans" ? "Owed" : "Balance"} value={a.balance_cents == null ? "—" : money(a.balance_cents)} sub={a.balance_date ? `updated ${longDate(a.balance_date)}` : "no balance yet"} />
         <Stat label="Change, last year" value={change == null ? "—" : signed(change, dollars)} sub={change != null ? `from ${dollars(first)}` : "Not enough history yet"} />
         <Stat label="Transactions" value={d.txn_count.toLocaleString()} sub={d.oldest ? `since ${longDate(d.oldest)}` : "none yet"} />
         <Stat label="Source" value={a.is_manual ? "Manual" : "Synced"} sub={a.stale ? "No new data in 3+ days" : a.is_manual ? "you enter balances" : "updates on sync"} />
@@ -644,7 +677,7 @@ export function AccountPage({ id, o, version, run }: PageProps & { id: string })
                 New balance
                 <span className="input-group">
                   <input className="input" required inputMode="decimal" placeholder="12500" value={bal.balance} onChange={(e) => setBal({ ...bal, balance: e.target.value })} />
-                  <input className="input" type="date" required max={d.today} value={bal.date} aria-label="As of" onChange={(e) => setBal({ ...bal, date: e.target.value })} />
+                  <input className="input" type="date" required max={d.today} value={bal.date} aria-label="Updated" onChange={(e) => setBal({ ...bal, date: e.target.value })} />
                 </span>
               </label>
               <div className="btn-row">
@@ -680,7 +713,7 @@ export function AccountPage({ id, o, version, run }: PageProps & { id: string })
             {d.recent.map((t) => (
               <tr key={t.id} onClick={() => setOpenId(t.id)}>
                 <td className="muted" style={{ width: 80 }}>
-                  {shortDate(t.date)}
+                  {cap(shortDate(t.date))}
                 </td>
                 <td>
                   <div className="merchant">

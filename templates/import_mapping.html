@@ -55,7 +55,7 @@
       <label class="field"><span>Value</span>{% let key = "value" %}{% include "import_select.html" %}</label>
       <label class="field"><span>Price (optional)</span>{% let key = "price" %}{% include "import_select.html" %}</label>
       <label class="field"><span>Cost basis (optional)</span>{% let key = "cost_basis" %}{% include "import_select.html" %}</label>
-      <label class="field"><span>As of</span><input type="date" name="as_of_date" value="{{ as_of_date }}"></label>
+      <label class="field"><span>Updated</span><input type="date" name="as_of_date" value="{{ as_of_date }}"></label>
       <label class="field"><span>Account balance (optional)</span><input type="text" name="balance" value="{{ balance }}" inputmode="decimal"></label>
     </div>
     <label class="check"><input type="checkbox" name="balance_from_holdings" value="1"{% if balance_from_holdings %} checked{% endif %}> Use the holdings total as the balance</label>

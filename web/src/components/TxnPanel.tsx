@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react"
 import { api, type Category, type Trip, type Txn } from "../api"
-import { longDate, money, signed, looksLikeCardPayment } from "../format"
+import { cap, longDate, money, signed, looksLikeCardPayment } from "../format"
 import { SplitEditor } from "./SplitEditor"
 import { CategorySelect } from "./Transactions"
 
@@ -102,7 +102,7 @@ export function TxnPanel({ t, categories, trips, onClose, run }: Props) {
         <div className="panel-head">
           <div>
             <div className="muted" style={{ fontSize: 12 }}>
-              {longDate(t.date)} · {t.institution ? `${t.institution} · ` : ""}{t.account}
+              {cap(longDate(t.date))} · {t.institution ? `${t.institution} · ` : ""}{t.account}
             </div>
             <h2>{t.title}</h2>
           </div>

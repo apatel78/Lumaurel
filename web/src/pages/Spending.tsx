@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react"
 import { CategoryMark, categoryLabel } from "../components/CategoryMark"
 import { api, type Category, type SpendingCategoryPage, type SpendingPage as Data } from "../api"
-import { categoryColor, dollars, money, shortDate, signed, toInput } from "../format"
+import { cap, categoryColor, dollars, money, shortDate, signed, toInput } from "../format"
 import { Failed, Loading, MonthBars, MonthSwitch, PageHead, Stat, useReturnFocus } from "../components/Bits"
 import { CategoryPill } from "../components/Transactions"
 import { RowPanel } from "../components/TxnPanel"
@@ -325,7 +325,7 @@ export function CategoryDetail({ id, o, version, run, kind }: PageProps & { id: 
             {d.rows.map((t) => (
               <tr key={t.id} onClick={() => setOpenId(t.id)}>
                 <td className="muted" style={{ width: 80 }}>
-                  {shortDate(t.date)}
+                  {cap(shortDate(t.date))}
                 </td>
                 <td>
                   <div className="merchant">

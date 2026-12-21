@@ -1,7 +1,7 @@
 import { RowPanel } from "../components/TxnPanel"
 import { useEffect, useState } from "react"
 import { api, type Category, type Trip, type TripDetail, type TripInput, type Txn } from "../api"
-import { categoryColor, dateRange, dollars, inCurrency, money, shortDate, signed, toInput } from "../format"
+import { cap, categoryColor, dateRange, dollars, inCurrency, money, shortDate, signed, toInput } from "../format"
 import { CategoryPill } from "../components/Transactions"
 import { confirmDialog } from "../confirm"
 import { useReturnFocus } from "../components/Bits"
@@ -163,7 +163,7 @@ function TxnTable({ rows, cats, action, selectable, selected, onToggle, onOpen }
               </td>
             )}
             <td className="muted" style={{ width: 70 }}>
-              {shortDate(t.date)}
+              {cap(shortDate(t.date))}
             </td>
             <td>
               <div className="merchant">

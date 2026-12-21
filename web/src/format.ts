@@ -63,10 +63,16 @@ export const parseDate = (iso: string) => {
   const [y, m, d] = iso.split("-").map(Number)
   return new Date(y, m - 1, d)
 }
-/** "Nov 3", with the year when it isn't this one. */
+/** The one way dates read everywhere: "Today", "Yesterday", the weekday for 2–6 days ago, "Nov 21" earlier this year, "Jul 20, 2025" from another year. */
 export const shortDate = (iso: string) => {
   const d = parseDate(iso)
-  return d.toLocaleDateString("en-US", { month: "short", day: "numeric", ...(d.getFullYear() === new Date().getFullYear() ? {} : { year: "numeric" }) })
+  const now = new Date()
+  const days = Math.round((+new Date(now.getFullYear(), now.getMonth(), now.getDate()) - +d) / 864e5)
+  if (days === 0) return "Today"
+  if (days === 1) return "Yesterday"
+  if (days === -1) return "Tomorrow"
+  if (Math.abs(days) >= 2 && Math.abs(days) <= 6) return d.toLocaleDateString("en-US", { weekday: "long" })
+  return d.toLocaleDateString("en-US", { month: "short", day: "numeric", ...(d.getFullYear() === now.getFullYear() ? {} : { year: "numeric" }) })
 }
 export const monthKey = (iso: string) => iso.slice(0, 7)
 export const addMonths = (key: string, n: number) => {
@@ -101,10 +107,10 @@ export const CADENCE_LABEL: Record<string, string> = {
   quarterly: "Every 3 months",
   yearly: "Yearly",
 }
-export const longDate = (iso: string) => parseDate(iso).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })
+export const longDate = shortDate
 export const dateRange = (a: string | null, b: string | null) => {
   if (!a) return "No dates"
-  if (!b || a === b) return longDate(a)
+  if (!b || a === b) return parseDate(a).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })
   const [x, y] = [parseDate(a), parseDate(b)]
   const sameYear = x.getFullYear() === y.getFullYear()
   const left = x.toLocaleDateString("en-US", { month: "short", day: "numeric", ...(sameYear ? {} : { year: "numeric" }) })

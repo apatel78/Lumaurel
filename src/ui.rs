@@ -54,27 +54,29 @@ pub fn capitalize(s: &str) -> String {
     c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
 }
 
-pub fn short_date(d: impl Num<NaiveDate>, today: impl Num<NaiveDate>) -> String {
+/// How a day reads everywhere: "Today", "Yesterday", the weekday for 2–6 days ago, "Nov 21" earlier
+/// this year, and "Jul 20, 2025" from another year. Days ahead are plain dates.
+pub fn day_label(d: NaiveDate, today: NaiveDate) -> String {
     use chrono::Datelike;
-    let (d, today) = (d.get(), today.get());
-    if d.year() == today.year() { d.format("%b %-d").to_string() } else { d.format("%b %-d, %Y").to_string() }
+    match (today - d).num_days() {
+        0 => "Today".into(),
+        1 => "Yesterday".into(),
+        -1 => "Tomorrow".into(),
+        2..=6 | -6..=-2 => d.format("%A").to_string(),
+        _ if d.year() == today.year() => d.format("%b %-d").to_string(),
+        _ => d.format("%b %-d, %Y").to_string(),
+    }
 }
 
+pub fn short_date(d: impl Num<NaiveDate>, today: impl Num<NaiveDate>) -> String {
+    day_label(d.get(), today.get())
+}
+
+/// A moment, the same way plus the time: "Today, 3:00 AM", "Friday, 3:00 AM", "Jul 20, 2025, 3:00 AM".
 pub fn time_label(t: Option<DateTime<Utc>>, tz: Tz) -> String {
     let Some(t) = t else { return "never".into() };
     let local = t.with_timezone(&tz);
-    use chrono::Datelike;
     let today = Utc::now().with_timezone(&tz).date_naive();
-    let day = local.date_naive();
-    let time = local.format("%-l:%M %p");
-    if day == today {
-        format!("today at {time}")
-    } else if today.pred_opt() == Some(day) {
-        format!("yesterday at {time}")
-    } else if day.year() == today.year() {
-        format!("{} at {time}", local.format("%b %-d"))
-    } else {
-        format!("{} at {time}", local.format("%b %-d, %Y"))
-    }
+    format!("{}, {}", day_label(local.date_naive(), today), local.format("%-l:%M %p"))
 }
 

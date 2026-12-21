@@ -108,7 +108,7 @@
         <td data-label="Source">{{ a.facts.source_label() }}{% if a.facts.source != "manual / CSV" %}<br><small class="muted">Synced {{ self.when(a.facts.last_success_at) }}</small>{% endif %}</td>
         <td data-label="Balance" class="{{ a.balance.css() }}">
           {% if let Some(b) = a.facts.balance_cents %}<span class="amount">{{ l.money(b) }}</span>{% else %}{{ a.balance.label() }}{% if let Some(act) = a.balance.action() %}<form method="post" action="/settings/coverage/account/{{ a.facts.id }}/skip" class="inline"><input type="hidden" name="check" value="balance"><input type="hidden" name="action" value="{{ act.0 }}"><button class="btn small">{{ act.1 }}</button></form>{% endif %}{% endif %}
-          {% if let Some(d) = a.facts.balance_date %}<br><small class="{% if a.fresh %}muted{% else %}warn{% endif %}">As of {{ self.short(d) }}</small>{% endif %}
+          {% if let Some(d) = a.facts.balance_date %}<br><small class="{% if a.fresh %}muted{% else %}warn{% endif %}">Updated {{ self.short(d) }}</small>{% endif %}
         </td>
         <td data-label="Transactions" class="{{ a.transactions.css() }}">
           {% if a.facts.txn_count > 0 %}{{ crate::ui::delimit(a.facts.txn_count) }}

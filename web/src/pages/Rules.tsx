@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react"
 import { CategoryMark } from "../components/CategoryMark"
 import { api, type Rule, type RuleChange, type RulesPage as Data } from "../api"
-import { money, shortDate, signed, toInput } from "../format"
+import { cap, money, shortDate, signed, toInput } from "../format"
 import { CategorySelect } from "../components/Transactions"
 import { BackLink, useReturnFocus } from "../components/Bits"
 import { confirmDialog } from "../confirm"
@@ -34,7 +34,7 @@ const draftOf = (r: Rule): Draft => ({
 
 /** What the rule would do, with a few of the rows it moves. */
 export function previewText(count: number, changes: RuleChange[]) {
-  const rows = changes.map((c) => `${shortDate(c.date)} · ${c.title} · ${signed(c.amount_cents)} → ${c.category ?? "Uncategorized"}`)
+  const rows = changes.map((c) => `${cap(shortDate(c.date))} · ${c.title} · ${signed(c.amount_cents)} → ${c.category ?? "Uncategorized"}`)
   if (count > changes.length) rows.push(`and ${(count - changes.length).toLocaleString()} more`)
   return [`Saving this rule changes ${count.toLocaleString()} transaction${count === 1 ? "" : "s"}`, ...rows].join("\n")
 }

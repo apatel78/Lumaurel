@@ -662,10 +662,13 @@ html:has(dialog.panel[open]) { overflow: hidden; }
 /* ---- Accounts: folding cards, aligned columns, rate boxes ---- */
 .acct-cols { display: grid; gap: 16px; align-items: start; }
 .acct-col { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
-.fold-btn { display: inline-flex; align-items: center; gap: 8px; background: none; border: 0; padding: 0; color: var(--text); cursor: pointer; font: inherit; }
-.fold-btn:hover h2 { color: var(--accent); }
-.fold-chev { display: inline-block; width: 16px; color: var(--muted); transition: transform 0.15s; }
-.fold-chev.shut { transform: rotate(-90deg); }
+.fold-head { flex-wrap: nowrap; }
+.fold-title { flex: 1; min-width: 0; text-align: left; background: none; border: 0; padding: 0; color: var(--text); cursor: pointer; font: inherit; }
+.fold-title:hover h2 { color: var(--accent); }
+.fold-chev { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; flex: none; border-radius: 8px; border: 1px solid var(--line); background: transparent; color: var(--muted); cursor: pointer; }
+.fold-chev:hover { color: var(--text); border-color: var(--hover-line); }
+.fold-chev svg { transition: transform 0.15s; }
+.fold-chev.shut svg { transform: rotate(-90deg); }
 .rate-edit { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); flex-wrap: nowrap; white-space: nowrap; }
 .rate-edit > span:first-child { min-width: 82px; }
 .rate-edit em { font-style: normal; opacity: 0.8; }
@@ -680,3 +683,10 @@ html:has(dialog.panel[open]) { overflow: hidden; }
 .apy-hero .chip-src.yours { color: var(--accent); border-color: var(--accent); }
 .rate-form { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .rate-form .rate-box .input { width: 110px; }
+.dup-row { flex-wrap: wrap; gap: 10px 16px; }
+.dup-names { display: flex; flex-direction: column; gap: 4px; min-width: 220px; }
+.dup-names > div { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
+.dup-src { flex: none; width: 70px; font-size: 12px; color: var(--muted); }
+.dup-seg { gap: 8px; background: transparent; padding: 0; }
+.dup-seg button { background: var(--chip); box-shadow: inset 0 0 0 1px var(--hover-line, var(--line)); }
+.dup-seg button[aria-pressed="true"] { background: var(--seg-on); box-shadow: inset 0 0 0 1px var(--faint); }
