@@ -55,9 +55,9 @@ async fn manual_rows(st: &AppState, ctx: &Ctx) -> Res<Vec<ManualRow>> {
             let mine: Vec<&(Uuid, String, Option<DateTime<Utc>>)> = maps.iter().filter(|m| m.0 == a.id).collect();
             let last = mine.iter().filter_map(|m| m.2).max();
             let kinds: Vec<&str> = mine.iter().map(|m| m.1.as_str()).collect();
-            let mut sub = format!("{} · {} · last import {}", a.institution, a.type_label(), ui::time_label(last, ctx.tz));
+            let mut sub = format!("{} · {} · Last import {}", a.institution, a.type_label(), ui::time_label(last, ctx.tz));
             if !kinds.is_empty() {
-                sub.push_str(&format!(" · saved columns: {}", kinds.join(", ")));
+                sub.push_str(&format!(" · Saved columns: {}", kinds.join(", ")));
             }
             ManualRow { id: a.id, label: format!("{} ({})", a.name(), a.institution), name: a.name(), sub }
         })

@@ -2,7 +2,7 @@
 {% block content %}
 <header class="page-head">
   <div class="head-title"><a class="back-link" href="/app/#/settings" aria-label="Back to settings" title="Back to settings"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg></a><h1>Connections</h1></div>
-  {% if !connections.is_empty() %}{% include "sync_button.html" %}{% endif %}
+  {% if !connections.is_empty() || !plaid_links.is_empty() %}{% include "sync_button.html" %}{% endif %}
 </header>
 
 {% for c in connections %}
@@ -16,33 +16,83 @@
     {% for (error, m) in c.messages %}<p class="{% if *error %}danger{% else %}warn{% endif %}" style="font-size:14px">{{ m }}</p>{% endfor %}
     {% if let Some(p) = c.paused %}<p class="warn">Scheduled syncs paused until {{ p }} (rate limit)</p>{% endif %}
     {% if let Some(h) = c.history %}
-      <p class="muted">{{ h }}</p>
-      {% if c.history_running %}<form method="post" action="/settings/connections/{{ c.id }}/backfill" class="inline"><button class="btn small" data-busy="Downloading…">Fetch more history now</button></form>{% endif %}
-    {% endif %}
-    {% if c.plaid %}
-      <div data-plaid data-token-url="/settings/connections/plaid_link_token" data-done-url="/settings/connections/{{ c.id }}/reconnected" data-connection="{{ c.id }}">
-        <button class="btn small" data-plaid-open>Add more accounts</button>
-        <p class="danger" data-plaid-error></p>
+      <div class="hist-row">
+        <p class="muted">{{ h }}</p>
+        {% if c.history_running %}<form method="post" action="/settings/connections/{{ c.id }}/backfill" class="inline"><button class="btn small" data-busy="Downloading…">Download now</button></form>{% endif %}
+        {% if c.history_more %}<form method="post" action="/settings/connections/{{ c.id }}/backfill" class="more-history">
+          <select name="years" aria-label="How far back to download history"><option value="2">Backfill 2 years</option><option value="3">Backfill 3 years</option><option value="5">Backfill 5 years</option><option value="10">Backfill 10 years</option></select>
+          <button class="btn small primary" data-busy="Downloading…">Load</button>
+        </form>{% endif %}
       </div>
     {% endif %}
-    {% if !c.accounts.is_empty() %}
+    {% if !c.institutions.is_empty() %}
       <details class="conn-accounts">
-        <summary>{{ crate::ui::plural(c.accounts.len() as i64, "account") }}</summary>
-        <ul>{% for name in &c.accounts %}<li>{{ name }}</li>{% endfor %}</ul>
+        <summary>{{ crate::ui::plural(c.account_count as i64, "account") }}{% if c.institutions.len() > 1 %} at {{ crate::ui::plural(c.institutions.len() as i64, "institution") }}{% endif %}</summary>
+        {% if c.has_duplicates %}<label class="dup-toggle"><input type="checkbox" class="hide-dups"> Hide duplicates</label>{% endif %}
+        {% for g in &c.institutions %}
+          <h3 class="conn-inst">{{ g.name }}</h3>
+          <ul>{% for a in &g.accounts %}<li{% if a.tag.is_some() %} class="dim{% if a.dup %} dup{% endif %}"{% endif %}><span>{{ a.name }}</span>{% if let Some((tag, why)) = a.tag %}<span class="tag" title="{{ why }}">{{ tag }}</span>{% endif %}</li>{% endfor %}</ul>
+        {% endfor %}
       </details>
     {% endif %}
   </section>
 {% endfor %}
 
-<section class="card coverage">
-  <div class="spread">
+{% if !plaid_links.is_empty() %}
+  <section class="card">
+    <div class="spread">
+      <div><h2>Plaid</h2><p class="muted">{{ crate::ui::plural(plaid_accounts as i64, "account") }} · Last success {{ plaid_last }}</p></div>
+    </div>
+    {% for c in plaid_links %}
+      {% for (error, m) in c.messages %}<p class="{% if *error %}danger{% else %}warn{% endif %}" style="font-size:14px">{{ m }}</p>{% endfor %}
+      {% if let Some(p) = c.paused %}<p class="warn">{{ c.label }}: scheduled syncs paused until {{ p }} (rate limit)</p>{% endif %}
+    {% endfor %}
+    {% if let Some(h) = plaid_history %}
+      <div class="hist-row">
+        <p class="muted">{{ h }}</p>
+        {% if plaid_running %}<form method="post" action="/settings/connections/{{ plaid_links[0].id }}/backfill" class="inline"><button class="btn small" data-busy="Downloading…">Download now</button></form>{% endif %}
+        {% if plaid_more %}<form method="post" action="/settings/connections/{{ plaid_links[0].id }}/backfill" class="more-history">
+          <input type="hidden" name="scope" value="plaid">
+          <select name="years" aria-label="How far back to download history"><option value="2">Backfill 2 years</option><option value="3">Backfill 3 years</option><option value="5">Backfill 5 years</option><option value="10">Backfill 10 years</option></select>
+          <button class="btn small primary" data-busy="Downloading…">Load</button>
+        </form>{% endif %}
+      </div>
+    {% endif %}
+    <details class="conn-accounts">
+      <summary>{{ crate::ui::plural(plaid_accounts as i64, "account") }} at {{ crate::ui::plural(plaid_links.len() as i64, "institution") }}</summary>
+      {% if plaid_has_dups %}<label class="dup-toggle"><input type="checkbox" class="hide-dups"> Hide duplicates</label>{% endif %}
+      {% for c in plaid_links %}
+        {% for g in &c.institutions %}
+          <div class="inst-head">
+            <h3 class="conn-inst">{{ g.name }}</h3>
+            {% if loop.first %}
+            <div class="row">
+              <div data-plaid data-token-url="/settings/connections/plaid_link_token" data-done-url="/settings/connections/{{ c.id }}/reconnected" data-connection="{{ c.id }}">
+                <button class="btn small" data-plaid-open>Add more accounts</button>
+                <p class="danger" data-plaid-error></p>
+              </div>
+              <form method="post" action="/settings/connections/{{ c.id }}/remove" class="inline" data-confirm="Remove {{ c.label }}? Its accounts and history are kept; syncing stops.">
+                <button class="btn small danger">Remove</button>
+              </form>
+            </div>
+            {% endif %}
+          </div>
+          <ul>{% for a in &g.accounts %}<li{% if a.tag.is_some() %} class="dim{% if a.dup %} dup{% endif %}"{% endif %}><span>{{ a.name }}</span>{% if let Some((tag, why)) = a.tag %}<span class="tag" title="{{ why }}">{{ tag }}</span>{% endif %}</li>{% endfor %}</ul>
+        {% endfor %}
+      {% endfor %}
+    </details>
+  </section>
+{% endif %}
+
+<details class="card coverage collapsible" open data-remember="institutions">
+  <summary>
     <h2>Institutions</h2>
     {% if !institutions.is_empty() %}<span class="muted">{{ verified }} of {{ institutions.len() }} institutions verified</span>{% endif %}
-  </div>
+  </summary>
   <p class="muted">{% if institutions.is_empty() %}Each institution shows up here once it syncs{% else %}Verified means recent balances, plus transactions or holdings{% endif %}</p>
   {% for i in institutions %}
   <details class="inst"{% if i.status.css() != "ok" %} open{% endif %}>
-    <summary><span class="inst-name">{{ i.name }}</span>{% if i.by_hand() %}<span class="pill">Added by hand</span>{% else %}<span class="pill {{ i.status.css() }}">{{ i.status.label() }}</span>{% endif %}</summary>
+    <summary><span class="inst-name">{{ i.name }}</span>{% if !i.accounts.is_empty() %}<span class="muted inst-count">{{ i.accounts.len() }} account{% if i.accounts.len() != 1 %}s{% endif %}</span>{% endif %}{% if i.by_hand() %}<span class="pill">Added by hand</span>{% else %}<span class="pill {{ i.status.css() }}">{{ i.status.label() }}</span>{% endif %}</summary>
     {% if let Some(id) = i.watched_id %}
     <div class="spread"><span class="muted">On your watch list</span><form method="post" action="/settings/coverage/watch/{{ id }}/remove" class="inline"><button class="btn small">Stop watching</button></form></div>
     {% endif %}
@@ -54,18 +104,18 @@
     <tbody>
     {% for a in i.accounts %}
       <tr>
-        <td data-label="Account"><a href="/accounts/{{ a.facts.id }}">{{ a.facts.name }}</a><br><small class="muted">{{ crate::models::type_label(a.facts.account_type.as_str()) }}{% if a.facts.has_loan_terms %} · loan terms{% endif %}</small></td>
-        <td data-label="Source">{{ a.facts.source }}<br><small class="muted">{% if a.facts.source == "manual / CSV" %}added by hand{% else %}synced {{ self.when(a.facts.last_success_at) }}{% endif %}</small></td>
+        <td data-label="Account"><a href="/accounts/{{ a.facts.id }}">{{ a.facts.name }}</a><br><small class="muted">{{ crate::models::type_label(a.facts.account_type.as_str()) }}{% if a.facts.has_loan_terms %} · Loan terms{% endif %}</small></td>
+        <td data-label="Source">{{ a.facts.source_label() }}{% if a.facts.source != "manual / CSV" %}<br><small class="muted">Synced {{ self.when(a.facts.last_success_at) }}</small>{% endif %}</td>
         <td data-label="Balance" class="{{ a.balance.css() }}">
-          {% if let Some(b) = a.facts.balance_cents %}<span class="amount">{{ l.money(b) }}</span>{% else %}missing{% endif %}
-          {% if let Some(d) = a.facts.balance_date %}<br><small class="{% if a.fresh %}muted{% else %}warn{% endif %}">as of {{ d }}</small>{% endif %}
+          {% if let Some(b) = a.facts.balance_cents %}<span class="amount">{{ l.money(b) }}</span>{% else %}{{ a.balance.label() }}{% if let Some(act) = a.balance.action() %}<form method="post" action="/settings/coverage/account/{{ a.facts.id }}/skip" class="inline"><input type="hidden" name="check" value="balance"><input type="hidden" name="action" value="{{ act.0 }}"><button class="btn small">{{ act.1 }}</button></form>{% endif %}{% endif %}
+          {% if let Some(d) = a.facts.balance_date %}<br><small class="{% if a.fresh %}muted{% else %}warn{% endif %}">As of {{ self.short(d) }}</small>{% endif %}
         </td>
         <td data-label="Transactions" class="{{ a.transactions.css() }}">
           {% if a.facts.txn_count > 0 %}{{ crate::ui::delimit(a.facts.txn_count) }}
-            {% if let (Some(f), Some(t)) = (a.facts.first_txn, a.facts.last_txn) %}<br><small class="muted">{{ f }} → {{ t }}</small>{% endif %}
-          {% else %}{{ a.transactions.label() }}{% endif %}
+            {% if let (Some(f), Some(t)) = (a.facts.first_txn, a.facts.last_txn) %}<br><small class="muted">{{ self.short(f) }} → {{ self.short(t) }}</small>{% endif %}
+          {% else %}{{ a.transactions.label() }}{% if let Some(act) = a.transactions.action() %}<form method="post" action="/settings/coverage/account/{{ a.facts.id }}/skip" class="inline"><input type="hidden" name="check" value="transactions"><input type="hidden" name="action" value="{{ act.0 }}"><button class="btn small">{{ act.1 }}</button></form>{% endif %}{% endif %}
         </td>
-        <td data-label="Holdings" class="{{ a.holdings.css() }}">{% if a.facts.holdings > 0 %}{{ a.facts.holdings }}{% else %}{{ a.holdings.label() }}{% endif %}</td>
+        <td data-label="Holdings" class="{{ a.holdings.css() }}">{% if a.facts.holdings > 0 %}{{ a.facts.holdings }}{% else %}{{ a.holdings.label() }}{% if let Some(act) = a.holdings.action() %}<form method="post" action="/settings/coverage/account/{{ a.facts.id }}/skip" class="inline"><input type="hidden" name="check" value="holdings"><input type="hidden" name="action" value="{{ act.0 }}"><button class="btn small">{{ act.1 }}</button></form>{% endif %}{% endif %}</td>
       </tr>
     {% endfor %}
     </tbody>
@@ -81,11 +131,31 @@
       <button class="btn">Watch</button>
     </form>
   </details>
-</section>
+</details>
+
+{% if !runs.is_empty() %}
+<details class="card collapsible" open data-remember="syncs">
+  <summary><h2>Recent syncs</h2></summary>
+  <ul class="syncs">
+    {% for r in runs %}
+      <li class="sync {{ r.tone }}">
+        <span class="sync-dot" aria-hidden="true"></span>
+        <div class="sync-main">
+          <div class="sync-title"><b>{{ r.how }} sync</b><span class="muted">{{ r.day }}, {{ r.time }}</span></div>
+          {% if !r.detail.is_empty() %}<p class="muted sync-detail">{{ r.detail }}</p>{% endif %}
+        </div>
+        <div class="sync-result">
+          <span class="pill {{ r.tone }}">{{ r.result }}</span>
+        </div>
+      </li>
+    {% endfor %}
+  </ul>
+</details>
+{% endif %}
 
 <section class="card">
   <h2>{% if has_simplefin %}Reconnect SimpleFIN{% else %}Connect SimpleFIN{% endif %}</h2>
-  <p class="muted"><a href="https://beta-bridge.simplefin.org" rel="noreferrer" target="_blank">SimpleFIN Bridge</a> is a low-cost service that reads your banks for apps like this one; you sign in to your banks there, never here. In SimpleFIN Bridge, go to My Account → Apps → New Connection, create a setup token and paste it here. It works once.</p>
+  <p class="muted"><a href="https://beta-bridge.simplefin.org" rel="noreferrer" target="_blank">SimpleFIN Bridge</a> is a low-cost service that reads your banks for apps like this one; you sign in to your banks there, never here. In SimpleFIN Bridge, go to My Account → Apps → New Connection, create a setup token and paste it here.</p>
   <form method="post" action="/settings/connections" class="stack">
     <textarea name="setup_token" rows="3" placeholder="aHR0cHM6Ly9..." required autocomplete="off" aria-label="SimpleFIN setup token"></textarea>
     <div><button class="btn primary" data-busy="Connecting…">Connect SimpleFIN</button></div>
@@ -106,22 +176,4 @@
     <p class="muted">Plaid isn't set up. Add PLAID_CLIENT_ID and PLAID_SECRET to the app's settings (see .env.example), or use a manual account with CSV import.</p>
   {% endif %}
 </section>
-
-{% if !runs.is_empty() %}
-<section class="card">
-  <h2>Recent syncs</h2>
-  <div class="scroll-x"><table class="plain">
-    <thead><tr><th>When</th><th>How</th><th>Result</th><th class="r">New</th></tr></thead>
-    <tbody>
-      {% for r in runs %}
-        <tr>
-          <td>{{ r.when }}</td><td>{{ r.trigger }}</td>
-          <td>{{ r.status }}{% if !r.detail.is_empty() %}<br><small>{{ r.detail }}</small>{% endif %}</td>
-          <td class="r num">{{ r.added }}</td>
-        </tr>
-      {% endfor %}
-    </tbody>
-  </table></div>
-</section>
-{% endif %}
 {% endblock %}

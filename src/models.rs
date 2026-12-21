@@ -136,9 +136,28 @@ const ACCOUNT_SELECT: &str = "SELECT a.id, a.connection_id, a.institution, a.sou
   LEFT JOIN LATERAL (SELECT balance_cents, as_of_date FROM balance_snapshots b WHERE b.account_id = a.id
     ORDER BY as_of_date DESC LIMIT 1) l ON true";
 
+/// An institution's own account name, made readable: some loan servicers send
+/// "about loan 102 Direct Loan  Unsubsidized 102 Direct Loan  Unsubsidized".
+pub fn tidy_name(raw: &str) -> String {
+    let joined = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    let rest = joined.strip_prefix("about loan ").or_else(|| joined.strip_prefix("About loan ")).unwrap_or(&joined);
+    let mut words: Vec<&str> = rest.split(' ').collect();
+    // The same words said twice in a row.
+    if words.len() >= 2 && words.len().is_multiple_of(2) && words[..words.len() / 2] == words[words.len() / 2..] {
+        words.truncate(words.len() / 2);
+    }
+    // A loan number up front reads better at the end.
+    if words.len() > 1 && words[0].chars().all(|c| c.is_ascii_digit()) {
+        let id = words.remove(0);
+        words.push(id);
+    }
+    let out = words.join(" ");
+    if out.is_empty() { raw.trim().to_string() } else { out }
+}
+
 impl Account {
     pub fn name(&self) -> String {
-        self.display_name.clone().filter(|n| !n.trim().is_empty()).unwrap_or_else(|| self.source_name.clone())
+        self.display_name.clone().filter(|n| !n.trim().is_empty()).unwrap_or_else(|| tidy_name(&self.source_name))
     }
     pub fn type_label(&self) -> &'static str {
         type_label(&self.account_type)
@@ -171,7 +190,7 @@ impl Account {
     }
 }
 
-/// One line of loan terms from Plaid Liabilities, e.g. "4.99% interest · $212.50 minimum · next due 2026-12-28".
+/// One line of loan terms from Plaid Liabilities, e.g. "4.99% interest · $212.50 minimum · Next due 2026-12-28".
 pub fn loan_terms(l: &serde_json::Value) -> Option<String> {
     let mut parts = vec![];
     if let Some(r) = l["interest_rate_percent"].as_f64() {
@@ -181,13 +200,13 @@ pub fn loan_terms(l: &serde_json::Value) -> Option<String> {
         parts.push(format!("{} minimum", crate::money::format(c)));
     }
     if let Some(d) = l["next_payment_due_date"].as_str() {
-        parts.push(format!("next due {d}"));
+        parts.push(format!("Next due {d}"));
     }
     if let Some(s) = l["status"].as_str() {
-        parts.push(s.replace('_', " "));
+        parts.push(crate::ui::capitalize(&s.replace('_', " ")));
     }
     if let Some(p) = l["repayment_plan"].as_str() {
-        parts.push(p.to_string());
+        parts.push(crate::ui::capitalize(p));
     }
     if parts.is_empty() { None } else { Some(parts.join(" · ")) }
 }
@@ -227,6 +246,8 @@ pub struct TxnRow {
     pub id: Uuid,
     pub account_id: Uuid,
     pub account_name: String,
+    /// Where the account is held (Chase, Fidelity), so two accounts both called "Checking" can be told apart.
+    pub account_institution: String,
     pub posted_date: NaiveDate,
     pub amount_cents: i64,
     pub description_raw: String,
@@ -245,7 +266,7 @@ pub struct TxnRow {
     pub trip_name: Option<String>,
 }
 
-pub const TXN_ROW_SELECT: &str = "SELECT t.id, t.account_id, coalesce(a.display_name, a.source_name) AS account_name, t.posted_date,
+pub const TXN_ROW_SELECT: &str = "SELECT t.id, t.account_id, coalesce(a.display_name, a.source_name) AS account_name, a.institution AS account_institution, t.posted_date,
     t.amount_cents, t.description_raw, t.payee_normalized, t.pending, t.category_id, t.category_locked, t.kind, t.note,
     (SELECT count(*) FROM transaction_splits s WHERE s.transaction_id = t.id) AS split_count,
     t.display_name, al.display_name AS alias, t.trip_id, tr.name AS trip_name
@@ -358,6 +379,15 @@ pub fn security_key(symbol: Option<&str>, name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn messy_account_names_are_tidied() {
+        assert_eq!(tidy_name("about loan 102 Direct Loan  Unsubsidized 102 Direct Loan  Unsubsidized"), "Direct Loan Unsubsidized 102");
+        assert_eq!(tidy_name("about loan 101 Direct Loan Subsidized 101 Direct Loan Subsidized"), "Direct Loan Subsidized 101");
+        assert_eq!(tidy_name("Checking (6105)"), "Checking (6105)");
+        assert_eq!(tidy_name("Savings Savings"), "Savings");
+        assert_eq!(tidy_name("  "), "");
+    }
 
     #[test]
     fn guesses_account_and_security_types() {

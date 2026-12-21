@@ -53,8 +53,8 @@ pub async fn security(State(st): State<AppState>, ctx: Ctx, headers: HeaderMap) 
                 sub: format!(
                     "Added {} · {}{}",
                     ui::short_date(st.cfg.local_date(p.created_at), ctx.today),
-                    p.last_used_at.map_or("not used yet".to_string(), |at| format!("used {}", ui::time_label(Some(at), ctx.tz))),
-                    if p.backed_up { " · synced" } else { "" }
+                    p.last_used_at.map_or("Not used yet".to_string(), |at| format!("Used {}", ui::time_label(Some(at), ctx.tz))),
+                    if p.backed_up { " · Synced" } else { "" }
                 ),
             })
             .collect(),
@@ -64,10 +64,10 @@ pub async fn security(State(st): State<AppState>, ctx: Ctx, headers: HeaderMap) 
                 id: s.id.clone(),
                 description: policy::describe_user_agent(s.user_agent.as_deref()),
                 sub: format!(
-                    "Signed in {} · active {}{}",
+                    "Signed in {} · Active {}{}",
                     ui::short_date(st.cfg.local_date(s.created_at), ctx.today),
                     ui::time_label(Some(s.last_seen_at), ctx.tz),
-                    if s.trusted { " · kept signed in" } else { "" }
+                    if s.trusted { " · Kept signed in" } else { "" }
                 ),
                 current: s.id == current_id,
             })

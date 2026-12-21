@@ -109,6 +109,7 @@ fn owner_routes() -> Router<AppState> {
         .route("/settings/connections/plaid_link_token", post(settings::plaid_link_token))
         .route("/settings/connections/plaid_exchange", post(settings::plaid_exchange))
         .route("/settings/coverage", get(coverage::show))
+        .route("/settings/coverage/account/{id}/skip", post(coverage::skip))
         .route("/settings/coverage/watch", post(coverage::watch))
         .route("/settings/coverage/watch/{id}/remove", post(coverage::unwatch))
         .route("/settings/connections/{id}/remove", post(settings::remove_connection))

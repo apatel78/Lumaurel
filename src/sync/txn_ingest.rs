@@ -64,6 +64,33 @@ const UPSERT: &str = "INSERT INTO transactions (account_id, source_txn_id, poste
          excluded.payee_raw, excluded.memo, excluded.pending)
   RETURNING (xmax = 0) AS inserted";
 
+/// A "description" that is only a date, like "09/19/2033": a loan's payoff date, not a transaction.
+pub fn is_just_a_date(description: &str) -> bool {
+    static DATE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"^\s*\d{1,2}/\d{1,2}/\d{2,4}\s*$").expect("valid"));
+    DATE.is_match(description)
+}
+
+/// Drops junk a provider already gave us for a loan: everything on a paid-off loan, and date-only rows.
+/// Anything you touched (a note, a locked category, splits) stays.
+pub async fn remove_loan_junk(db: &mut PgConnection, account_id: Uuid, source: &str, paid_off: bool) -> sqlx::Result<usize> {
+    let ids: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT t.id FROM transactions t WHERE t.account_id = $1 AND t.source = $2 AND t.note IS NULL AND NOT t.category_locked AND NOT t.kind_locked
+           AND NOT EXISTS (SELECT 1 FROM transaction_splits s WHERE s.transaction_id = t.id)
+           AND ($3 OR t.description_raw ~ '^[[:space:]]*[0-9]{1,2}/[0-9]{1,2}/[0-9]{2,4}[[:space:]]*$')",
+    )
+    .bind(account_id)
+    .bind(source)
+    .bind(paid_off)
+    .fetch_all(&mut *db)
+    .await?;
+    // Nothing is lost for good: each row is archived first.
+    for id in &ids {
+        archive(&mut *db, *id, "loan_junk", None).await?;
+        sqlx::query("DELETE FROM transactions WHERE id = $1").bind(id).execute(&mut *db).await?;
+    }
+    Ok(ids.len())
+}
+
 #[allow(clippy::too_many_arguments)]
 pub async fn ingest(
     db: &mut PgConnection,
@@ -202,6 +229,13 @@ pub async fn archive(db: &mut PgConnection, id: Uuid, reason: &str, replaced_by:
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_payoff_date_is_not_a_transaction() {
+        assert!(super::is_just_a_date("09/19/2033"));
+        assert!(!super::is_just_a_date("Payment 09/19/2033"));
+        assert!(!super::is_just_a_date("Payment"));
+    }
+
     use super::*;
 
     #[test]

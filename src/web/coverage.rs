@@ -31,12 +31,18 @@ pub struct AccountFacts {
     pub last_txn: Option<NaiveDate>,
     pub holdings: i64,
     pub has_loan_terms: bool,
+    /// Checks the user chose to skip.
+    pub skipped: Vec<String>,
+    /// No name of its own, so the bank's name is tidied up.
+    pub unnamed: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Check {
     Ok,
     Missing,
+    /// You chose to skip it (say, nothing has happened there in a year).
+    Skipped,
     /// Not expected for this kind of account.
     NotNeeded,
 }
@@ -44,16 +50,25 @@ pub enum Check {
 impl Check {
     pub fn label(&self) -> &'static str {
         match self {
-            Check::Ok => "yes",
-            Check::Missing => "missing",
-            Check::NotNeeded => "n/a",
+            Check::Ok => "Yes",
+            Check::Missing => "Missing",
+            Check::Skipped => "Skipped",
+            Check::NotNeeded => "N/A",
+        }
+    }
+    /// The button next to it: ("skip" or "undo", its label).
+    pub fn action(&self) -> Option<(&'static str, &'static str)> {
+        match self {
+            Check::Missing => Some(("skip", "Skip")),
+            Check::Skipped => Some(("undo", "Undo")),
+            _ => None,
         }
     }
     pub fn css(&self) -> &'static str {
         match self {
             Check::Ok => "ok",
             Check::Missing => "danger",
-            Check::NotNeeded => "muted",
+            Check::Skipped | Check::NotNeeded => "muted",
         }
     }
 }
@@ -69,7 +84,7 @@ pub struct AccountCoverage {
 
 impl AccountCoverage {
     pub fn complete(&self) -> bool {
-        self.balance == Check::Ok && self.transactions != Check::Missing && self.holdings != Check::Missing
+        matches!(self.balance, Check::Ok | Check::Skipped) && self.transactions != Check::Missing && self.holdings != Check::Missing
     }
 }
 
@@ -137,14 +152,27 @@ impl InstitutionCoverage {
     }
 }
 
+impl AccountFacts {
+    /// Where its data comes from, as a name.
+    pub fn source_label(&self) -> &'static str {
+        match self.source.as_str() {
+            "manual / CSV" => "Added by hand",
+            "disconnected" => "Disconnected",
+            p => crate::models::provider_label(p),
+        }
+    }
+}
+
 /// Balance older than this many days counts as stale.
 pub const STALE_DAYS: i64 = 4;
 
 /// What an account of this type should have once linked.
 pub fn evaluate_account(f: AccountFacts, today: NaiveDate) -> AccountCoverage {
     let t = f.account_type.as_str();
+    let skipped = |what: &str| f.skipped.iter().any(|s| s == what);
     let balance = if f.balance_cents.is_some() { Check::Ok } else { Check::Missing };
-    let fresh = f.balance_date.is_some_and(|d| (today - d).num_days() <= STALE_DAYS);
+    // A balance you skipped (or didn't need) isn't "stale" either.
+    let fresh = skipped("balance") || f.balance_date.is_some_and(|d| (today - d).num_days() <= STALE_DAYS);
     // Checking and card accounts need transactions (that's where spending shows up). Savings
     // (a HYSA may only post interest monthly), loans and investment accounts may not have any.
     let transactions = match t {
@@ -165,6 +193,8 @@ pub fn evaluate_account(f: AccountFacts, today: NaiveDate) -> AccountCoverage {
         }
         _ => Check::NotNeeded,
     };
+    let adjust = |c: Check, what: &str| if c == Check::Missing && skipped(what) { Check::Skipped } else { c };
+    let (balance, transactions, holdings) = (adjust(balance, "balance"), adjust(transactions, "transactions"), adjust(holdings, "holdings"));
     AccountCoverage { facts: f, balance, fresh, transactions, holdings }
 }
 
@@ -226,7 +256,7 @@ pub async fn load_watched(db: &mut sqlx::PgConnection) -> sqlx::Result<Vec<Watch
     Ok(rows.iter().map(|(id, name)| Watched::new(*id, name)).collect())
 }
 
-const FACTS_SQL: &str = "SELECT a.id, a.institution, coalesce(nullif(a.display_name, ''), a.source_name) AS name, a.account_type, a.hidden,
+const FACTS_SQL: &str = "SELECT a.id, a.institution, coalesce(nullif(a.display_name, ''), a.source_name) AS name, coalesce(a.display_name, '') = '' AS unnamed, a.coverage_skipped AS skipped, a.account_type, a.hidden,
     CASE WHEN a.is_manual THEN 'manual / CSV' ELSE coalesce(c.provider, 'disconnected') END AS source,
     c.last_success_at,
     b.balance_cents, b.as_of_date AS balance_date,
@@ -242,7 +272,11 @@ const FACTS_SQL: &str = "SELECT a.id, a.institution, coalesce(nullif(a.display_n
   ORDER BY a.institution, a.display_order, a.created_at";
 
 pub async fn load(db: &mut sqlx::PgConnection) -> sqlx::Result<Vec<AccountFacts>> {
-    sqlx::query_as(FACTS_SQL).fetch_all(db).await
+    let mut rows: Vec<AccountFacts> = sqlx::query_as(FACTS_SQL).fetch_all(db).await?;
+    for f in rows.iter_mut().filter(|f| f.unnamed) {
+        f.name = crate::models::tidy_name(&f.name);
+    }
+    Ok(rows)
 }
 
 /// Every institution and how completely it came through, for the Connections page.
@@ -276,6 +310,27 @@ pub async fn watch(State(st): State<AppState>, ctx: Ctx, Form(f): Form<WatchForm
     Ok(ctx.redirect_notice("/settings/connections", &msg))
 }
 
+#[derive(Deserialize)]
+pub struct SkipForm {
+    check: String,
+    /// "skip" or "undo".
+    action: String,
+}
+
+/// Skips (or un-skips) one check on an account, so "Missing" stops counting against its institution.
+pub async fn skip(State(st): State<AppState>, ctx: Ctx, Path(id): Path<Uuid>, Form(f): Form<SkipForm>) -> Res {
+    if !["balance", "transactions", "holdings"].contains(&f.check.as_str()) {
+        return Ok(ctx.redirect_alert("/settings/connections", "That isn't something that can be skipped"));
+    }
+    let sql = if f.action == "undo" {
+        "UPDATE accounts SET coverage_skipped = array_remove(coverage_skipped, $2) WHERE id = $1"
+    } else {
+        "UPDATE accounts SET coverage_skipped = array_append(array_remove(coverage_skipped, $2), $2) WHERE id = $1"
+    };
+    sqlx::query(sql).bind(id).bind(&f.check).execute(&st.db).await?;
+    Ok(ctx.redirect_notice("/settings/connections", if f.action == "undo" { "Skip removed" } else { "Skipped" }))
+}
+
 /// Takes an institution off the watch list (its accounts, if any, still show).
 pub async fn unwatch(State(st): State<AppState>, ctx: Ctx, Path(id): Path<i64>) -> Res {
     sqlx::query("DELETE FROM watched_institutions WHERE id = $1").bind(id).execute(&st.db).await?;
@@ -302,6 +357,8 @@ mod tests {
             last_txn: None,
             holdings: 0,
             has_loan_terms: false,
+            skipped: vec![],
+            unnamed: false,
         }
     }
 
@@ -355,5 +412,16 @@ mod tests {
         assert_eq!(out[0].status, Status::NotLinked, "problems come first");
         let out = evaluate(&list(), vec![brokerage], today);
         assert_eq!(out.iter().find(|i| i.name == "Big Broker").unwrap().status, Status::Partial, "brokerage without holdings");
+    }
+
+    #[test]
+    fn skipped_checks_stop_counting_as_missing() {
+        let today = NaiveDate::from_ymd_opt(2026, 12, 8).unwrap();
+        let mut card = facts("Card Co", "Rewards", "credit_card");
+        card.txn_count = 0;
+        card.skipped = vec!["transactions".into()];
+        let out = evaluate(&[], vec![card], today);
+        assert_eq!(out[0].status, Status::Verified);
+        assert_eq!(out[0].accounts[0].transactions, Check::Skipped);
     }
 }

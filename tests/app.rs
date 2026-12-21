@@ -1172,7 +1172,7 @@ async fn coverage_lists_what_arrived_and_watched_institutions(db: PgPool) {
     assert!(!r.body.contains(NOT_LINKED));
     let accounts: i64 = a.scalar("SELECT count(*) FROM accounts WHERE NOT hidden").await;
     assert!(accounts > 0);
-    assert!(r.body.matches("simplefin").count() >= accounts as usize, "each account appears with its source");
+    assert!(r.body.matches("SimpleFIN").count() >= accounts as usize, "each account appears with its source");
 
     // Watching one that never linked shows it as missing; duplicates are ignored.
     let r = a.post_form("/settings/coverage/watch", &[("name", "Nelnet Student Loans".to_string())]).await;
@@ -2287,4 +2287,95 @@ async fn recurring_summary_counts_yearly_bills_once_and_leaves_out_far_off_ones(
     assert_eq!(s["year_out_cents"], 45 * 100 * 12 + 12_000, "monthly twelve times, yearly once");
     assert_eq!(s["year_in_cents"], 1_200_000);
     assert_eq!((s["next"]["name"].as_str(), s["next"]["amount_cents"].as_i64()), (Some("Gym"), Some(4500)));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn connections_group_plaid_links_and_transactions_name_their_institution(db: PgPool) {
+    let a = signed_in_with_bank(db).await;
+    // Two Plaid links, each at its own institution, one account each.
+    for (label, inst) in [("Chase", "Chase"), ("Fidelity", "Fidelity")] {
+        let id: Uuid = sqlx::query_scalar("INSERT INTO connections (provider, label, secret_encrypted) VALUES ('plaid', $1, 'x') RETURNING id").bind(label).fetch_one(&a.state.db).await.unwrap();
+        sqlx::query("INSERT INTO accounts (connection_id, institution, source_name, account_type, source_account_id) VALUES ($1, $2, 'Checking', 'checking', $3)")
+            .bind(id).bind(inst).bind(format!("ext-{label}")).execute(&a.state.db).await.unwrap();
+    }
+    let page = a.get("/settings/connections").await.body;
+    assert_eq!(page.matches("<h2>Plaid</h2>").count(), 1, "one Plaid card");
+    assert!(page.contains("2 institutions") && page.contains("Chase</h3>") && page.contains("Fidelity</h3>"));
+    assert_eq!(page.matches("Add more accounts").count(), 2, "each link still has its own button");
+
+    // A copy another link already brings in is labelled, not silently counted.
+    sqlx::query("UPDATE accounts SET hidden = true, duplicate_of = (SELECT id FROM accounts WHERE institution <> 'Chase' LIMIT 1) WHERE institution = 'Chase'").execute(&a.state.db).await.unwrap();
+    let page = a.get("/settings/connections").await.body;
+    assert!(page.contains(">Duplicate</span>") && page.contains("Same account as"), "{page}");
+    assert!(!page.contains("90-day"), "history is described by date, not by windows");
+
+    let t = a.get_api("/api/v1/transactions").await;
+    let first = &t["rows"][0];
+    assert!(first["institution"].as_str().is_some_and(|s| !s.is_empty()), "{first}");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn finished_history_can_be_extended_up_to_ten_years(db: PgPool) {
+    let a = signed_in_with_bank(db).await;
+    let id: Uuid = sqlx::query_scalar("INSERT INTO connections (provider, label, secret_encrypted) VALUES ('plaid', 'Test bank', 'x') RETURNING id").fetch_one(&a.state.db).await.unwrap();
+    let now = chrono::Utc::now();
+    let saved = serde_json::json!({ "status": "done", "nextEnd": now - chrono::Duration::days(400), "emptyStreak": 0, "windowsFetched": 5, "txnsSeen": 9, "startedAt": now - chrono::Duration::days(1), "finishedAt": now });
+    sqlx::query("INSERT INTO app_settings (key, value) VALUES ($1, $2)").bind(format!("backfill:{id}")).bind(&saved).execute(&a.state.db).await.unwrap();
+    let page = a.get("/settings/connections").await.body;
+    assert!(page.contains(r#"name="years""#) && page.contains("10 years"), "an option to go further back");
+
+    a.post_form(&format!("/settings/connections/{id}/backfill"), &[("years", "10".into())]).await;
+    let target: i64 = a.scalar(&format!("SELECT (value->>'targetDays')::bigint FROM app_settings WHERE key = 'backfill:{id}'")).await;
+    assert_eq!(target, 3650);
+    let status: String = a.scalar(&format!("SELECT value->>'status' FROM app_settings WHERE key = 'backfill:{id}'")).await;
+    assert_eq!(status, "running");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_sync_that_left_a_connection_out_is_partly_synced_and_recent_syncs_read_plainly(db: PgPool) {
+    let a = signed_in_with_bank(db).await;
+    // A second connection that was told to slow down isn't fetched, so the run isn't a plain success.
+    sqlx::query("INSERT INTO connections (provider, label, secret_encrypted, backoff_until) VALUES ('plaid', 'Slow bank', 'x', now() + interval '1 day')").execute(&a.state.db).await.unwrap();
+    let fake = Arc::new(FakeSimpleFin::new(a.state.cfg.today(), 120, a.state.cfg.tz));
+    let r = Runner::new(a.state.db.clone(), a.state.cfg.clone(), fake).run(Trigger::Cron).await.unwrap();
+    assert_eq!(r.status, "partial", "{r:?}");
+
+    let page = a.get("/settings/connections").await.body;
+    for text in ["Manual sync", "Automatic sync", "Partly synced"] {
+        assert!(page.contains(text), "{text}");
+    }
+    assert!(!page.contains(">cron<") && !page.contains(">manual<") && !page.contains(">ok<") && !page.contains("simplefin<"), "no raw lowercase values");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_missing_check_can_be_skipped_and_undone(db: PgPool) {
+    let a = signed_in_with_bank(db).await;
+    let id: Uuid = sqlx::query_scalar("INSERT INTO accounts (institution, source_name, account_type, source_account_id) VALUES ('Old Card Co', 'Student Loan Student Loan', 'credit_card', 'old-1') RETURNING id").fetch_one(&a.state.db).await.unwrap();
+    let page = a.get("/settings/connections").await.body;
+    assert!(page.contains(">Skip</button>"), "a missing check offers to skip");
+    assert!(!page.contains("Student Loan Student Loan"), "doubled bank names are tidied");
+
+    a.post_form(&format!("/settings/coverage/account/{id}/skip"), &[("check", "transactions".into()), ("action", "skip".into())]).await;
+    let page = a.get("/settings/connections").await.body;
+    assert!(page.contains("Skipped"), "it still shows as skipped");
+    assert!(page.contains(">Undo</button>"));
+
+    a.post_form(&format!("/settings/coverage/account/{id}/skip"), &[("check", "transactions".into()), ("action", "undo".into())]).await;
+    assert!(a.get("/settings/connections").await.body.contains(">Skip</button>"));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn paid_off_loans_and_payoff_dates_are_not_transactions(db: PgPool) {
+    let a = signed_in_with_bank(db).await;
+    let loan: Uuid = sqlx::query_scalar("INSERT INTO accounts (institution, source_name, account_type, source_account_id) VALUES ('Servicer', 'Direct Loan', 'loan', 'l-1') RETURNING id").fetch_one(&a.state.db).await.unwrap();
+    for (n, desc) in [("a", "Payment"), ("b", "09/19/2033")] {
+        sqlx::query("INSERT INTO transactions (account_id, source_txn_id, posted_date, amount_cents, description_raw, kind, source) VALUES ($1, $2, '2026-07-19', -6210, $3, 'expense', 'simplefin')")
+            .bind(loan).bind(n).bind(desc).execute(&a.state.db).await.unwrap();
+    }
+    let mut conn = a.state.db.acquire().await.unwrap();
+    assert_eq!(lumaurel::sync::txn_ingest::remove_loan_junk(&mut conn, loan, "simplefin", false).await.unwrap(), 1, "only the date row while money is still owed");
+    assert_eq!(lumaurel::sync::txn_ingest::remove_loan_junk(&mut conn, loan, "simplefin", true).await.unwrap(), 1, "everything once it is paid off");
+    let left: i64 = a.scalar(&format!("SELECT count(*) FROM transactions WHERE account_id = '{loan}'")).await;
+    let kept: i64 = a.scalar("SELECT count(*) FROM archived_transactions WHERE reason = 'loan_junk'").await;
+    assert_eq!((left, kept), (0, 2), "removed rows are archived, not lost");
 }

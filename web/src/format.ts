@@ -45,6 +45,8 @@ export const dollars = money
 /** +$1,234.56 / −$1,234.56 (true minus sign) */
 export const signed = (cents: number, fmt = money) => (cents < 0 ? "−" : "+") + fmt(Math.abs(cents))
 /** $117.9K */
+/** "last seen" -> "Last seen": text after a dot starts with a capital. */
+export const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1)
 export const compact = (cents: number) => {
   const v = cents / 100
   if (Math.abs(v) >= 1_000_000) return `$${(v / 1_000_000).toFixed(2)}M`

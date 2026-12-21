@@ -18,8 +18,8 @@ function Source({ s, o, run }: { s: IncomeSource; o: PageProps["o"]; run: PagePr
       <div className="grow">
         <div className="t">{s.name}</div>
         <div className="s">
-          {s.cadence === "irregular" && s.deposit_count < 3 ? "Timing not clear yet" : s.cadence_label} · about {money(s.typical_cents)} · {s.deposit_count} deposits · last {longDate(s.last_seen)}
-          {s.status === "confirmed" && catName && ` · tagged ${catName}`}
+          {s.cadence === "irregular" && s.deposit_count < 3 ? "Timing not clear yet" : s.cadence_label} · About {money(s.typical_cents)} · {s.deposit_count} deposits · Last {longDate(s.last_seen)}
+          {s.status === "confirmed" && catName && ` · Tagged ${catName}`}
         </div>
       </div>
       {s.status === "suggested" ? (

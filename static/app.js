@@ -231,8 +231,33 @@
     if (document.body.classList.contains("is-offline")) window.location.reload()
   })
 
+  // "Hide duplicates" on Connections: one choice for every list on the page, kept on this device.
+  function hideDuplicates() {
+    const boxes = [...document.querySelectorAll(".hide-dups")]
+    if (!boxes.length) return
+    let on = false
+    try { on = localStorage.getItem("lumaurel-hide-dups") === "1" } catch (_) {}
+    const apply = (v) => { document.body.classList.toggle("hide-dups-on", v); boxes.forEach((b) => (b.checked = v)) }
+    apply(on)
+    boxes.forEach((b) => b.addEventListener("change", () => {
+      apply(b.checked)
+      try { localStorage.setItem("lumaurel-hide-dups", b.checked ? "1" : "0") } catch (_) {}
+    }))
+  }
+
+  // Cards that fold away stay open or closed the way you left them.
+  function rememberFolds() {
+    document.querySelectorAll("details[data-remember]").forEach((d) => {
+      const key = "lumaurel-fold-" + d.dataset.remember
+      try { if (localStorage.getItem(key) === "closed") d.open = false } catch (_) {}
+      d.addEventListener("toggle", () => { try { localStorage.setItem(key, d.open ? "open" : "closed") } catch (_) {} })
+    })
+  }
+
   document.addEventListener("DOMContentLoaded", () => {
     armToasts()
+    hideDuplicates()
+    rememberFolds()
     // On the sign-in page: the home screen app is on your own phone, so suggest staying signed in.
     const remember = $("[data-passkey-remember]")
     if (remember && standalone) remember.checked = true

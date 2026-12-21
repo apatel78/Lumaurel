@@ -14,7 +14,9 @@ pub const OVERLAP_DAYS: i64 = 10;
 pub const MAX_WINDOW_DAYS: i64 = 90;
 /// Requests kept free for routine syncs while a backfill runs.
 pub const BACKFILL_RESERVE: i64 = 4;
-pub const BACKFILL_EMPTY_WINDOWS: i64 = 2;
+/// A new link loads this much history, however many requests that takes.
+pub const BACKFILL_DAYS: i64 = 365;
+/// The most you can ask for.
 pub const BACKFILL_MAX_YEARS: i64 = 10;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,6 +53,13 @@ pub struct Backfill {
     pub txns_seen: i64,
     pub started_at: DateTime<Utc>,
     pub finished_at: Option<DateTime<Utc>>,
+    /// How far back to go from `started_at`: a year unless you asked for more.
+    #[serde(default = "default_target_days")]
+    pub target_days: i64,
+}
+
+fn default_target_days() -> i64 {
+    BACKFILL_DAYS
 }
 
 impl Backfill {
@@ -122,7 +131,20 @@ pub fn start_backfill(now: DateTime<Utc>) -> Backfill {
         txns_seen: 0,
         started_at: now,
         finished_at: None,
+        target_days: BACKFILL_DAYS,
     }
+}
+
+/// A finished download that stopped short of a year (older links stopped after two empty windows)
+/// picks up where it left off.
+pub fn resume_to_a_year(b: &Backfill, now: DateTime<Utc>) -> Option<Backfill> {
+    (!b.running() && b.next_end > now - Duration::days(b.target_days)).then(|| Backfill {
+        status: "running".into(),
+        empty_streak: 0,
+        started_at: now,
+        finished_at: None,
+        ..b.clone()
+    })
 }
 
 pub fn backfill_window(b: &Backfill) -> Window {
@@ -132,8 +154,7 @@ pub fn backfill_window(b: &Backfill) -> Window {
 pub fn advance_backfill(b: &Backfill, txn_count: i64, now: DateTime<Utc>) -> Backfill {
     let start = backfill_window(b).start;
     let streak = if txn_count == 0 { b.empty_streak + 1 } else { 0 };
-    let too_old = start <= b.started_at - Duration::days(365 * BACKFILL_MAX_YEARS);
-    let done = streak >= BACKFILL_EMPTY_WINDOWS || too_old;
+    let done = start <= b.started_at - Duration::days(b.target_days);
     Backfill {
         status: if done { "done".into() } else { "running".into() },
         next_end: start,
@@ -142,6 +163,7 @@ pub fn advance_backfill(b: &Backfill, txn_count: i64, now: DateTime<Utc>) -> Bac
         txns_seen: b.txns_seen + txn_count,
         started_at: b.started_at,
         finished_at: if done { Some(now) } else { b.finished_at },
+        target_days: b.target_days,
     }
 }
 
@@ -175,14 +197,48 @@ mod tests {
     }
 
     #[test]
-    fn backfill_stops_after_two_empty_windows() {
+    fn short_histories_resume_until_a_year_is_loaded() {
         let now = Utc::now();
-        let b = advance_backfill(&start_backfill(now), 10, now);
-        assert!(b.running());
-        let b = advance_backfill(&b, 0, now);
-        assert!(b.running());
-        let b = advance_backfill(&b, 0, now);
-        assert!(!b.running());
-        assert_eq!(b.windows_fetched, 3);
+        let mut b = advance_backfill(&start_backfill(now - Duration::days(200)), 3, now - Duration::days(200));
+        b.status = "done".into();
+        b.next_end = now - Duration::days(100);
+        let r = resume_to_a_year(&b, now).expect("only 100 days back");
+        assert!(r.running() && r.next_end == b.next_end);
+        b.next_end = now - Duration::days(400);
+        assert!(resume_to_a_year(&b, now).is_none());
+    }
+
+    #[test]
+    fn asking_for_more_years_keeps_going_and_old_saved_state_still_reads() {
+        let now = Utc::now();
+        let mut b = start_backfill(now);
+        while b.running() {
+            b = advance_backfill(&b, 0, now);
+        }
+        b.target_days = 365 * 3;
+        let mut b = resume_to_a_year(&b, now).expect("a year is loaded, three were asked for");
+        let mut windows = 0;
+        while b.running() {
+            b = advance_backfill(&b, 0, now);
+            windows += 1;
+        }
+        assert!(b.next_end <= now - Duration::days(365 * 3) && windows == 8, "eight more 90-day requests reach three years");
+        let old: Backfill = serde_json::from_str(r#"{"status":"done","nextEnd":"2026-01-01T00:00:00Z","emptyStreak":2,"windowsFetched":3,"txnsSeen":4,"startedAt":"2026-12-01T00:00:00Z","finishedAt":null}"#).unwrap();
+        assert_eq!(old.target_days, 365);
+    }
+
+    #[test]
+    fn backfill_loads_a_year_whether_or_not_there_are_transactions() {
+        let now = Utc::now();
+        let mut b = start_backfill(now);
+        let mut windows = 0;
+        while b.running() {
+            // Empty windows don't end it early.
+            b = advance_backfill(&b, 0, now);
+            windows += 1;
+            assert!(windows < 20);
+        }
+        assert_eq!(windows, 5, "five 90-day requests cover a year");
+        assert!(b.next_end <= now - Duration::days(365));
     }
 }

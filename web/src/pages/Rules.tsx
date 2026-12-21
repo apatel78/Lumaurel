@@ -195,8 +195,8 @@ export function RulesPage({ o, version, run, query, search }: PageProps & { quer
                     {c?.archived && " (archived, so this rule is off)"}
                   </div>
                   <div className="s">
-                    {r.match_count} match{r.match_count === 1 ? "" : "es"}{extra.length ? ` · ${extra.join(" · ")}` : ""} · priority {r.priority}
-                    {!r.enabled && " · off"}
+                    {r.match_count} match{r.match_count === 1 ? "" : "es"}{extra.length ? ` · ${extra.join(" · ")}` : ""} · Priority {r.priority}
+                    {!r.enabled && " · Off"}
                   </div>
                 </div>
                 <div className="btn-row">

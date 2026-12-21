@@ -19,14 +19,14 @@ export function SettingsPage({ version }: PageProps) {
     ["#/settings/categories", "Categories", "Categorize spending and income"],
     ["#/rules", "Autosort", "Autocategorize transactions when they appear"],
     ["#/recurring", "Recurring", "Edit bills and income that repeat"],
-    ["/settings/connections", "Connections", "Connect financial institutions"],
+    ["/settings/connections", "Connections", "Manage financial institutions"],
     ["/settings/import", "Import Data", "Add CSV files from unsupported financial institutions"],
     ["/settings/export", "Export Data", "Download your data as a CSV file"],
     ["/settings/security", "Security", "Manage passkeys, devices, and recovery codes"],
   ]
   return (
     <>
-      <PageHead title="Settings" sub={`Last sync ${d.last_sync_label}`} />
+      <PageHead title="Settings" />
       {d.dev_auth_bypass && (
         <div className="demo-banner warn-banner">
           Sign-in is turned off for local development (DEV_AUTH_BYPASS). This build refuses to start that way in production.

@@ -164,8 +164,8 @@ export function RecurringPage({ o, version, run }: PageProps) {
           <div className="t">{i.name}</div>
           <div className="s">
             {CADENCE_LABEL[i.cadence] ?? i.cadence} · {cat(i.category_id)?.name ?? "No category"}
-            {i.active ? ` · next ${longDate(i.next_date)}` : " · paused"}
-            {i.last_seen && ` · last seen ${longDate(i.last_seen)}`}
+            {i.active ? ` · Next ${longDate(i.next_date)}` : " · Paused"}
+            {i.last_seen && ` · Last seen ${longDate(i.last_seen)}`}
           </div>
         </div>
         <div className={`num amt ${i.amount_cents > 0 ? "good" : ""}`}>
@@ -222,7 +222,7 @@ export function RecurringPage({ o, version, run }: PageProps) {
         <div className="kpi">
           <span className="label">Next up</span>
           <span className="value num">{sum.next ? dollars(sum.next.amount_cents) : "—"}</span>
-          <span className="sub">{sum.next ? `${sum.next.name} · ${longDate(sum.next.date)}` : data.suggestions.length ? `${data.suggestions.length} to confirm below` : "no bills yet"}</span>
+          <span className="sub">{sum.next ? `${sum.next.name} · ${longDate(sum.next.date)}` : data.suggestions.length ? `${data.suggestions.length} to confirm below` : "No bills yet"}</span>
         </div>
         <div className="kpi">
           <span className="label">Per year</span>
@@ -292,7 +292,7 @@ export function RecurringPage({ o, version, run }: PageProps) {
                   <div className="grow">
                     <div className="t">{s.name}</div>
                     <div className="s">
-                      {CADENCE_LABEL[s.cadence]} · seen {s.count} times · next around {longDate(s.next_date)}
+                      {CADENCE_LABEL[s.cadence]} · Seen {s.count} times · Next around {longDate(s.next_date)}
                     </div>
                   </div>
                   <div className={`num amt ${s.amount_cents > 0 ? "good" : ""}`}>{signed(s.amount_cents, money)}</div>

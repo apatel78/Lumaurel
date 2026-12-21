@@ -97,7 +97,7 @@ export function Sidebar({ page, accounts, uncategorized, lastSync, syncing, onSy
         </div>
         <div className="muted" style={{ fontSize: 12 }}>
           {institutions} institution{institutions === 1 ? "" : "s"} · {accounts.length} account{accounts.length === 1 ? "" : "s"}
-            {stale ? ` · ${stale} need attention` : lastSync && lastSync !== "never" ? " · all current" : ""}
+            {stale ? ` · ${stale} need attention` : lastSync && lastSync !== "never" ? " · All current" : ""}
         </div>
         <button className="btn-outline" onClick={onSync} disabled={syncing}>
           <ISync />

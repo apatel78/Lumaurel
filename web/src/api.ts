@@ -32,6 +32,7 @@ export interface Txn {
   title: string
   description: string
   account: string
+  institution?: string
   amount_cents: Cents
   pending: boolean
   kind: string

@@ -48,6 +48,12 @@ pub fn month_label(m: NaiveDate) -> String {
     m.format("%B %Y").to_string()
 }
 
+/// "last seen" -> "Last seen": text that follows a dot starts with a capital.
+pub fn capitalize(s: &str) -> String {
+    let mut c = s.chars();
+    c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
+}
+
 pub fn short_date(d: impl Num<NaiveDate>, today: impl Num<NaiveDate>) -> String {
     use chrono::Datelike;
     let (d, today) = (d.get(), today.get());
@@ -57,7 +63,18 @@ pub fn short_date(d: impl Num<NaiveDate>, today: impl Num<NaiveDate>) -> String 
 pub fn time_label(t: Option<DateTime<Utc>>, tz: Tz) -> String {
     let Some(t) = t else { return "never".into() };
     let local = t.with_timezone(&tz);
+    use chrono::Datelike;
     let today = Utc::now().with_timezone(&tz).date_naive();
-    if local.date_naive() == today { format!("today at {}", local.format("%-l:%M %p")) } else { local.format("%b %-d at %-l:%M %p").to_string() }
+    let day = local.date_naive();
+    let time = local.format("%-l:%M %p");
+    if day == today {
+        format!("today at {time}")
+    } else if today.pred_opt() == Some(day) {
+        format!("yesterday at {time}")
+    } else if day.year() == today.year() {
+        format!("{} at {time}", local.format("%b %-d"))
+    } else {
+        format!("{} at {time}", local.format("%b %-d, %Y"))
+    }
 }
 

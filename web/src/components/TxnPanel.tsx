@@ -102,7 +102,7 @@ export function TxnPanel({ t, categories, trips, onClose, run }: Props) {
         <div className="panel-head">
           <div>
             <div className="muted" style={{ fontSize: 12 }}>
-              {longDate(t.date)} · {t.account}
+              {longDate(t.date)} · {t.institution ? `${t.institution} · ` : ""}{t.account}
             </div>
             <h2>{t.title}</h2>
           </div>

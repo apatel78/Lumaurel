@@ -180,7 +180,7 @@ function Row({ a, action }: { a: AccountFull; action?: ReactNode }) {
         </div>
         <div className="s">
           {a.institution || "—"} · {a.type_label}
-          {a.balance_date && ` · as of ${longDate(a.balance_date)}`}
+          {a.balance_date && ` · As of ${longDate(a.balance_date)}`}
         </div>
       </a>
       {a.sparkline && a.sparkline.length > 1 && <Sparkline points={a.sparkline.map((v, i) => [String(i), v])} />}

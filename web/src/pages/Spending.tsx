@@ -88,7 +88,7 @@ export function SpendingPage({ o, version, run }: PageProps) {
           sub={
             <>
               <span className={change > 0 ? "bad" : "good"}>{dollars(Math.abs(change))} {change > 0 ? "more" : "less"} {d.month.current ? "so far this month" : `in ${d.month.label.split(" ")[0]}`}</span>
-              {d.month.current && ` · whole month ${dollars(d.previous_cents)}`}
+              {d.month.current && ` · Whole month ${dollars(d.previous_cents)}`}
             </>
           }
         />
@@ -210,7 +210,7 @@ function MonthlyBudget({ d, run }: { d: Data; run: PageProps["run"] }) {
           <span style={{ fontSize: 14 }}>
             <b className={`num ${left < 0 ? "bad" : "good"}`}>{dollars(Math.abs(left))}</b> {left < 0 ? "over your" : "left of"} {dollars(budget)}{left < 0 ? " budget" : ""}
             {d.month.current && left > 0 && due > 0 && ` · ${dollars(due)} of bills still due`}
-            {d.month.current && left - due > 0 && ` · safe to spend ${dollars((left - due) / Math.max(1, days))} a day`}
+            {d.month.current && left - due > 0 && ` · Safe to spend ${dollars((left - due) / Math.max(1, days))} a day`}
           </span>
           <div className="bar">
             <div style={{ width: `${Math.min(100, Math.max(1.5, (d.total_cents / budget) * 100))}%`, background: left < 0 ? "var(--bad)" : "var(--chart-line)" }} />

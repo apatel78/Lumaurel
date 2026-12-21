@@ -21,7 +21,7 @@ use crate::models::{NOT_SPENDING, guess_account_type, settings};
 use crate::providers::http::Http;
 use crate::providers::plaid::{Item, Plaid};
 use crate::providers::simplefin::SimpleFin;
-use crate::providers::{Message, Provider, ProviderError, Range, Snapshot, secret_box};
+use crate::providers::{Message, Provider, Txn, ProviderError, Range, Snapshot, secret_box};
 
 pub const LOCK_KEY: i64 = 7_204_611;
 
@@ -131,9 +131,20 @@ pub async fn ingest_snapshot(
         holdings_ingest::ingest(&mut *db, account_id, a.balance_date, &a.holdings, source, now).await?;
         let mut got_new = false;
         if let Some(w) = window {
-            let t = txn_ingest::ingest(&mut *db, account_id, source, &a.transactions, cfg.local_date(w.start), cfg.local_date(w.finish), today, now)
-                .await?;
-            r.txn_count += a.transactions.len() as i64;
+            // Loan servicers send junk through aggregators: payments on loans paid off long ago, and rows
+            // that are really a payoff date. Neither is a transaction, so they are left out (and cleaned up).
+            let is_loan: bool = sqlx::query_scalar("SELECT account_type = 'loan' FROM accounts WHERE id = $1").bind(account_id).fetch_one(&mut *db).await?;
+            let kept: Vec<Txn>;
+            let txns: &[Txn] = if is_loan {
+                let paid_off = a.balance_cents == 0;
+                kept = a.transactions.iter().filter(|t| !paid_off && !txn_ingest::is_just_a_date(&t.description)).cloned().collect();
+                txn_ingest::remove_loan_junk(&mut *db, account_id, source, paid_off).await?;
+                &kept
+            } else {
+                &a.transactions
+            };
+            let t = txn_ingest::ingest(&mut *db, account_id, source, txns, cfg.local_date(w.start), cfg.local_date(w.finish), today, now).await?;
+            r.txn_count += txns.len() as i64;
             r.added += t.added;
             r.updated += t.updated;
             r.pending_resolved += t.pending_resolved;
@@ -270,6 +281,8 @@ impl Runner {
         let mut cooldowns: Vec<i64> = vec![];
         let mut out_of_requests: Option<(i64, i64)> = None;
         let (mut accounts_seen, mut added, mut updated, mut succeeded, mut attempted) = (0i64, 0i64, 0i64, 0, 0);
+        // Connections that weren't fetched this time (limit used up, cooling down, told to slow down).
+        let mut held_back = 0;
         let deadline = Instant::now() + self.backfill_time_budget;
         let conns: Vec<Conn> =
             sqlx::query_as("SELECT id, provider, secret_encrypted, last_success_at, backoff_until FROM connections ORDER BY created_at")
@@ -294,6 +307,7 @@ impl Runner {
                 if !notes.contains(&blocked) {
                     notes.push(blocked);
                 }
+                held_back += 1;
                 continue;
             }
             if let Some(mins) = policy::wait_minutes(trigger, now, budget_at, last_at) {
@@ -302,6 +316,7 @@ impl Runner {
                 } else {
                     cooldowns.push(mins);
                 }
+                held_back += 1;
                 continue;
             }
             attempted += 1;
@@ -336,7 +351,7 @@ impl Runner {
                         None if synced_before => Some(policy::start_backfill(now)),
                         None => Some(policy::advance_backfill(&policy::start_backfill(now), r.txn_count, now)),
                         Some(b) if r.new_accounts > 0 && !b.running() => Some(policy::start_backfill(now)),
-                        other => other,
+                        Some(b) => policy::resume_to_a_year(&b, now).or(Some(b)),
                     };
                 } else if backfill.as_ref().is_none_or(|b| !b.running()) {
                     backfill = Some(policy::start_backfill(now));
@@ -415,7 +430,7 @@ impl Runner {
         }
         let status = if attempted == 0 {
             "skipped"
-        } else if succeeded == attempted {
+        } else if succeeded == attempted && held_back == 0 {
             "ok"
         } else if succeeded > 0 {
             "partial"

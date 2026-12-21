@@ -137,7 +137,7 @@ export function TripsPage({ o, version, run }: PageProps) {
             <CategoryBar parts={t.by_category} cats={o.categories} />
             <div className="muted" style={{ fontSize: 12 }}>
               {t.count} transaction{t.count === 1 ? "" : "s"}
-              {t.by_category[0] && ` · mostly ${o.categories.find((c) => c.id === t.by_category[0].category_id)?.name ?? "uncategorized"}`}
+              {t.by_category[0] && ` · Mostly ${o.categories.find((c) => c.id === t.by_category[0].category_id)?.name ?? "uncategorized"}`}
             </div>
           </a>
         ))}
@@ -266,7 +266,7 @@ export function TripPage({ id, o, version, run }: PageProps & { id: number }) {
           <span className="value num">{dollars(t.total_cents)}</span>
           <span className="sub">
             {dateRange(t.start_date, t.end_date)}
-            {t.currency && t.fx_rate && ` · about ${inCurrency(t.total_cents, t.currency, t.fx_rate)}`}
+            {t.currency && t.fx_rate && ` · About ${inCurrency(t.total_cents, t.currency, t.fx_rate)}`}
           </span>
         </div>
         <div className="kpi">

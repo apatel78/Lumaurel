@@ -14,7 +14,7 @@ use crate::web::core::*;
 use crate::web::coverage::{self, InstitutionCoverage, Status};
 use crate::models::{settings, Account};
 use crate::state::AppState;
-use crate::sync::policy::{backfill_key, Backfill, Trigger};
+use crate::sync::policy::{self, backfill_key, Backfill, Trigger};
 use crate::sync::{connections, runner::Runner};
 use crate::util::pluralize;
 use crate::ui;
@@ -28,15 +28,74 @@ pub struct ConnView {
     pub paused: Option<String>,
     pub history: Option<String>,
     pub history_running: bool,
-    pub accounts: Vec<String>,
+    /// How far back its downloaded history reaches.
+    pub history_end: Option<DateTime<Utc>>,
+    /// Done, and more than it has could still be loaded.
+    pub history_more: bool,
+    /// Its accounts, grouped by the institution they came from.
+    pub institutions: Vec<InstAccounts>,
+    pub account_count: usize,
+    pub has_duplicates: bool,
+}
+
+pub struct InstAccounts {
+    pub name: String,
+    pub accounts: Vec<AcctLine>,
+}
+
+pub struct AcctLine {
+    pub name: String,
+    /// Set for a hidden copy: a short tag, and what it means.
+    pub tag: Option<(&'static str, String)>,
+    /// A hidden second copy of another account.
+    pub dup: bool,
+}
+
+/// What a past sync's note says, short and without "try again in 15 minutes" (which means nothing
+/// once the moment has passed). Older runs repeated the same sentence once per connection.
+fn reason(text: &str) -> String {
+    let mut out: Vec<String> = vec![];
+    for s in text.split(". ").map(|s| s.trim().trim_end_matches('.')).filter(|s| !s.is_empty()) {
+        let line = if s.starts_with("Try again") {
+            continue;
+        } else if let Some(rest) = s.strip_prefix("Used ").and_then(|r| r.split(" requests").next()) {
+            format!("Daily limit reached ({rest} requests used)")
+        } else if s.starts_with("Already up to date") || s.starts_with("Synced less than") {
+            "Too soon after the last sync (15-minute wait)".to_string()
+        } else {
+            s.to_string()
+        };
+        if !out.contains(&line) {
+            out.push(line);
+        }
+    }
+    // Out of requests is the real reason; the short wait adds nothing then.
+    if out.iter().any(|l| l.starts_with("Daily limit")) {
+        out.retain(|l| !l.starts_with("Too soon"));
+    }
+    out.join(". ")
+}
+
+/// "Today", "Yesterday", a weekday for the last week, then a date (with the year when it isn't this one).
+fn run_day(date: chrono::NaiveDate, today: chrono::NaiveDate) -> String {
+    match (today - date).num_days() {
+        0 => "Today".into(),
+        1 => "Yesterday".into(),
+        2..=6 => date.format("%A").to_string(),
+        _ => ui::short_date(date, today),
+    }
 }
 
 pub struct RunView {
-    pub when: String,
-    pub trigger: String,
-    pub status: String,
+    /// "Today", "Yesterday" or a date; and the time.
+    pub day: String,
+    pub time: String,
+    /// "Automatic" or "Manual".
+    pub how: &'static str,
+    pub result: &'static str,
+    /// The pill's colour: ok, warn, danger or muted.
+    pub tone: &'static str,
     pub detail: String,
-    pub added: i32,
 }
 
 #[derive(Template)]
@@ -44,6 +103,15 @@ pub struct RunView {
 struct ConnectionsPage {
     l: Layout,
     connections: Vec<ConnView>,
+    /// Every Plaid link, shown together in one card.
+    plaid_links: Vec<ConnView>,
+    plaid_accounts: usize,
+    plaid_has_dups: bool,
+    /// All Plaid links together: the least history any of them has, whether one is still downloading, and whether more can be asked for.
+    plaid_history: Option<String>,
+    plaid_running: bool,
+    plaid_more: bool,
+    plaid_last: String,
     has_simplefin: bool,
     plaid: bool,
     plaid_env: String,
@@ -56,6 +124,9 @@ impl ConnectionsPage {
     fn when(&self, t: &Option<DateTime<Utc>>) -> String {
         ui::time_label(*t, self.l.tz)
     }
+    fn short(&self, d: &chrono::NaiveDate) -> String {
+        ui::short_date(*d, self.l.today)
+    }
 }
 
 pub async fn connections_page(State(st): State<AppState>, ctx: Ctx) -> Res {
@@ -66,8 +137,25 @@ pub async fn connections_page(State(st): State<AppState>, ctx: Ctx) -> Res {
             .await?;
     let accounts = Account::all(&mut conn).await?;
     let mut views = vec![];
+    let last_ok: Vec<(String, Option<DateTime<Utc>>)> = rows.iter().map(|r| (r.1.clone(), r.3)).collect();
     for (id, provider, label, last_success, messages, backoff) in rows {
-        let names: Vec<String> = accounts.iter().filter(|a| a.connection_id == Some(id)).map(|a| a.name()).collect();
+        let mine: Vec<&Account> = accounts.iter().filter(|a| a.connection_id == Some(id)).collect();
+        let mut by_inst: Vec<InstAccounts> = vec![];
+        for a in &mine {
+            let inst = if a.institution.trim().is_empty() { label.clone() } else { a.institution.clone() };
+            // A second copy of an account another link already brings in is kept out of sight; say so.
+            let shown = match a.duplicate_of.and_then(|d| accounts.iter().find(|x| x.id == d)) {
+                Some(main) => AcctLine { name: a.name(), tag: Some(("Duplicate", format!("Hidden so it isn't counted twice. Same account as {}", main.name()))), dup: true },
+                None if a.hidden => AcctLine { name: a.name(), tag: Some(("Hidden", "Hidden from your accounts and totals".into())), dup: false },
+                None => AcctLine { name: a.name(), tag: None, dup: false },
+            };
+            match by_inst.iter_mut().find(|g| g.name == inst) {
+                Some(g) => g.accounts.push(shown),
+                None => by_inst.push(InstAccounts { name: inst, accounts: vec![shown] }),
+            }
+        }
+        by_inst.sort_by_key(|g| g.name.to_lowercase());
+        let names = mine.len();
         let backfill: Option<Backfill> = settings::get(&mut conn, &backfill_key(id)).await?.and_then(|v| serde_json::from_value(v).ok());
         let msgs = messages
             .as_array()
@@ -84,23 +172,19 @@ pub async fn connections_page(State(st): State<AppState>, ctx: Ctx) -> Res {
         views.push(ConnView {
             id,
             plaid: provider == "plaid",
-            sub: format!("{} · last success {}", pluralize(names.len() as i64, "account"), ui::time_label(last_success, ctx.tz)),
+            sub: format!("{} · Last success {}", pluralize(names as i64, "account"), ui::time_label(last_success, ctx.tz)),
             messages: msgs,
             paused: backoff.filter(|b| *b > Utc::now()).map(|b| ui::time_label(Some(b), ctx.tz)),
             history_running: backfill.as_ref().is_some_and(|b| b.running()),
+            history_end: backfill.as_ref().map(|b| b.next_end),
+            history_more: backfill.as_ref().is_some_and(|b| !b.running() && b.target_days < policy::BACKFILL_MAX_YEARS * 365),
             history: backfill.map(|b| {
-                let mut s = format!(
-                    "History: {} · {} · {} transactions seen",
-                    if b.running() { "downloading" } else { "done" },
-                    pluralize(b.windows_fetched, "90-day window"),
-                    crate::util::delimit(b.txns_seen)
-                );
-                if b.running() {
-                    s.push_str(&format!(" · back to {}", ui::short_date(st.cfg.local_date(b.next_end), ctx.today)));
-                }
-                s
+                let back = ui::short_date(st.cfg.local_date(b.next_end), ctx.today);
+                if b.running() { format!("Downloading history, back to {back}") } else { format!("History loaded back to {back}") }
             }),
-            accounts: names,
+            institutions: by_inst,
+            account_count: names,
+            has_duplicates: mine.iter().any(|a| a.duplicate_of.is_some()),
             label,
         });
     }
@@ -115,17 +199,63 @@ pub async fn connections_page(State(st): State<AppState>, ctx: Ctx) -> Res {
             if let Some(n) = note.filter(|n| !n.is_empty()) {
                 parts.push(n);
             }
-            RunView { when: ui::time_label(Some(t), ctx.tz), trigger, status, detail: crate::util::sentences(&parts), added }
+            let local = t.with_timezone(&ctx.tz);
+            let day = run_day(local.date_naive(), ctx.today);
+            let (result, tone) = match status.as_str() {
+                "ok" => ("Synced", "ok"),
+                "partial" => ("Partly synced", "warn"),
+                "skipped" => ("Skipped", "muted"),
+                "running" => ("Running", "muted"),
+                _ => ("Failed", "danger"),
+            };
+            // Every run says what it found, in the same place.
+            let new_text = match added {
+                0 => "Nothing new".to_string(),
+                n => format!("{n} new transaction{}", if n == 1 { "" } else { "s" }),
+            };
+            // The left side says what happened: the cause (if any) and the count.
+            // Runs that went through always give a count; skipped or failed ones only when they found some.
+            let why = if status == "ok" { String::new() } else { reason(&crate::util::sentences(&parts)) };
+            let show_count = matches!(status.as_str(), "ok" | "partial") || added > 0;
+            let detail = match (why.is_empty(), show_count) {
+                (false, true) => format!("{why} · {new_text}"),
+                (false, false) => why,
+                (true, true) => new_text,
+                (true, false) => String::new(),
+            };
+            RunView {
+                day,
+                time: local.format("%-l:%M %p").to_string(),
+                // The daily job and history downloads run on their own; only "Sync now" is you.
+                how: if trigger == "manual" { "Manual" } else { "Automatic" },
+                result,
+                tone,
+                // A plain success says nothing but how many new transactions it found.
+                detail,
+            }
         })
         .collect();
     let institutions = coverage::institutions(&mut conn, ctx.today).await?;
     let verified = institutions.iter().filter(|i| i.status == Status::Verified).count();
+    let plaid_last = last_ok.iter().filter(|(p, _)| p == "plaid").filter_map(|(_, t)| *t).max();
+    let has_simplefin = views.iter().any(|c| !c.plaid);
+    let (plaid_links, connections): (Vec<ConnView>, Vec<ConnView>) = views.into_iter().partition(|c| c.plaid);
     render(ConnectionsPage {
         l: ctx.layout("Connections"),
         institutions,
         verified,
-        has_simplefin: views.iter().any(|c| !c.plaid),
-        connections: views,
+        has_simplefin,
+        plaid_accounts: plaid_links.iter().map(|c| c.account_count).sum(),
+        plaid_has_dups: plaid_links.iter().any(|c| c.has_duplicates),
+        plaid_history: plaid_links.iter().filter_map(|c| c.history_end).max().map(|end| {
+            let back = ui::short_date(st.cfg.local_date(end), ctx.today);
+            if plaid_links.iter().any(|c| c.history_running) { format!("Downloading history, back to {back}") } else { format!("History loaded back to {back}") }
+        }),
+        plaid_running: plaid_links.iter().any(|c| c.history_running),
+        plaid_more: plaid_links.iter().any(|c| c.history_more),
+        plaid_last: ui::time_label(plaid_last, ctx.tz),
+        plaid_links,
+        connections,
         plaid: st.cfg.plaid_configured(),
         plaid_env: st.cfg.plaid_env.clone(),
         runs,
@@ -162,8 +292,33 @@ pub async fn remove_connection(State(st): State<AppState>, ctx: Ctx, Path(id): P
     }
 }
 
-/// Fetches older history now (uses the daily request budget).
-pub async fn backfill(State(st): State<AppState>, ctx: Ctx, Path(_id): Path<Uuid>) -> Res {
+#[derive(Deserialize, Default)]
+pub struct BackfillForm {
+    years: Option<String>,
+    /// "plaid": apply to every Plaid link (they share one card).
+    scope: Option<String>,
+}
+
+/// Fetches older history now (uses the daily request budget). With `years`, asks for that
+/// much (up to ten) instead of the default year.
+pub async fn backfill(State(st): State<AppState>, ctx: Ctx, Path(id): Path<Uuid>, Form(f): Form<BackfillForm>) -> Res {
+    if let Some(years) = f.years.as_deref().and_then(|y| y.parse::<i64>().ok()) {
+        let years = years.clamp(1, policy::BACKFILL_MAX_YEARS);
+        let mut conn = st.db.acquire().await?;
+        let ids: Vec<Uuid> = if f.scope.as_deref() == Some("plaid") {
+            sqlx::query_scalar("SELECT id FROM connections WHERE provider = 'plaid'").fetch_all(&mut *conn).await?
+        } else {
+            vec![id]
+        };
+        for id in ids {
+            let key = backfill_key(id);
+            if let Some(mut b) = settings::get(&mut conn, &key).await?.and_then(|v| serde_json::from_value::<Backfill>(v).ok()) {
+                b.target_days = b.target_days.max(years * 365);
+                let b = policy::resume_to_a_year(&b, Utc::now()).unwrap_or(b);
+                settings::set(&mut conn, &key, &serde_json::to_value(&b).unwrap_or_default()).await?;
+            }
+        }
+    }
     let result = runner(&st).run(Trigger::Backfill).await?;
     let mut parts = vec![if result.status == "error" { result.errors.first().cloned().unwrap_or_default() } else { "History download ran".into() }];
     if let Some(n) = result.note {
@@ -219,4 +374,36 @@ struct PlaidOauthPage {
 /// Plaid sends you back here after signing in on a bank's own site.
 pub async fn plaid_oauth(ctx: Ctx) -> Res {
     render(PlaidOauthPage { l: ctx.layout("Plaid") })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::NaiveDate;
+
+    fn d(s: &str) -> NaiveDate {
+        NaiveDate::parse_from_str(s, "%Y-%m-%d").unwrap()
+    }
+
+    #[test]
+    fn a_skipped_sync_says_why_once_and_leaves_out_stale_retry_times() {
+        let old = "Used 16 of 16 requests in the last 24 hours. Try again later. Already up to date. Try again in 15 minutes";
+        assert_eq!(reason(old), "Daily limit reached (16 of 16 requests used)");
+        let repeated = "Synced less than 15 minutes ago. Try again in 9 minutes. Synced less than 15 minutes ago. Try again in 9 minutes";
+        assert_eq!(reason(repeated), "Too soon after the last sync (15-minute wait)");
+        assert_eq!(reason("2 accounts seen through two sources now count once (see Accounts → hidden)"), "2 accounts seen through two sources now count once (see Accounts → hidden)");
+        assert_eq!(reason(""), "");
+    }
+
+    #[test]
+    fn days_read_naturally_however_long_ago() {
+        let today = d("2026-12-20");
+        assert_eq!(run_day(d("2026-12-20"), today), "Today");
+        assert_eq!(run_day(d("2026-12-19"), today), "Yesterday");
+        assert_eq!(run_day(d("2026-12-18"), today), "Friday");
+        assert_eq!(run_day(d("2026-12-14"), today), "Monday");
+        assert_eq!(run_day(d("2026-12-13"), today), "Dec 13");
+        assert_eq!(run_day(d("2026-11-21"), today), "Nov 21");
+        assert_eq!(run_day(d("2025-07-20"), today), "Jul 20, 2025");
+    }
 }

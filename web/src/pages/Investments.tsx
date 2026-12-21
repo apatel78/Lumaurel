@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react"
 import { api, type InvestPage, type LoanTerms, type LoansPage } from "../api"
-import { ALLOCATION_COLORS, costBasis, payoff, dollars, longDate, money, pct, percents, securityTypeLabel, signed, price, shares } from "../format"
+import { ALLOCATION_COLORS, cap, costBasis, payoff, dollars, longDate, money, pct, percents, securityTypeLabel, signed, price, shares } from "../format"
 import { AreaChart } from "../components/Charts"
 import { Failed, Loading, MonthBars, PageHead, PERIODS, Stat } from "../components/Bits"
 import type { PageProps } from "./types"
@@ -286,9 +286,9 @@ export function LoansPage({ version }: PageProps) {
                     <div className="t">{l.name}</div>
                     <div className="s">
                       {l.institution}
-                      {l.balance_date && ` · as of ${longDate(l.balance_date)}`}
+                      {l.balance_date && ` · As of ${longDate(l.balance_date)}`}
                       {l.rate_bps != null && ` · ${l.rate_bps / 100}%`}
-                      {payoffLine(l.balance_cents, l) && ` · ${payoffLine(l.balance_cents, l)}`}
+                      {payoffLine(l.balance_cents, l) && ` · ${cap(payoffLine(l.balance_cents, l)!)}`}
                     </div>
                   </a>
                   <div className="num amt">{l.balance_cents != null ? dollars(l.balance_cents) : "—"}</div>

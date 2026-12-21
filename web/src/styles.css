@@ -449,7 +449,9 @@ a.btn-outline:hover, a.btn-ghost:hover { color: var(--text); }
 
 /* Categories page: every control the same height, rows that open the category. */
 .cat-page { display: flex; flex-direction: column; gap: 24px; }
-.cat-page .input, .cat-page .select, .cat-page .btn-accent, .cat-page .btn-outline, .cat-page .look-btn { height: 36px; margin-top: 0; }
+.cat-page .input, .cat-page .select, .cat-page .btn-accent, .cat-page .btn-outline, .cat-page .look-btn { height: 38px; margin-top: 0; }
+/* Buttons on a list row are the small size, as on every other list */
+.cat-page .rec .btn-outline, .rec .btn-outline { height: 32px; }
 .cat-page .btn-outline { padding: 0 12px; }
 .cat-page .look-btn { width: 36px; }
 .cat-page .btn-outline.bad { color: var(--bad); }
@@ -464,7 +466,7 @@ a.btn-outline:hover, a.btn-ghost:hover { color: var(--text); }
 .grip:hover { color: var(--text); }
 .grip:active { cursor: grabbing; }
 .cat-page .inline-form { flex-wrap: wrap; }
-.cat-page .seg { height: 36px; padding: 3px; }
+.cat-page .seg { height: 38px; padding: 3px; }
 .cat-page .seg button { height: 100%; }
 /* While dragging: the others glide, the one you hold floats above them. */
 .sorting { user-select: none; cursor: grabbing; }
@@ -638,3 +640,6 @@ html:has(dialog.panel[open]) { overflow: hidden; }
 
 /* Recurring: the amount can read per charge, month or year */
 .rec .amt .unit { font-size: 12px; font-weight: 400; color: var(--muted); margin-left: 2px; }
+
+/* A line of small print starts with a capital, whatever text it was built from */
+.kpi .sub::first-letter, .rec .s::first-letter, .head-left > .muted::first-letter { text-transform: uppercase; }

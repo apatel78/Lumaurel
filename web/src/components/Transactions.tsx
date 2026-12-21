@@ -295,7 +295,10 @@ export function Transactions({ accounts, categories, uncategorized, query, versi
                 <td>
                   <CategoryPill t={t} cats={categories} />
                 </td>
-                <td style={{ color: "var(--text-2)" }}>{t.account}</td>
+                <td style={{ color: "var(--text-2)" }}>
+                  {t.account}
+                  {t.institution && <div className="raw">{t.institution}</div>}
+                </td>
                 <td className={`r num ${t.amount_cents > 0 ? "good" : ""}`} style={t.amount_cents > 0 ? { fontWeight: 600 } : undefined}>
                   {signed(t.amount_cents, money)}
                 </td>

@@ -257,7 +257,7 @@ export function UpcomingCard({ o }: { o: Overview }) {
               <div className="what">
                 <div className="t">{u.name}</div>
                 <div className="s">
-                  {cat?.name ?? "Uncategorized"} · {u.confirmed ? "scheduled" : <a href="#/recurring">not confirmed</a>}
+                  {cat?.name ?? "Uncategorized"} · {u.confirmed ? "Scheduled" : <a href="#/recurring">Not confirmed</a>}
                 </div>
               </div>
               <div className={`amt num ${u.amount_cents > 0 ? "good" : ""}`}>{signed(u.amount_cents, money)}</div>
