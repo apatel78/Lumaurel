@@ -58,7 +58,7 @@ function AddAccount({ types, today, run, onDone }: { types: Data["types"]; today
   )
 }
 
-type Draft = { id: string; name: string; source_name: string; institution: string | null; account_type: string; hidden: boolean }
+type Draft = { id: string; name: string; source_name: string; institution: string | null; account_type: string; hidden: boolean; wasHidden?: boolean }
 
 /** Edit mode: rename, change type (which moves the account to that type's group), reorder and hide, then save once. */
 function EditAccounts({ d, run, onDone }: { d: Data; run: PageProps["run"]; onDone: () => void }) {
@@ -66,7 +66,10 @@ function EditAccounts({ d, run, onDone }: { d: Data; run: PageProps["run"]; onDo
   const groupOf: Record<string, string> = Object.fromEntries(d.types.map((t) => [t.key, t.group]))
   const groups = d.types.reduce<{ key: string; label: string }[]>((gs, t) => (gs.some((g) => g.key === t.group) ? gs : [...gs, { key: t.group, label: t.group_label }]), [])
   const [rows, setRows] = useState<Draft[]>(() =>
-    d.groups.flatMap((g) => g.accounts.map((a) => ({ id: a.id, name: a.name, source_name: a.source_name, institution: a.institution, account_type: a.account_type, hidden: false }))),
+    [
+      ...d.groups.flatMap((g) => g.accounts.map((a) => ({ id: a.id, name: a.name, source_name: a.source_name, institution: a.institution, account_type: a.account_type, hidden: false }))),
+      ...d.hidden.map((a) => ({ id: a.id, name: a.name, source_name: a.source_name, institution: a.institution, account_type: a.account_type, hidden: true, wasHidden: true })),
+    ],
   )
   const [saving, setSaving] = useState(false)
   const inGroup = (g: string) => rows.filter((r) => groupOf[r.account_type] === g)
@@ -101,7 +104,7 @@ function EditAccounts({ d, run, onDone }: { d: Data; run: PageProps["run"]; onDo
     <div style={{ display: "contents" }} onKeyDown={(e) => e.key === "Escape" && onDone()}>
       <p className="hint">
         Rename accounts, change a type to move an account to another group, use the arrows to reorder within a group, and Hide an account to leave it out of every total. A blank name uses the
-        institution's own name. Hidden accounts are listed at the bottom of the Accounts page, each with a Show button.
+        institution's own name. Hidden accounts are listed too: press Show to bring one back.
       </p>
       <div className="acct-grid">
         {groups.map((g) => {
@@ -128,11 +131,11 @@ function EditAccounts({ d, run, onDone }: { d: Data; run: PageProps["run"]; onDo
                         </select>
                         <div className="s">
                           {r.institution || "—"}
-                          {r.hidden && " · Will be hidden and left out of all totals"}
+                          {r.hidden && (r.wasHidden ? " · Hidden, left out of all totals" : " · Will be hidden and left out of all totals")}
                         </div>
                       </div>
-                      <button type="button" className="btn-ghost" aria-pressed={r.hidden} aria-label={`${r.hidden ? "Keep" : "Hide"} ${label}`} onClick={() => update(r.id, { hidden: !r.hidden })}>
-                        {r.hidden ? "Keep" : "Hide"}
+                      <button type="button" className="btn-ghost" aria-pressed={r.hidden} aria-label={`${r.hidden ? (r.wasHidden ? "Show" : "Keep") : "Hide"} ${label}`} onClick={() => update(r.id, { hidden: !r.hidden })}>
+                        {r.hidden ? (r.wasHidden ? "Show" : "Keep") : "Hide"}
                       </button>
                       <div className="edit-moves">
                         <button type="button" className="icon-btn" disabled={i === 0} aria-label={`Move ${label} up`} onClick={() => move(r.id, -1)}>
