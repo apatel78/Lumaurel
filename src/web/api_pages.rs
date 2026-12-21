@@ -375,15 +375,30 @@ pub async fn accounts(State(st): State<AppState>, ctx: Ctx) -> Res {
         spark.entry(id).or_default().push(display_balance(types[&id], c));
     }
     let mut rates: HashMap<Uuid, Value> = HashMap::new();
+    let mut typed: HashMap<Uuid, i32> = HashMap::new();
+    for (id, bps) in sqlx::query_as::<_, (Uuid, i32)>("SELECT id, interest_rate_bps FROM accounts WHERE interest_rate_bps IS NOT NULL AND account_type IN ('hysa', 'loan')")
+        .fetch_all(&mut *conn)
+        .await?
+    {
+        typed.insert(id, bps);
+    }
     for a in all.iter().filter(|a| a.account_type == "hysa" && !a.hidden) {
         if let Some(r) = crate::apy::for_id(&mut conn, a.id, &a.name(), ctx.today).await? {
             rates.insert(a.id, json!(r));
         }
     }
+    for a in all.iter().filter(|a| a.account_type == "loan") {
+        if let Some(bps) = typed.get(&a.id) {
+            rates.insert(a.id, json!({ "percent": f64::from(*bps) / 100.0, "source": "yours", "note": "Set by you" }));
+        }
+    }
+    // What you typed, apart from what was worked out, so Edit can show it in the box.
+    let typed_json: HashMap<Uuid, f64> = typed.iter().map(|(k, v)| (*k, f64::from(*v) / 100.0)).collect();
     let with_spark = |a: &Account| {
         let mut v = account_json(a, now);
         v["sparkline"] = json!(spark.get(&a.id).cloned().unwrap_or_default());
         v["apy"] = rates.get(&a.id).cloned().unwrap_or(Value::Null);
+        v["typed_rate"] = json!(typed_json.get(&a.id));
         v
     };
     let groups: Vec<Value> = GROUP_ORDER

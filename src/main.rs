@@ -72,6 +72,11 @@ async fn pool() -> anyhow::Result<sqlx::PgPool> {
 
 async fn migrate(db: &sqlx::PgPool) -> anyhow::Result<()> {
     sqlx::migrate!("./migrations").run(db).await?;
+    // Duplicates linked before histories were pooled catch up (a no-op once they have).
+    let mut conn = db.acquire().await?;
+    if let Err(e) = lumaurel::sync::dedupe::merge(&mut conn).await {
+        tracing::error!("Pooling duplicate accounts failed: {e}");
+    }
     Ok(())
 }
 

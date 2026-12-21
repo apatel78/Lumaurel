@@ -242,6 +242,23 @@ pub async fn use_this_copy(State(st): State<AppState>, ctx: Ctx, Path(id): Path<
     Ok(if ok { ctx.redirect_notice("/accounts", "Now counting this copy; the other one is hidden") } else { ctx.redirect_alert("/accounts", "That account isn't a duplicate") })
 }
 
+#[derive(Deserialize)]
+pub struct DuplicateForm {
+    keep: Uuid,
+    duplicate: Uuid,
+}
+
+/// POST /accounts/duplicate/add: you say two accounts are the same one the matcher missed.
+pub async fn mark_duplicate(State(st): State<AppState>, ctx: Ctx, Form(f): Form<DuplicateForm>) -> Res {
+    let mut tx = st.db.begin().await?;
+    let r = crate::sync::dedupe::mark(&mut tx, f.keep, f.duplicate).await?;
+    tx.commit().await?;
+    Ok(match r {
+        Ok(()) => ctx.redirect_notice("/accounts", "Linked. The counted account now has the data from both"),
+        Err(why) => ctx.redirect_alert("/accounts", why),
+    })
+}
+
 /// POST /accounts/{id}/duplicate/separate: they're different accounts after all.
 pub async fn not_a_duplicate(State(st): State<AppState>, ctx: Ctx, Path(id): Path<Uuid>) -> Res {
     let mut conn = st.db.acquire().await?;
@@ -320,17 +337,24 @@ pub async fn set_apy(State(st): State<AppState>, ctx: Ctx, Path(id): Path<Uuid>,
     let rate = f.rate.unwrap_or_default().trim().trim_end_matches('%').trim().to_string();
     let bps = match money::parse_dollars(&rate) {
         _ if rate.is_empty() => None,
-        Ok(v) if (1..=2_500).contains(&v) => Some(v as i32),
-        _ => return Ok(ctx.redirect_alert(&to, "Enter the APY as a percentage, like 3.8")),
+        Ok(v) if (1..=10_000).contains(&v) => Some(v as i32),
+        _ => return Ok(ctx.redirect_alert(&to, "Enter the rate as a percentage, like 3.8")),
     };
-    let n = sqlx::query("UPDATE accounts SET interest_rate_bps = $2 WHERE id = $1 AND account_type = 'hysa'")
+    if bps.is_some_and(|b| b > 2_500) && !st_is_loan(&st.db, id).await? {
+        return Ok(ctx.redirect_alert(&to, "Enter the APY as a percentage, like 3.8"));
+    }
+    let n = sqlx::query("UPDATE accounts SET interest_rate_bps = $2 WHERE id = $1 AND account_type IN ('hysa', 'loan')")
         .bind(id)
         .bind(bps)
         .execute(&st.db)
         .await?
         .rows_affected();
     if n == 0 {
-        return Ok(ctx.redirect_alert(&to, "That isn't a high-yield savings account"));
+        return Ok(ctx.redirect_alert(&to, "Only high-yield savings accounts and loans have a rate"));
     }
-    Ok(ctx.redirect_notice(&to, if bps.is_some() { "APY saved" } else { "APY cleared" }))
+    Ok(ctx.redirect_notice(&to, if bps.is_some() { "Rate saved" } else { "Rate cleared" }))
+}
+
+async fn st_is_loan(db: &sqlx::PgPool, id: Uuid) -> sqlx::Result<bool> {
+    Ok(sqlx::query_scalar::<_, bool>("SELECT account_type = 'loan' FROM accounts WHERE id = $1").bind(id).fetch_optional(db).await?.unwrap_or(false))
 }

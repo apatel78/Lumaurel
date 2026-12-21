@@ -85,6 +85,7 @@ fn owner_routes() -> Router<AppState> {
         .route("/accounts/{id}/delete", post(accounts::delete))
         .route("/accounts/{id}/loan", post(accounts::loan_terms))
         .route("/accounts/{id}/apy", post(accounts::set_apy))
+        .route("/accounts/duplicate/add", post(accounts::mark_duplicate))
         .route("/accounts/{id}/duplicate/swap", post(accounts::use_this_copy))
         .route("/accounts/{id}/duplicate/separate", post(accounts::not_a_duplicate))
         .route("/investments", get(to_app("investments")))

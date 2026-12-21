@@ -2059,8 +2059,51 @@ async fn a_high_yield_savings_account_shows_its_apy(db: PgPool) {
     assert!(a.get_api(&format!("/api/v1/accounts/{h}")).await["apy"].is_null());
     let list = a.get_api("/api/v1/accounts").await;
     assert!(list["types"].as_array().unwrap().iter().any(|t| t["key"] == "hysa"));
+    let loan = manual_account(&a, "loan", "Car").await;
+    assert_eq!(a.post_api(&format!("/accounts/{loan}/apy"), &[("rate", "29.5".into())]).await.status, StatusCode::OK);
+    assert_eq!(a.get_api("/api/v1/accounts").await["groups"].as_array().unwrap().iter().flat_map(|g| g["accounts"].as_array().unwrap().clone()).find(|x| x["name"] == "Car").unwrap()["typed_rate"], 29.5);
     let other = manual_account(&a, "savings", "Plain").await;
     assert_eq!(a.post_api(&format!("/accounts/{other}/apy"), &[("rate", "1".into())]).await.status, StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn linked_duplicates_pool_their_history_and_unlink_cleanly(db: PgPool) {
+    let a = signed_in_with_bank(db).await;
+    let keep = manual_account(&a, "checking", "Main A").await;
+    let dup = manual_account(&a, "checking", "Main B").await;
+    let add = |acct: Uuid, id: &'static str, date: &'static str, cents: i64| {
+        let db = a.state.db.clone();
+        async move {
+            sqlx::query("INSERT INTO transactions (account_id, source_txn_id, posted_date, amount_cents, description_raw, kind, source) VALUES ($1, $2, $3::date, $4, 'x', 'expense', 'test')")
+                .bind(acct).bind(id).bind(date).bind(cents).execute(&db).await.unwrap();
+        }
+    };
+    add(keep, "k1", "2026-03-01", -500).await;
+    add(dup, "d1", "2026-03-01", -500).await; // the same purchase
+    add(dup, "d2", "2026-02-01", -1200).await; // only the other copy has it
+    sqlx::query("INSERT INTO balance_snapshots (account_id, as_of_date, balance_cents, source) VALUES ($1, '2026-02-01', 900, 'test')").bind(dup).execute(&a.state.db).await.unwrap();
+    sqlx::query("INSERT INTO balance_snapshots (account_id, as_of_date, balance_cents, source) VALUES ($1, '2026-03-01', 800, 'test')").bind(keep).execute(&a.state.db).await.unwrap();
+    sqlx::query("INSERT INTO balance_snapshots (account_id, as_of_date, balance_cents, source) VALUES ($1, '2026-04-01', 700, 'test')").bind(dup).execute(&a.state.db).await.unwrap();
+    let count = |acct: Uuid| {
+        let db = a.state.db.clone();
+        async move { sqlx::query_scalar::<_, i64>("SELECT count(*) FROM transactions WHERE account_id = $1").bind(acct).fetch_one(&db).await.unwrap() }
+    };
+    assert_eq!(a.post_api("/accounts/duplicate/add", &[("keep", keep.to_string()), ("duplicate", keep.to_string())]).await.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(a.post_api("/accounts/duplicate/add", &[("keep", keep.to_string()), ("duplicate", dup.to_string())]).await.status, StatusCode::OK);
+    assert_eq!(count(keep).await, 2, "one shared purchase plus the one it lacked");
+    let snaps: i64 = sqlx::query_scalar("SELECT count(*) FROM balance_snapshots WHERE account_id = $1 AND as_of_date = '2026-02-01'").bind(keep).fetch_one(&a.state.db).await.unwrap();
+    assert_eq!(snaps, 1);
+    let latest: i64 = sqlx::query_scalar("SELECT balance_cents FROM balance_snapshots WHERE account_id = $1 ORDER BY as_of_date DESC LIMIT 1").bind(keep).fetch_one(&a.state.db).await.unwrap();
+    assert_eq!(latest, 800, "the counted copy's own latest balance still wins");
+    // Running it again adds nothing.
+    lumaurel::sync::dedupe::merge(&mut a.state.db.acquire().await.unwrap()).await.unwrap();
+    assert_eq!(count(keep).await, 2);
+    let list = a.get_api("/api/v1/accounts").await;
+    assert_eq!(list["duplicates"].as_array().unwrap().len(), 1);
+    // Not a duplicate: the lent rows go back, and both are shown.
+    assert_eq!(a.post_api(&format!("/accounts/{dup}/duplicate/separate"), &[]).await.status, StatusCode::OK);
+    assert_eq!(count(keep).await, 1);
+    assert_eq!(count(dup).await, 2);
 }
 
 #[sqlx::test(migrations = "./migrations")]

@@ -405,6 +405,8 @@ export interface AccountFull extends Account {
   last_new_data_at: string | null
   sparkline?: Cents[]
   apy?: Apy | null
+  /** The rate you typed (APY for a HYSA, interest rate for a loan), when there is one. */
+  typed_rate?: number | null
   /** "SimpleFIN", "Plaid", "Manual" or "Disconnected". */
   source: string
   /** Set when this is a second copy of another account; it's hidden and not counted. */
@@ -583,6 +585,7 @@ export const api = {
     const r = await post<Done & { changes?: RuleChange[] }>(id == null ? "/settings/rules" : `/settings/rules/${id}`, pairs({ ...f, preview: "1" }))
     return { count: Number(r.message), changes: r.changes ?? [] }
   },
+  markDuplicate: (keep: string, duplicate: string) => post<Done>("/accounts/duplicate/add", pairs({ keep, duplicate })),
   saveApy: (id: string, rate: string) => post<Done>(`/accounts/${id}/apy`, pairs({ rate })),
   saveLoanTerms: (id: string, rate: string, payment: string) => post<Done>(`/accounts/${id}/loan`, pairs({ rate, payment })),
   bulkUndo: () => post<Msg>("/transactions/bulk_undo", []),

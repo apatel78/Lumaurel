@@ -9,6 +9,72 @@ import { Holdings, payoffLine } from "./Investments"
 import { confirmDialog } from "../confirm"
 import type { PageProps } from "./types"
 
+const COLLAPSED_KEY = "lumaurel-accounts-collapsed"
+function loadCollapsed(): string[] {
+  try {
+    const v = JSON.parse(localStorage.getItem(COLLAPSED_KEY) || "[]")
+    return Array.isArray(v) ? v : []
+  } catch {
+    return []
+  }
+}
+/** Which cards are folded away, remembered on this device. */
+function useCollapsed() {
+  const [shut, setShut] = useState<string[]>(loadCollapsed)
+  const toggle = (key: string) =>
+    setShut((s) => {
+      const next = s.includes(key) ? s.filter((k) => k !== key) : [...s, key]
+      localStorage.setItem(COLLAPSED_KEY, JSON.stringify(next))
+      return next
+    })
+  return { isShut: (key: string) => shut.includes(key), toggle }
+}
+
+/** A card title that folds the card away. */
+function FoldHead({ title, shut, onToggle, children }: { title: string; shut: boolean; onToggle: () => void; children?: ReactNode }) {
+  return (
+    <div className="card-head">
+      <button type="button" className="fold-btn" aria-expanded={!shut} onClick={onToggle}>
+        <span className={`fold-chev${shut ? " shut" : ""}`} aria-hidden="true">
+          ▾
+        </span>
+        <h2>{title}</h2>
+      </button>
+      {children}
+    </div>
+  )
+}
+
+/** Cards in side-by-side columns whose tops line up. Each goes to the shortest column, in order. */
+function Columns({ items }: { items: { key: string; weight: number; node: ReactNode }[] }) {
+  const [width, setWidth] = useState(() => window.innerWidth)
+  useEffect(() => {
+    const on = () => setWidth(window.innerWidth)
+    window.addEventListener("resize", on)
+    return () => window.removeEventListener("resize", on)
+  }, [])
+  const n = width >= 1100 ? 2 : 1
+  const cols: { height: number; items: typeof items }[] = Array.from({ length: n }, () => ({ height: 0, items: [] }))
+  for (const it of items) {
+    const c = cols.reduce((a, b) => (b.height < a.height ? b : a))
+    c.items.push(it)
+    c.height += it.weight + 3
+  }
+  return (
+    <div className="acct-cols" style={{ gridTemplateColumns: `repeat(${n}, minmax(0, 1fr))` }}>
+      {cols.map((c, i) => (
+        <div key={i} className="acct-col">
+          {c.items.map((it) => (
+            <div key={it.key} style={{ display: "contents" }}>
+              {it.node}
+            </div>
+          ))}
+        </div>
+      ))}
+    </div>
+  )
+}
+
 function AddAccount({ types, today, run, onDone }: { types: Data["types"]; today: string; run: PageProps["run"]; onDone: () => void }) {
   useReturnFocus()
   const [f, setF] = useState({ name: "", institution: "", account_type: "", balance: "", date: today })
@@ -58,17 +124,26 @@ function AddAccount({ types, today, run, onDone }: { types: Data["types"]; today
   )
 }
 
-type Draft = { id: string; name: string; source_name: string; institution: string | null; account_type: string; hidden: boolean; wasHidden?: boolean }
+/** What the Edit box starts with: only a rate you typed, with the worked-out one as its hint. */
+const rateOf = (a: AccountFull) => {
+  const typed = a.typed_rate == null ? "" : String(a.typed_rate)
+  return { rate: typed, rate0: typed, auto: a.apy ? String(a.apy.percent) : undefined }
+}
+
+type Draft = { id: string; name: string; source_name: string; institution: string | null; account_type: string; hidden: boolean; wasHidden?: boolean; rate: string; rate0: string; auto?: string }
 
 /** Edit mode: rename, change type (which moves the account to that type's group), reorder and hide, then save once. */
 function EditAccounts({ d, run, onDone }: { d: Data; run: PageProps["run"]; onDone: () => void }) {
   useReturnFocus()
   const groupOf: Record<string, string> = Object.fromEntries(d.types.map((t) => [t.key, t.group]))
-  const groups = d.types.reduce<{ key: string; label: string }[]>((gs, t) => (gs.some((g) => g.key === t.group) ? gs : [...gs, { key: t.group, label: t.group_label }]), [])
+  // The same order as the normal view, then any group that only has hidden accounts.
+  const labels = Object.fromEntries(d.types.map((t) => [t.group, t.group_label]))
+  const known = d.groups.map((g) => g.key)
+  const groups = [...known, ...d.types.map((t) => t.group).filter((g, i, all) => !known.includes(g) && all.indexOf(g) === i)].map((key) => ({ key, label: labels[key] ?? key }))
   const [rows, setRows] = useState<Draft[]>(() =>
     [
-      ...d.groups.flatMap((g) => g.accounts.map((a) => ({ id: a.id, name: a.name, source_name: a.source_name, institution: a.institution, account_type: a.account_type, hidden: false }))),
-      ...d.hidden.map((a) => ({ id: a.id, name: a.name, source_name: a.source_name, institution: a.institution, account_type: a.account_type, hidden: true, wasHidden: true })),
+      ...d.groups.flatMap((g) => g.accounts.map((a) => ({ id: a.id, name: a.name, source_name: a.source_name, institution: a.institution, account_type: a.account_type, hidden: false, ...rateOf(a) }))),
+      ...d.hidden.map((a) => ({ id: a.id, name: a.name, source_name: a.source_name, institution: a.institution, account_type: a.account_type, hidden: true, wasHidden: true, ...rateOf(a) })),
     ],
   )
   const [saving, setSaving] = useState(false)
@@ -97,62 +172,86 @@ function EditAccounts({ d, run, onDone }: { d: Data; run: PageProps["run"]; onDo
     setSaving(true)
     const ordered = groups.flatMap((g) => inGroup(g.key)).map((r) => ({ id: r.id, name: r.name, account_type: r.account_type, hidden: r.hidden }))
     const ok = await run(api.arrangeAccounts(ordered))
+    if (ok) {
+      for (const r of rows.filter((r) => r.rate.trim() !== r.rate0.trim() && ["hysa", "loan"].includes(r.account_type))) {
+        await run(api.saveApy(r.id, r.rate))
+      }
+    }
     setSaving(false)
     if (ok) onDone()
   }
   return (
     <div style={{ display: "contents" }} onKeyDown={(e) => e.key === "Escape" && onDone()}>
-      <p className="hint">
-        Rename accounts, change a type to move an account to another group, use the arrows to reorder within a group, and Hide an account to leave it out of every total. A blank name uses the
-        institution's own name. Hidden accounts are listed too: press Show to bring one back.
-      </p>
-      <div className="acct-grid">
-        {groups.map((g) => {
-          const list = inGroup(g.key)
-          if (!list.length) return null
-          return (
-            <section key={g.key} className="card">
-              <div className="card-head">
-                <h2>{g.label}</h2>
-              </div>
-              <ul className="rec-list">
-                {list.map((r, i) => {
-                  const label = r.name || r.source_name
-                  return (
-                    <li key={r.id} className={`rec edit-rec${r.hidden ? " edit-hidden" : ""}`}>
-                      <div className="grow edit-fields">
-                        <input className="input" maxLength={80} value={r.name} placeholder={r.source_name} aria-label={`Name for ${r.source_name}`} onChange={(e) => update(r.id, { name: e.target.value })} />
-                        <select className="select" value={r.account_type} aria-label={`Type of ${label}`} onChange={(e) => setType(r.id, e.target.value)}>
-                          {d.types.map((t) => (
-                            <option key={t.key} value={t.key}>
-                              {t.label}
-                            </option>
-                          ))}
-                        </select>
-                        <div className="s">
-                          {r.institution || "—"}
-                          {r.hidden && (r.wasHidden ? " · Hidden, left out of all totals" : " · Will be hidden and left out of all totals")}
-                        </div>
-                      </div>
-                      <button type="button" className="btn-ghost" aria-pressed={r.hidden} aria-label={`${r.hidden ? (r.wasHidden ? "Show" : "Keep") : "Hide"} ${label}`} onClick={() => update(r.id, { hidden: !r.hidden })}>
-                        {r.hidden ? (r.wasHidden ? "Show" : "Keep") : "Hide"}
-                      </button>
-                      <div className="edit-moves">
-                        <button type="button" className="icon-btn" disabled={i === 0} aria-label={`Move ${label} up`} onClick={() => move(r.id, -1)}>
-                          ↑
-                        </button>
-                        <button type="button" className="icon-btn" disabled={i === list.length - 1} aria-label={`Move ${label} down`} onClick={() => move(r.id, 1)}>
-                          ↓
-                        </button>
-                      </div>
-                    </li>
-                  )
-                })}
-              </ul>
-            </section>
-          )
-        })}
-      </div>
+      <Columns
+        items={groups
+          .filter((g) => inGroup(g.key).length)
+          .map((g) => {
+            const list = inGroup(g.key)
+            return {
+              key: g.key,
+              weight: list.filter((r) => !r.wasHidden).length,
+              node: (
+                <section className="card">
+                  <div className="card-head">
+                    <h2>{g.label}</h2>
+                  </div>
+                  <ul className="rec-list">
+                    {list.map((r, i) => {
+                      const label = r.name || r.source_name
+                      return (
+                        <li key={r.id} className={`rec edit-rec${r.hidden ? " edit-hidden" : ""}`}>
+                          <div className="grow edit-fields">
+                            <input className="input" maxLength={80} value={r.name} placeholder={r.source_name} aria-label={`Name for ${r.source_name}`} onChange={(e) => update(r.id, { name: e.target.value })} />
+                            <select className="select" value={r.account_type} aria-label={`Type of ${label}`} onChange={(e) => setType(r.id, e.target.value)}>
+                              {d.types.map((t) => (
+                                <option key={t.key} value={t.key}>
+                                  {t.label}
+                                </option>
+                              ))}
+                            </select>
+                            {(r.account_type === "hysa" || r.account_type === "loan") && (
+                              <label className="rate-edit">
+                                <span>{r.account_type === "hysa" ? "APY" : "Interest rate"}</span>
+                                <span className="rate-box">
+                                  <input
+                                    className="input"
+                                    inputMode="decimal"
+                                    maxLength={6}
+                                    value={r.rate}
+                                    placeholder={r.auto ? Number(r.auto).toFixed(2) : r.account_type === "hysa" ? "3.80" : "6.50"}
+                                    aria-label={`${r.account_type === "hysa" ? "APY" : "Interest rate"} for ${label}`}
+                                    onChange={(e) => update(r.id, { rate: e.target.value.replace(/[^0-9.]/g, "").replace(/^(\d*\.?\d{0,2}).*$/, "$1") })}
+                                  />
+                                  <span aria-hidden="true">%</span>
+                                </span>
+                                {!r.rate && r.auto && <em>automatic</em>}
+                              </label>
+                            )}
+                            <div className="s">
+                              {r.institution || "—"}
+                              {r.hidden && (r.wasHidden ? " · Hidden, left out of all totals" : " · Will be hidden and left out of all totals")}
+                            </div>
+                          </div>
+                          <button type="button" className="btn-ghost" aria-pressed={r.hidden} aria-label={`${r.hidden ? (r.wasHidden ? "Show" : "Keep") : "Hide"} ${label}`} onClick={() => update(r.id, { hidden: !r.hidden })}>
+                            {r.hidden ? (r.wasHidden ? "Show" : "Keep") : "Hide"}
+                          </button>
+                          <div className="edit-moves">
+                            <button type="button" className="icon-btn" disabled={i === 0} aria-label={`Move ${label} up`} onClick={() => move(r.id, -1)}>
+                              ↑
+                            </button>
+                            <button type="button" className="icon-btn" disabled={i === list.length - 1} aria-label={`Move ${label} down`} onClick={() => move(r.id, 1)}>
+                              ↓
+                            </button>
+                          </div>
+                        </li>
+                      )
+                    })}
+                  </ul>
+                </section>
+              ),
+            }
+          })}
+      />
       <div className="btn-row save-bar">
         <button className="btn-accent" disabled={saving} onClick={save}>
           {saving ? "Saving…" : "Save"}
@@ -174,7 +273,7 @@ function Row({ a, action }: { a: AccountFull; action?: ReactNode }) {
         </div>
         <div className="s">
           {a.institution || "—"} · {a.type_label}
-          {a.apy && ` · ${a.apy.percent.toFixed(2)}% APY${a.apy.source === "estimated" ? " (est.)" : ""}`}
+          {a.apy && ` · ${a.apy.percent.toFixed(2)}% ${a.account_type === "loan" ? "interest" : "APY"}${a.apy.source === "estimated" ? " (est.)" : ""}`}
           {a.balance_date && ` · As of ${longDate(a.balance_date)}`}
         </div>
       </a>
@@ -192,6 +291,9 @@ export function AccountsPage({ version, run }: PageProps) {
   const [adding, setAdding] = useState(() => location.hash.includes("add=1"))
   const [showHidden, setShowHidden] = useState(false)
   const [editing, setEditing] = useState(false)
+  const { isShut, toggle } = useCollapsed()
+  const [pair, setPair] = useState({ keep: "", duplicate: "" })
+  const [linking, setLinking] = useState(false)
   useEffect(() => {
     api.accounts().then(setD, (e: Error) => setError(e.message))
   }, [version])
@@ -229,50 +331,104 @@ export function AccountsPage({ version, run }: PageProps) {
         <Stat label="Accounts" value={String(d.groups.reduce((s, g) => s + g.accounts.length, 0))} sub={d.hidden.length ? `${d.hidden.length} hidden` : "none hidden"} />
       </div>
       {editing && <EditAccounts d={d} run={run} onDone={() => setEditing(false)} />}
-      <div className="acct-columns" hidden={editing}>
-        {d.groups.map((g) => (
-          <section key={g.key} className="card">
-            <div className="card-head">
-              <h2>{g.label}</h2>
-              <span className="num" style={{ fontWeight: 600 }}>
-                {dollars(g.total_cents)}
-                {g.key === "credit" || g.key === "loans" ? " owed" : ""}
-              </span>
-            </div>
-            <ul className="rec-list">
-              {g.accounts.map((a) => (
-                <Row key={a.id} a={a} />
-              ))}
-            </ul>
-          </section>
-        ))}
-      </div>
-      {!editing && d.duplicates.length > 0 && (
+      {!editing && (
+        <Columns
+          items={d.groups.map((g) => ({
+            key: g.key,
+            weight: isShut(g.key) ? 0 : g.accounts.length,
+            node: (
+              <section className="card">
+                <FoldHead title={g.label} shut={isShut(g.key)} onToggle={() => toggle(g.key)}>
+                  <span className="num" style={{ fontWeight: 600 }}>
+                    {dollars(g.total_cents)}
+                    {g.key === "credit" || g.key === "loans" ? " owed" : ""}
+                  </span>
+                </FoldHead>
+                {!isShut(g.key) && (
+                  <ul className="rec-list">
+                    {g.accounts.map((a) => (
+                      <Row key={a.id} a={a} />
+                    ))}
+                  </ul>
+                )}
+              </section>
+            ),
+          }))}
+        />
+      )}
+      {!editing && (d.duplicates.length > 0 || d.groups.length > 1) && (
         <section className="card">
-          <h2>Seen through two sources</h2>
-          <p className="hint" style={{ marginTop: -8 }}>
-            These accounts arrive through more than one source. Each is counted once, using the copy with more data; the other copy is left out of every total.
-          </p>
-          <ul className="rec-list">
-            {d.duplicates.map((x) => (
-              <li key={x.id} className="rec">
-                <div className="grow">
-                  <div className="t">{x.kept.name}</div>
-                  <div className="s">
-                    Counting the {x.kept.source} copy. Also from {x.source} as “{x.name}”{x.balance_cents == null ? "" : ` (${money(x.balance_cents)})`}, not counted.
-                  </div>
-                </div>
-                <div className="btn-row">
-                  <button className="btn-ghost" onClick={() => run(api.useThisCopy(x.id))}>
-                    Count the {x.source} copy instead
+          <FoldHead title="Seen through two sources" shut={isShut("duplicates")} onToggle={() => toggle("duplicates")}>
+            <button type="button" className="btn-outline" onClick={() => setLinking((l) => !l)}>
+              {linking ? "Cancel" : "Link two accounts"}
+            </button>
+          </FoldHead>
+          {!isShut("duplicates") && (
+            <>
+              <p className="hint" style={{ marginTop: -8 }}>
+                When one account arrives through two sources it counts once, and the counted copy is given the transactions and balances only the other copy had, so it holds the most history possible. “Not a duplicate” undoes that and shows both again.
+              </p>
+              {linking && (
+                <form
+                  className="inline-form link-form"
+                  onSubmit={async (e) => {
+                    e.preventDefault()
+                    if (await run(api.markDuplicate(pair.keep, pair.duplicate))) {
+                      setLinking(false)
+                      setPair({ keep: "", duplicate: "" })
+                    }
+                  }}
+                >
+                  <label>
+                    The account that counts
+                    <select className="select" value={pair.keep} onChange={(e) => setPair({ ...pair, keep: e.target.value })}>
+                      <option value="">Choose…</option>
+                      {d.groups.flatMap((g) => g.accounts).map((a) => (
+                        <option key={a.id} value={a.id} disabled={a.id === pair.duplicate}>
+                          {a.name} · {a.institution || a.source}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label>
+                    Its second copy
+                    <select className="select" value={pair.duplicate} onChange={(e) => setPair({ ...pair, duplicate: e.target.value })}>
+                      <option value="">Choose…</option>
+                      {d.groups.flatMap((g) => g.accounts).map((a) => (
+                        <option key={a.id} value={a.id} disabled={a.id === pair.keep}>
+                          {a.name} · {a.institution || a.source}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <button className="btn-accent" disabled={!pair.keep || !pair.duplicate}>
+                    Link them
                   </button>
-                  <button className="btn-ghost" onClick={() => run(api.notADuplicate(x.id))}>
-                    Not a duplicate
-                  </button>
-                </div>
-              </li>
-            ))}
-          </ul>
+                </form>
+              )}
+              {d.duplicates.length === 0 && !linking && <div className="empty">None yet. If the same account shows up twice, use Link two accounts.</div>}
+              <ul className="rec-list">
+                {d.duplicates.map((x) => (
+                  <li key={x.id} className="rec">
+                    <div className="grow">
+                      <div className="t">{x.kept.name}</div>
+                      <div className="s">
+                        Counting the {x.kept.source} copy, with the {x.source} copy’s extra history added. The {x.source} copy is “{x.name}”{x.balance_cents == null ? "" : ` (${money(x.balance_cents)})`}, left out of every total.
+                      </div>
+                    </div>
+                    <div className="btn-row">
+                      <button className="btn-ghost" onClick={() => run(api.useThisCopy(x.id))}>
+                        Count the {x.source} copy instead
+                      </button>
+                      <button className="btn-ghost" onClick={() => run(api.notADuplicate(x.id))}>
+                        Not a duplicate
+                      </button>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
         </section>
       )}
       {!editing && d.hidden.length > 0 && (
@@ -335,25 +491,58 @@ function LoanTermsCard({ id, balance, terms, run }: { id: string; balance: numbe
 
 function ApyCard({ id, apy, run }: { id: string; apy: Apy | null; run: PageProps["run"] }) {
   const [rate, setRate] = useState(apy?.source === "yours" ? String(apy.percent) : "")
+  const [open, setOpen] = useState(false)
   return (
     <section className="card">
       <h2>APY</h2>
-      <p className="muted" style={{ margin: 0 }}>
-        {apy ? `${apy.percent.toFixed(2)}% APY · ${apy.note}` : "Banks don't send the rate. Type it in, or put it in the account name, like “3.80% APY”"}
-      </p>
-      <form
-        className="inline-form"
-        onSubmit={async (e) => {
-          e.preventDefault()
-          await run(api.saveApy(id, rate))
-        }}
-      >
-        <label>
-          APY %
-          <input className="input" inputMode="decimal" placeholder="3.8" value={rate} onChange={(e) => setRate(e.target.value)} />
-        </label>
-        <button className="btn-outline">Save</button>
-      </form>
+      <div className="apy-hero">
+        {apy ? (
+          <>
+            <span className="big">
+              {apy.percent.toFixed(2)}
+              <small>%</small>
+            </span>
+            <span className={`chip-src ${apy.source}`}>{apy.note}</span>
+          </>
+        ) : (
+          <span className="muted">Banks don't send the rate. Enter it yourself, or put it in the account's name, like “3.80% APY”.</span>
+        )}
+      </div>
+      {open ? (
+        <form
+          className="rate-form"
+          onSubmit={async (e) => {
+            e.preventDefault()
+            if (await run(api.saveApy(id, rate))) setOpen(false)
+          }}
+        >
+          <span className="rate-box">
+            <input className="input" autoFocus inputMode="decimal" maxLength={6} placeholder="3.80" aria-label="APY percent" value={rate} onChange={(e) => setRate(e.target.value.replace(/[^0-9.]/g, "").replace(/^(\d*\.?\d{0,2}).*$/, "$1"))} />
+            <span aria-hidden="true">%</span>
+          </span>
+          <button className="btn-accent">Save</button>
+          <button type="button" className="btn-ghost" onClick={() => setOpen(false)}>
+            Cancel
+          </button>
+          {apy?.source === "yours" && (
+            <button
+              type="button"
+              className="btn-ghost"
+              onClick={async () => {
+                if (await run(api.saveApy(id, ""))) setOpen(false)
+              }}
+            >
+              Use the automatic rate
+            </button>
+          )}
+        </form>
+      ) : (
+        <div className="btn-row">
+          <button type="button" className="btn-outline" onClick={() => setOpen(true)}>
+            {apy?.source === "yours" ? "Change APY" : "Set my APY"}
+          </button>
+        </div>
+      )}
     </section>
   )
 }
