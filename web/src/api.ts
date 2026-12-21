@@ -451,6 +451,7 @@ export interface Apy {
 }
 
 export interface AccountPage {
+  last_sync_label: string
   loan?: LoanTerms | null
   apy?: Apy | null
   holdings?: InvestHolding[]

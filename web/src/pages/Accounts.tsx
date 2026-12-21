@@ -580,12 +580,48 @@ function ApyCard({ id, apy, run }: { id: string; apy: Apy | null; run: PageProps
   )
 }
 
+const RANGE_KEY = "lumaurel-balance-range"
+const RANGES = [
+  ["1m", "1M"],
+  ["3m", "3M"],
+  ["6m", "6M"],
+  ["ytd", "YTD"],
+  ["1y", "1Y"],
+  ["all", "All"],
+  ["custom", "Custom"],
+] as const
+type RangeKey = (typeof RANGES)[number][0]
+/** An ISO date moved by whole days. */
+function shiftDays(iso: string, days: number): string {
+  const [y, m, d] = iso.split("-").map(Number)
+  const t = new Date(Date.UTC(y, m - 1, d + days))
+  return t.toISOString().slice(0, 10)
+}
+/** The history points inside the chosen range (months count back from today; Custom uses its own two dates). */
+function inRange(history: [string, number][], range: RangeKey, custom: { from: string; to: string }, today: string): [string, number][] {
+  let from = ""
+  let to = today
+  if (range === "1m") from = shiftDays(today, -30)
+  else if (range === "3m") from = shiftDays(today, -91)
+  else if (range === "6m") from = shiftDays(today, -182)
+  else if (range === "1y") from = shiftDays(today, -365)
+  else if (range === "ytd") from = `${today.slice(0, 4)}-01-01`
+  else if (range === "custom") {
+    from = custom.from
+    to = custom.to || today
+  }
+  return history.filter(([day]) => day >= from && day <= to)
+}
+
 export function AccountPage({ id, o, version, run }: PageProps & { id: string }) {
   const [d, setD] = useState<One | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [f, setF] = useState<{ display_name: string; account_type: string; hidden: boolean; include_in_spending: boolean } | null>(null)
   const [bal, setBal] = useState({ balance: "", date: "" })
   const [openId, setOpenId] = useState<string | null>(null)
+  const { isShut, toggle } = useCollapsed()
+  const [range, setRange] = useState<RangeKey>(() => (RANGES.some(([k]) => k === localStorage.getItem(RANGE_KEY)) ? (localStorage.getItem(RANGE_KEY) as RangeKey) : "1y"))
+  const [custom, setCustom] = useState({ from: "", to: "" })
   useEffect(() => {
     api.account(id).then(
       (x) => {
@@ -599,9 +635,12 @@ export function AccountPage({ id, o, version, run }: PageProps & { id: string })
   if (error) return <Failed error={error} />
   if (!d || !f) return <Loading />
   const a = d.account
-  const first = d.history[0]?.[1]
-  // One day of history can't say anything about change.
-  const change = d.history.length > 1 && first != null && a.balance_cents != null ? a.balance_cents - first : null
+  // Change since a year ago: from the first balance in the last 365 days. One day of history can't say anything.
+  const yearStart = shiftDays(d.today, -365)
+  const lastYear = d.history.filter(([day]) => day >= yearStart)
+  const first = lastYear[0]?.[1]
+  const change = lastYear.length > 1 && first != null && a.balance_cents != null ? a.balance_cents - first : null
+  const shown = inRange(d.history, range, custom, d.today)
   return (
     <>
       <PageHead title={a.name} sub={`${a.institution || "Manual"} · ${a.type_label}`} back={{ href: "#/accounts", label: "Accounts" }}>
@@ -616,14 +655,48 @@ export function AccountPage({ id, o, version, run }: PageProps & { id: string })
       </PageHead>
       <div className="kpis">
         <Stat label={a.group === "credit" || a.group === "loans" ? "Owed" : "Balance"} value={a.balance_cents == null ? "—" : money(a.balance_cents)} sub={a.balance_date ? `updated ${longDate(a.balance_date)}` : "no balance yet"} />
-        <Stat label="Change, last year" value={change == null ? "—" : signed(change, dollars)} sub={change != null ? `from ${dollars(first)}` : "Not enough history yet"} />
+        <Stat label="Change" value={change == null ? "—" : signed(change, dollars)} tone={change == null ? undefined : change > 0 ? "good" : change < 0 ? "bad" : undefined} sub={change == null ? "Not enough history yet" : lastYear[0][0] <= shiftDays(d.today, -330) ? "Since last year" : `Since ${longDate(lastYear[0][0])}`} />
         <Stat label="Transactions" value={d.txn_count.toLocaleString()} sub={d.oldest ? `since ${longDate(d.oldest)}` : "none yet"} />
-        <Stat label="Source" value={a.is_manual ? "Manual" : "Synced"} sub={a.stale ? "No new data in 3+ days" : a.is_manual ? "you enter balances" : "updates on sync"} />
+        <Stat label="Source" value={a.is_manual ? "Manual" : "Synced"} sub={a.is_manual ? "You enter balances" : `Last sync ${d.last_sync_label}${a.stale ? " · no new data in 3+ days" : ""}`} />
       </div>
       <div className="row">
         <section className="card" style={{ flex: "2 1 520px" }}>
-          <h2>Balance history</h2>
-          {d.history.length > 1 ? <AreaChart points={d.history} label={`${a.name} balance history`} /> : <div className="empty">Not enough history yet. {a.is_manual ? "It grows as you add balances" : "It fills in as daily syncs run"}</div>}
+          <div className="card-head">
+            <h2>Balance history</h2>
+            {d.history.length > 1 && (
+              <div className="range-bar">
+                <div className="seg" role="group" aria-label="Date range">
+                  {RANGES.map(([k, label]) => (
+                    <button
+                      key={k}
+                      aria-pressed={range === k}
+                      onClick={() => {
+                        setRange(k)
+                        localStorage.setItem(RANGE_KEY, k)
+                        if (k === "custom" && !custom.from) setCustom({ from: shiftDays(d.today, -90), to: d.today })
+                      }}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                {range === "custom" && (
+                  <span className="range-dates">
+                    <input className="input" type="date" aria-label="From" min={d.history[0][0]} max={custom.to || d.today} value={custom.from} onChange={(e) => setCustom({ ...custom, from: e.target.value })} />
+                    <span className="muted">to</span>
+                    <input className="input" type="date" aria-label="To" min={custom.from || d.history[0][0]} max={d.today} value={custom.to} onChange={(e) => setCustom({ ...custom, to: e.target.value })} />
+                  </span>
+                )}
+              </div>
+            )}
+          </div>
+          {d.history.length <= 1 ? (
+            <div className="empty">Not enough history yet. {a.is_manual ? "It grows as you add balances" : "It fills in as daily syncs run"}</div>
+          ) : shown.length > 1 ? (
+            <AreaChart points={shown} label={`${a.name} balance history`} />
+          ) : (
+            <div className="empty">Not enough balances in this range. Try a wider one.</div>
+          )}
         </section>
         <section className="card" style={{ flex: "1 1 320px" }}>
           <h2>Settings</h2>
@@ -706,8 +779,10 @@ export function AccountPage({ id, o, version, run }: PageProps & { id: string })
       {!!d.holdings?.length && <Holdings d={{ holdings: d.holdings }} period={false} />}
       <section className="tx-card">
         <div className="tx-head">
-          <h2>Recent transactions</h2>
+          <FoldHead title="Recent transactions" shut={isShut("account-recent")} onToggle={() => toggle("account-recent")} />
         </div>
+        {!isShut("account-recent") && (
+        <>
         <table className="tx tx-mini">
           <tbody>
             {d.recent.map((t) => (
@@ -736,6 +811,8 @@ export function AccountPage({ id, o, version, run }: PageProps & { id: string })
           <div className="empty">
             No transactions in this account{a.is_manual && <>. <a href="/settings/import">Import a CSV file</a></>}
           </div>
+        )}
+        </>
         )}
       </section>
       {d.recent.some((t) => t.id === openId) && <RowPanel t={d.recent.find((t) => t.id === openId)!} categories={o.categories} run={run} onClose={() => setOpenId(null)} />}

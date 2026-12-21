@@ -455,10 +455,9 @@ pub async fn account(State(st): State<AppState>, ctx: Ctx, Path(id): Path<Uuid>)
     let mut conn = st.db.acquire().await?;
     let a = Account::find(&mut conn, id).await?.or_404()?;
     let rows: Vec<(NaiveDate, i64)> = sqlx::query_as(
-        "SELECT as_of_date, balance_cents FROM balance_snapshots WHERE account_id = $1 AND as_of_date >= $2 ORDER BY as_of_date",
+        "SELECT as_of_date, balance_cents FROM balance_snapshots WHERE account_id = $1 ORDER BY as_of_date",
     )
     .bind(id)
-    .bind(ctx.today - Duration::days(365))
     .fetch_all(&mut *conn)
     .await?;
     let history: Vec<(NaiveDate, i64)> = rows.into_iter().map(|(d, c)| (d, display_balance(&a.account_type, c))).collect();
@@ -469,7 +468,9 @@ pub async fn account(State(st): State<AppState>, ctx: Ctx, Path(id): Path<Uuid>)
     let loan = if a.account_type == "loan" { Some(loan_json(&mut conn, id, ctx.today).await?) } else { None };
     let apy = if a.account_type == "hysa" { crate::apy::for_id(&mut conn, id, &a.name(), ctx.today).await? } else { None };
     let holdings = if a.investment() { report::holdings(&mut conn, &[id], ctx.today - Duration::days(30)).await? } else { vec![] };
+    let last_sync = last_sync_success(&mut conn).await?;
     Ok(Json(json!({
+        "last_sync_label": ui::time_label(last_sync, ctx.tz),
         "loan": loan,
         "apy": apy,
         "holdings": holdings.iter().map(holding_json).collect::<Vec<_>>(),

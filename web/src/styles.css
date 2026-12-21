@@ -121,11 +121,11 @@ button:disabled { cursor: default; opacity: 0.6; }
 .badge { font-size: 12px; font-weight: 600; background: var(--warn-bg); color: var(--warn); border-radius: 999px; padding: 1px 8px; }
 .dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
 .btn-outline {
-  height: 32px; padding: 0 12px; border: 1px solid var(--control); background: transparent; border-radius: 8px;
+  height: 38px; padding: 0 12px; border: 1px solid var(--control); background: transparent; border-radius: 8px;
   font-size: 13px; font-weight: 600; display: inline-flex; align-items: center; justify-content: center; gap: 8px; white-space: nowrap;
 }
 /* In a page header, buttons match the search box and the main button. */
-.head .btn-outline { height: 38px; }
+.head .btn-outline, .head .btn-ghost, .head .btn-accent { height: 38px; }
 .btn-outline:hover:not(:disabled) { background: var(--hover); }
 
 .main { flex: 1; min-width: 0; padding: 24px 32px 40px; display: flex; flex-direction: column; gap: 24px; max-width: 1480px; }
@@ -259,7 +259,7 @@ select.select {
 .input-group { display: flex; gap: 6px; }
 .input-group .input { flex: 1; }
 .btn-ghost {
-  height: 32px; padding: 0 12px; border-radius: 8px; border: 1px solid var(--control); background: transparent; color: var(--text-2);
+  height: 38px; padding: 0 12px; border-radius: 8px; border: 1px solid var(--control); background: transparent; color: var(--text-2);
   font-size: 13px; display: inline-flex; align-items: center; justify-content: center; white-space: nowrap;
 }
 .btn-ghost:hover { background: var(--hover); color: var(--text); }
@@ -449,9 +449,9 @@ a.btn-outline:hover, a.btn-ghost:hover { color: var(--text); }
 
 /* Categories page: every control the same height, rows that open the category. */
 .cat-page { display: flex; flex-direction: column; gap: 24px; }
-.cat-page .input, .cat-page .select, .cat-page .btn-accent, .cat-page .btn-outline, .cat-page .look-btn { height: 38px; margin-top: 0; }
+.cat-page .input, .cat-page .select, .cat-page .btn-accent, .cat-page .btn-outline, .cat-page .btn-ghost, .cat-page .look-btn { height: 38px; margin-top: 0; }
 /* Buttons on a list row are the small size, as on every other list */
-.cat-page .rec .btn-outline, .rec .btn-outline { height: 32px; }
+.cat-page .rec .btn-outline, .cat-page .rec .btn-ghost, .cat-page .rec .btn-accent, .rec .btn-outline, .rec .btn-ghost, .rec .btn-accent { height: 32px; }
 .cat-page .btn-outline { padding: 0 12px; }
 .cat-page .look-btn { width: 36px; }
 .cat-page .btn-outline.bad { color: var(--bad); }
@@ -681,6 +681,11 @@ html:has(dialog.panel[open]) { overflow: hidden; }
 .apy-hero .big small { font-size: 18px; font-weight: 600; color: var(--muted); }
 .apy-hero .chip-src { font-size: 12px; padding: 2px 10px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); }
 .apy-hero .chip-src.yours { color: var(--accent); border-color: var(--accent); }
+.apy-hero .chip-src.estimated { color: var(--good); border-color: var(--good); }
+.tx-head > .fold-head { flex: 1; padding: 0; }
+.range-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.range-dates { display: inline-flex; align-items: center; gap: 6px; }
+.range-dates .input { height: 34px; width: 150px; }
 .rate-form { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .rate-form .rate-box .input { width: 110px; }
 .dup-row { flex-wrap: wrap; gap: 10px 16px; }
@@ -705,7 +710,7 @@ tr.is-pending td.num { font-style: italic; opacity: 0.8; }
 .split-top .s { white-space: nowrap; color: var(--muted); font-size: 13px; }
 .split-bottom { display: flex; align-items: center; gap: 8px; }
 .split-bottom .rate-box { flex: none; }
-.split-bottom .btn-ghost { height: 36px; padding: 0 12px; white-space: nowrap; flex: none; }
+.split-bottom .btn-ghost { padding: 0 12px; white-space: nowrap; flex: none; }
 .split-bottom .btn-ghost.bad { margin-left: auto; }
 .split-form .rec-list { display: flex; flex-direction: column; gap: 10px; padding: 0; margin: 0; }
-.split-form .btn-row .btn-accent, .split-form .btn-row .btn-outline, .split-form .btn-row .btn-ghost { height: 38px; padding: 0 16px; }
+.split-form .btn-row .btn-accent, .split-form .btn-row .btn-outline, .split-form .btn-row .btn-ghost { padding: 0 16px; }
