@@ -241,10 +241,13 @@ pub async fn switch(State((demo, app)): State<(Arc<Demo>, Router)>, req: Request
     }
     // Sign-in settings belong to the real app; in the demo they'd only mislead.
     if req.uri().path().starts_with("/settings/security") {
-        return axum::response::Html(
-            r#"<!DOCTYPE html><meta name="viewport" content="width=device-width,initial-scale=1"><title>Security · Lumaurel</title><link rel="stylesheet" href="/app.css"><main class="auth"><div class="card"><h1>Security</h1><p class="muted">Turn off demo mode to manage sign-in</p><p><a href="/app/">Back</a></p></div></main>"#,
-        )
-        .into_response();
+        return locked_page("Security", "Turn off demo mode to manage sign-in", req.method() != axum::http::Method::GET);
+    }
+    // While locked in, anything that touches accounts, banks, files or sign-in is off limits too,
+    // whatever the person at the keyboard tries.
+    if locked && let Some(what) = locked_area(req.uri().path()) {
+        let api = req.method() != axum::http::Method::GET || req.uri().path().starts_with("/api/");
+        return locked_page(what, "This is locked while demo mode is on. Turn off demo mode with your passkey to use it", api);
     }
     if let Err(e) = demo.prepare().await {
         return AppError::from(e).into_response();
@@ -412,6 +415,30 @@ async fn demo_history(tx: &mut sqlx::PgConnection, today: chrono::NaiveDate) -> 
         .await?;
     }
     Ok(())
+}
+
+/// Parts of the app that stay shut while demo mode is locked on.
+pub fn locked_area(path: &str) -> Option<&'static str> {
+    const AREAS: [(&str, &str); 7] = [
+        ("/settings/connections", "Connections"),
+        ("/settings/coverage", "Connections"),
+        ("/settings/import", "Import Data"),
+        ("/settings/export", "Export Data"),
+        ("/plaid-oauth", "Connections"),
+        ("/sync", "Sync"),
+        ("/api/v1/sync", "Sync"),
+    ];
+    AREAS.iter().find(|(p, _)| path == *p || path.starts_with(&format!("{p}/"))).map(|(_, what)| *what)
+}
+
+fn locked_page(title: &str, message: &str, api: bool) -> Response {
+    if api {
+        return (axum::http::StatusCode::FORBIDDEN, axum::Json(serde_json::json!({ "error": message }))).into_response();
+    }
+    axum::response::Html(format!(
+        r#"<!DOCTYPE html><meta name="viewport" content="width=device-width,initial-scale=1"><title>{title} · Lumaurel</title><link rel="stylesheet" href="/app.css"><main class="auth"><div class="card"><h1>{title}</h1><p class="muted">{message}</p><p><a href="/app/">Back</a></p></div></main>"#
+    ))
+    .into_response()
 }
 
 #[cfg(test)]

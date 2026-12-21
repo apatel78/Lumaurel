@@ -7,11 +7,17 @@ import { confirmDialog } from "../confirm"
 import { isRounded, setRounded } from "../format"
 import type { PageProps } from "./types"
 
+/** Settings that reach banks, files or sign-in. */
+const SHUT_WHILE_LOCKED = ["/settings/connections", "/settings/import", "/settings/export", "/settings/security"]
+
 export function SettingsPage({ version }: PageProps) {
   const [d, setD] = useState<SettingsInfo | null>(null)
   const [error, setError] = useState<string | null>(null)
+  // Locked into demo mode: the settings that reach banks, files or sign-in stay shut.
+  const [locked, setLocked] = useState(false)
   useEffect(() => {
     api.settings().then(setD, (e: Error) => setError(e.message))
+    api.demoLock().then((l) => setLocked(l.locked), () => {})
   }, [version])
   if (error) return <Failed error={error} />
   if (!d) return <Loading />
@@ -34,12 +40,19 @@ export function SettingsPage({ version }: PageProps) {
         </div>
       )}
       <div className="settings-grid">
-        {items.map(([href, label, sub]) => (
-          <a key={href} className="card settings-item" href={href}>
-            <strong>{label}</strong>
-            <span className="muted">{sub}</span>
-          </a>
-        ))}
+        {items.map(([href, label, sub]) =>
+          locked && SHUT_WHILE_LOCKED.includes(href) ? (
+            <div key={href} className="card settings-item locked" aria-disabled="true">
+              <strong>{label}</strong>
+              <span className="muted">Locked while demo mode is on</span>
+            </div>
+          ) : (
+            <a key={href} className="card settings-item" href={href}>
+              <strong>{label}</strong>
+              <span className="muted">{sub}</span>
+            </a>
+          ),
+        )}
       </div>
       <form method="post" action="/logout" onSubmit={() => tabCache.clear()}>
         <button className="btn-ghost bad">Sign out</button>

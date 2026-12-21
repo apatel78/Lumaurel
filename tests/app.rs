@@ -2516,8 +2516,6 @@ async fn a_locked_demo_stays_demo_until_a_passkey_is_used(db: PgPool) {
     a.cookie = Some(real.clone());
     let accounts = a.get("/api/v1/accounts").await;
     assert!(!accounts.body.contains("Zebra Secret") && accounts.body.contains("Northwind"), "{}", accounts.body);
-    assert!(a.get("/settings/export/transactions").await.body.lines().count() > 1);
-    assert!(!a.get("/settings/export/transactions").await.body.contains("Zebra"), "exports are demo data too");
 
     // Nothing else lets the person at the keyboard out: not the setting, not a made-up passkey, not adding their own.
     assert_eq!(a.post_json("/api/v1/demo/lock", serde_json::json!({ "required": false }), None).await.status, StatusCode::FORBIDDEN);
@@ -2525,6 +2523,17 @@ async fn a_locked_demo_stays_demo_until_a_passkey_is_used(db: PgPool) {
     assert!(r.status.is_client_error(), "{}", r.body);
     assert_eq!(a.post_json("/settings/security/passkeys/options", serde_json::json!({}), None).await.status, StatusCode::FORBIDDEN);
     assert!(!a.get("/api/v1/accounts").await.body.contains("Zebra Secret"), "still demo");
+
+    // Security, connections, imports, exports and syncing are all shut while locked.
+    for page in ["/settings/security", "/settings/connections", "/settings/import", "/settings/export", "/settings/coverage"] {
+        let r = a.get(page).await;
+        assert!(r.body.contains("demo mode") && !r.body.contains("Add a passkey") && !r.body.contains("Download"), "{page}: {}", r.body);
+    }
+    for post in ["/settings/security/recovery_codes", "/settings/connections", "/settings/import/inspect", "/sync", "/settings/security/sessions/revoke_others"] {
+        let r = a.post_api(post, &[]).await;
+        assert_eq!(r.status, StatusCode::FORBIDDEN, "{post}");
+    }
+    assert!(a.get("/settings/export/transactions").await.body.contains("demo mode"), "no exports while locked");
 
     // With the passkey accepted (simulated here), the session is free again.
     sqlx::query("UPDATE owner_sessions SET demo_locked = false").execute(&db).await.unwrap();

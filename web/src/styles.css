@@ -657,3 +657,4 @@ html:has(dialog.panel[open]) { overflow: hidden; }
 .field-block.wide { grid-column: 1 / -1; }
 @media (max-width: 640px) { .chip-choice { min-height: 40px; } }
 .form-grid .field-block > span { font-size: 12px; color: var(--muted); }
+.settings-item.locked { opacity: 0.55; cursor: not-allowed; }
