@@ -223,7 +223,7 @@ export function TripPage({ id, o, version, run }: PageProps & { id: number }) {
     <>
       <header className="head">
         <div className="head-left">
-          <a href="#/trips" className="muted">
+          <a href="#/trips" className="muted" data-back>
             ← Trips
           </a>
           <h1>{t.name}</h1>

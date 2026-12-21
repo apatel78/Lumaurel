@@ -17,6 +17,8 @@ export default defineConfig({
   },
   server: {
     port: 5173,
+    // The tests read static/theme.js, which sits next to web/.
+    fs: { allow: [".."] },
     // Everything that isn't the React app goes to the Rust server (API, old pages, icons).
     proxy: {
       // Present requests as coming from the Rust server's own origin so its

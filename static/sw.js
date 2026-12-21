@@ -6,7 +6,7 @@
 //   this device, so without a connection you see it as it was, with an "Offline" bar.
 // - Saved pages are deleted when you sign out or your session ends.
 // - Changes (forms, category taps) always need the server; nothing is queued offline.
-const VERSION = "v8"
+const VERSION = "v9"
 const APP = `lumaurel-app-${VERSION}`
 const PAGES = "lumaurel-pages"
 const MAX_PAGES = 40
