@@ -502,7 +502,7 @@ function LoanTermsCard({ id, balance, terms, run }: { id: string; balance: numbe
         {!line ? "Add the interest rate to see when it's paid off" : line.startsWith("paid") ? `At this pace it's ${line}` : "At this pace " + line}
       </p>
       <form
-        className="inline-form"
+        className="inline-form link-form"
         onSubmit={async (e) => {
           e.preventDefault()
           await run(api.saveLoanTerms(id, rate, payment))

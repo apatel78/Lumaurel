@@ -303,7 +303,7 @@ function CategoryRow({ c, run, grip }: { c: CategoryFull; run: PageProps["run"];
           />
           <input className="input" autoFocus maxLength={40} aria-label="Name" value={name} onChange={(e) => setName(e.target.value)} />
           <button className="btn-accent">Save</button>
-          <button type="button" className="btn-outline" onClick={() => setEdit(false)}>
+          <button type="button" className="btn-ghost" onClick={() => setEdit(false)}>
             Cancel
           </button>
         </form>
@@ -339,7 +339,7 @@ function CategoryRow({ c, run, grip }: { c: CategoryFull; run: PageProps["run"];
         </button>
         {c.archived && (
           <button
-            className="btn-outline bad"
+            className="btn-ghost bad"
             onClick={async () => {
               const used = c.txn_count ? ` Its ${c.txn_count.toLocaleString()} transaction${c.txn_count === 1 ? "" : "s"} will be re-filed by your rules, or left uncategorized.` : ""
               if (await confirmDialog(`Delete ${c.name} for good?${used} Its rules and limits are deleted too`, { confirm: "Delete" })) run(api.deleteCategory(c.id))

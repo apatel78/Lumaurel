@@ -120,13 +120,17 @@ button:disabled { cursor: default; opacity: 0.6; }
 /* The sidebar itself is in sidebar.css. */
 .badge { font-size: 12px; font-weight: 600; background: var(--warn-bg); color: var(--warn); border-radius: 999px; padding: 1px 8px; }
 .dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
-.btn-outline {
-  height: 38px; padding: 0 12px; border: 1px solid var(--control); background: transparent; border-radius: 8px;
-  font-size: 13px; font-weight: 600; display: inline-flex; align-items: center; justify-content: center; gap: 8px; white-space: nowrap;
+/* Buttons: one size, one type scale. Accent = the one main action, outline = secondary, ghost = tertiary, `.bad` = destructive.
+   38px by default (same as fields), 32px on a list row (.rec, .btn-sm). */
+.btn-accent, .btn-outline, .btn-ghost {
+  height: 38px; padding: 0 14px; border: 1px solid transparent; border-radius: 8px; font-size: 13px; font-weight: 600; line-height: 1.2;
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px; white-space: nowrap; text-decoration: none;
 }
-/* In a page header, buttons match the search box and the main button. */
-.head .btn-outline, .head .btn-ghost, .head .btn-accent { height: 38px; }
+.btn-outline { border-color: var(--control); background: transparent; color: var(--text); }
 .btn-outline:hover:not(:disabled) { background: var(--hover); }
+.rec .btn-accent, .rec .btn-outline, .rec .btn-ghost, .btn-sm { height: 32px; padding: 0 12px; }
+.btn-accent:disabled, .btn-outline:disabled, .btn-ghost:disabled { opacity: 0.5; cursor: default; }
+.btn-accent:focus-visible, .btn-outline:focus-visible, .btn-ghost:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 .main { flex: 1; min-width: 0; padding: 24px 32px 40px; display: flex; flex-direction: column; gap: 24px; max-width: 1480px; }
 
@@ -146,11 +150,8 @@ button:disabled { cursor: default; opacity: 0.6; }
 .search:focus-within { border-color: transparent; outline: 2px solid var(--accent); }
 .search input { flex: 1; min-width: 0; border: 0; outline: 0; font: inherit; font-size: 14px; background: transparent; color: var(--text); }
 kbd { font-family: inherit; font-size: 12px; border: 1px solid var(--control); border-radius: 4px; padding: 1px 6px; }
-.btn-accent {
-  height: 38px; padding: 0 14px; border: 0; border-radius: 8px; background: var(--accent); color: var(--page);
-  font-size: 14px; font-weight: 600; display: inline-flex; align-items: center; justify-content: center; white-space: nowrap;
-}
-.btn-accent:hover { background: var(--accent-hover); color: var(--page); }
+.btn-accent { background: var(--accent); color: var(--page); }
+.btn-accent:hover:not(:disabled) { background: var(--accent-hover); color: var(--page); }
 
 /* Cards */
 .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr)); gap: 16px; }
@@ -211,7 +212,7 @@ kbd { font-family: inherit; font-size: 12px; border: 1px solid var(--control); b
 .tx-head h2 { margin: 0; font-size: 16px; font-weight: 600; }
 .tx-head > div { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .select {
-  height: 32px; padding: 0 10px; border: 1px solid var(--control); border-radius: 8px; background: transparent;
+  height: 38px; padding: 0 10px; border: 1px solid var(--control); border-radius: 8px; background: transparent;
   font: inherit; font-size: 13px; color: var(--text-3);
 }
 .select option { background: var(--card); }
@@ -247,7 +248,7 @@ kbd { font-family: inherit; font-size: 12px; border: 1px solid var(--control); b
 
 /* ---- Forms and buttons ---- */
 .input {
-  height: 32px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--control); background: var(--input-bg); color: var(--text);
+  height: 38px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--control); background: var(--input-bg); color: var(--text);
   font: inherit; font-size: 13px; min-width: 0;
 }
 .input:focus { outline: 2px solid var(--accent); outline-offset: 0; border-color: transparent; }
@@ -258,12 +259,9 @@ select.select {
 }
 .input-group { display: flex; gap: 6px; }
 .input-group .input { flex: 1; }
-.btn-ghost {
-  height: 38px; padding: 0 12px; border-radius: 8px; border: 1px solid var(--control); background: transparent; color: var(--text-2);
-  font-size: 13px; display: inline-flex; align-items: center; justify-content: center; white-space: nowrap;
-}
-.btn-ghost:hover { background: var(--hover); color: var(--text); }
-.btn-ghost.bad { color: var(--bad); }
+.btn-ghost { border-color: var(--control); background: transparent; color: var(--text-2); }
+.btn-ghost:hover:not(:disabled) { background: var(--hover); color: var(--text); }
+.btn-ghost.bad, .btn-outline.bad { color: var(--bad); }
 .link-btn { border: 0; background: none; padding: 0; color: var(--accent); font: inherit; text-align: left; }
 .link-btn:hover { color: var(--accent-hover); }
 .tx .merchant .link-btn { color: var(--text); font-weight: 500; }
@@ -449,12 +447,8 @@ a.btn-outline:hover, a.btn-ghost:hover { color: var(--text); }
 
 /* Categories page: every control the same height, rows that open the category. */
 .cat-page { display: flex; flex-direction: column; gap: 24px; }
-.cat-page .input, .cat-page .select, .cat-page .btn-accent, .cat-page .btn-outline, .cat-page .btn-ghost, .cat-page .look-btn { height: 38px; margin-top: 0; }
+.cat-page .input, .cat-page .select, .cat-page .look-btn { margin-top: 0; }
 /* Buttons on a list row are the small size, as on every other list */
-.cat-page .rec .btn-outline, .cat-page .rec .btn-ghost, .cat-page .rec .btn-accent, .rec .btn-outline, .rec .btn-ghost, .rec .btn-accent { height: 32px; }
-.cat-page .btn-outline { padding: 0 12px; }
-.cat-page .look-btn { width: 36px; }
-.cat-page .btn-outline.bad { color: var(--bad); }
 .cat-link { cursor: pointer; }
 .cat-link a.t { display: block; color: var(--text); }
 .cat-link.paused a.t { color: var(--muted); }
@@ -482,6 +476,8 @@ a.btn-outline:hover, a.btn-ghost:hover { color: var(--text); }
 .cat-link .btn-row { flex: none; flex-wrap: nowrap; }
 /* Editing a row: the name fills the space, so Save and Cancel sit on the right like Edit and Archive. */
 .cat-page .rec form .input { flex: 1; }
+/* Fields inside a list row match the small buttons beside them. */
+.rec .input, .rec .select { height: 32px; }
 
 /* Phones: two figures to a row, and list rows drop their buttons under the name instead of squeezing it. */
 @media (max-width: 640px) {
@@ -715,3 +711,45 @@ tr.is-pending td.num { font-style: italic; opacity: 0.8; }
 .split-bottom .btn-ghost.bad { margin-left: auto; }
 .split-form .rec-list { display: flex; flex-direction: column; gap: 10px; padding: 0; margin: 0; }
 .split-form .btn-row .btn-accent, .split-form .btn-row .btn-outline, .split-form .btn-row .btn-ghost { padding: 0 16px; }
+
+/* UI pass: accounts+recurring */
+.edit-fields > .input, .edit-fields > .select { width: 100%; }
+@media (max-width: 520px) {
+  .edit-fields { grid-template-columns: minmax(0, 1fr); }
+  .edit-rec { flex-wrap: wrap; }
+  .edit-rec > .edit-fields { flex: 1 1 100%; }
+  .edit-rec > .edit-moves { margin-left: auto; }
+  .edit-fields .rate-edit { flex-wrap: wrap; white-space: normal; }
+}
+.link-form label { min-width: 0; flex: 1 1 220px; }
+.link-form .select { width: 100%; min-width: 0; }
+@media (max-width: 640px) {
+  .link-form { align-items: stretch; }
+  .link-form label { flex: none; }
+  .link-form .btn-accent, .link-form .btn-outline { align-self: flex-start; }
+  .dup-row .dup-names { flex: 1 1 100%; min-width: 0; }
+  .dup-src { width: 64px; }
+}
+.range-dates .input { height: 38px; }
+@media (max-width: 640px) {
+  .range-bar .seg { max-width: 100%; }
+  .range-bar .seg button { flex: 1 1 auto; justify-content: center; padding: 0 6px; }
+  .range-dates { flex-wrap: wrap; }
+  .range-dates .input { width: 140px; flex: 1 1 120px; }
+}
+
+/* UI pass: overview+transactions+spending+trips+income+investments */
+/* A colour dot takes the same room as a category emoji so names line up in a list. */
+.cat-main > .dot, .meter .top > span:first-child > .dot { margin-inline: 5px; }
+/* Segmented controls in a page header are as tall as the search box and buttons (38px). */
+.head .seg button { height: 32px; }
+/* "All accounts" row is as tall as the account rows under it. */
+.acct-pick { min-height: 50px; align-items: center; }
+/* Split editor: the fill and remove icon buttons line up with the fields. */
+.split-row .icon-btn { height: 32px; }
+@media (max-width: 640px) {
+  .split-row .icon-btn { height: 44px; }
+  /* Limit and budget forms: the field fills the row like the buttons under it. */
+  .input-prefix { width: 100%; }
+  .input-prefix .input { flex: 1; width: auto; }
+}

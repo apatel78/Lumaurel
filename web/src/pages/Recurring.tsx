@@ -173,7 +173,9 @@ function InterestForm({ accounts, today, onSave, onCancel }: { accounts: HysaRow
         <input className="input" inputMode="decimal" maxLength={6} placeholder="3.80" value={shown} onChange={(e) => setApy(e.target.value.replace(/[^0-9.]/g, "").replace(/^(\d*\.?\d{0,2}).*$/, "$1"))} />
       </label>
       <label>
-        Next interest date <span className="muted">(optional)</span>
+        <span>
+          Next interest date <span className="muted">(optional)</span>
+        </span>
         <input className="input" type="date" min={today} value={date} onChange={(e) => setDate(e.target.value)} />
       </label>
       <div className="hint wide">

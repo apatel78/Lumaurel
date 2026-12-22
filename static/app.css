@@ -23,6 +23,9 @@
   --shadow: none;
   --input-bg: #111216;
   --input-line: #5f636e;
+  --control: #2a2c32;
+  --text-2: #c9cbd1;
+  --primary-hover: #e2ff9e;
   --font: Inter, -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
   color-scheme: dark;
 }
@@ -45,6 +48,9 @@
   --track: #e3e5ea;
   --input-bg: #ffffff;
   --input-line: #878c97;
+  --control: #d5d8de;
+  --text-2: #2f333b;
+  --primary-hover: #3f6212;
   color-scheme: light;
 }
 
@@ -54,12 +60,12 @@ body {
   margin: 0;
   background: var(--bg);
   color: var(--fg);
-  font: 15px/1.45 var(--font);
+  font: 14px/1.45 var(--font);
   -webkit-font-smoothing: antialiased;
 }
 a { color: inherit; }
-h1 { font-size: 1.5rem; letter-spacing: -0.02em; margin: 0; }
-h2 { font-size: 1.05rem; margin: 0; }
+h1 { font-size: 24px; font-weight: 700; letter-spacing: -0.01em; margin: 0; }
+h2 { font-size: 16px; font-weight: 600; margin: 0; }
 h3 { font-size: 0.95rem; margin: 0; }
 p { margin: 0; }
 small, .muted { color: var(--muted-fg); }
@@ -107,15 +113,15 @@ small, .muted { color: var(--muted-fg); }
 /* ---- Cards and lists */
 .card {
   background: var(--card); border: 1px solid var(--border); border-radius: var(--radius);
-  box-shadow: var(--shadow); padding: 16px; display: grid; gap: 12px; min-width: 0;
+  box-shadow: var(--shadow); padding: 18px 20px; display: grid; gap: 16px; min-width: 0;
 }
 .card.flush { padding: 0; gap: 0; overflow: hidden; }
 .card-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
-.card.flush > .card-head { padding: 14px 16px 6px; }
+.card.flush > .card-head { padding: 18px 20px 6px; }
 .list { list-style: none; margin: 0; padding: 0; }
 .list > li { border-top: 1px solid var(--border); }
 .list > li:first-child { border-top: 0; }
-.item { display: flex; align-items: center; gap: 12px; padding: 12px 16px; text-decoration: none; min-width: 0; }
+.item { display: flex; align-items: center; gap: 12px; padding: 12px 20px; text-decoration: none; min-width: 0; }
 a.item:hover { background: var(--accent); }
 .item-main { flex: 1; min-width: 0; display: grid; gap: 1px; }
 .item-sub { font-size: 12.5px; color: var(--muted-fg); }
@@ -128,37 +134,42 @@ a.item:hover { background: var(--accent); }
    Two sizes everywhere (the React app uses the same): 38px for the main buttons and fields, 32px for the small
    actions on a row. Phones get bigger tap targets. */
 .btn {
-  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
-  min-height: 38px; padding: 0 14px; border-radius: 8px; border: 1px solid var(--border);
-  background: var(--card); color: var(--fg); font: inherit; font-weight: 500; font-size: 14px;
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+  height: 38px; min-height: 38px; padding: 0 12px; border-radius: 8px; border: 1px solid var(--input-line);
+  background: transparent; color: var(--fg); font: inherit; font-size: 13px; font-weight: 600; line-height: 1;
   text-decoration: none; cursor: pointer; white-space: nowrap;
 }
+a.btn:hover { color: var(--fg); }
 .btn:hover { background: var(--accent); }
-.btn.primary { background: var(--primary); color: var(--primary-fg); border-color: var(--primary); }
-.btn.primary:hover { opacity: 0.9; }
+.btn.primary { background: var(--primary); color: var(--primary-fg); border-color: transparent; padding: 0 14px; font-size: 14px; }
+.btn.primary:hover, a.btn.primary:hover { background: var(--primary-hover); color: var(--primary-fg); opacity: 1; }
 .btn.danger { color: var(--danger); }
-.btn.ghost { border-color: transparent; background: transparent; }
-.btn.small { min-height: 32px; padding: 0 10px; font-size: 13px; }
+.btn.ghost { border-color: var(--control); color: var(--fg); font-weight: 400; }
+.btn.ghost { color: var(--text-2); }
+.btn.ghost:hover { background: var(--accent); color: var(--fg); }
+.btn.small { height: 32px; min-height: 32px; padding: 0 12px; }
+.btn.small.primary { padding: 0 14px; }
 .btn.block { width: 100%; }
-.btn[disabled], .btn[aria-busy="true"] { opacity: 0.55; pointer-events: none; }
+.btn[disabled], .btn[aria-busy="true"] { opacity: 0.6; pointer-events: none; }
 form.inline { display: inline; }
 .field { display: grid; gap: 6px; }
 .field > span { font-size: 13px; font-weight: 500; }
 input[type="text"], input[type="search"], input[type="date"], input[type="number"], input[type="file"], select, textarea {
-  width: 100%; min-height: 38px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px;
-  background: var(--bg); color: var(--fg); font: inherit; font-size: 16px; /* 16px stops iOS zooming in */
+  width: 100%; height: 38px; min-height: 38px; padding: 0 10px; border: 1px solid var(--input-line); border-radius: 8px;
+  background: var(--input-bg); color: var(--fg); font: inherit; font-size: 14px;
 }
+@media (max-width: 900px) { input[type="text"], input[type="search"], input[type="date"], input[type="number"], select, textarea { font-size: 16px; } /* 16px stops iOS zooming in */ }
 input[type="color"] { width: 44px; height: 40px; padding: 2px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); }
-textarea { min-height: 80px; }
-input:focus-visible, select:focus-visible, textarea:focus-visible, .btn:focus-visible, a:focus-visible, button:focus-visible {
-  outline: 2px solid var(--chart); outline-offset: 1px;
-}
+textarea { height: auto; min-height: 80px; padding: 8px 10px; }
+input[type="file"] { height: auto; }
+input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 2px solid var(--primary); outline-offset: 0; border-color: transparent; }
+a:focus-visible, button:focus-visible, .btn:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
 .check { display: flex; align-items: center; gap: 8px; font-size: 14px; }
 .check input { width: 18px; height: 18px; }
 .form-grid { display: grid; gap: 12px; }
 @media (min-width: 560px) { .form-grid.two { grid-template-columns: 1fr 1fr; } }
 /* A button beside a field is as tall as the field. */
-.row:has(> input) > .btn, .item:has(input[type="text"]) .btn, .export-row .btn { min-height: 38px; }
+.row:has(> input) > .btn, .item:has(input[type="text"]) .btn, .export-row .btn { height: 38px; min-height: 38px; }
 /* An error line with nothing to say takes no space (it stays in the page for screen readers). */
 .card p.danger:empty { position: absolute; }
 select {
@@ -190,7 +201,7 @@ input[type="file"]::file-selector-button {
 }
 .toast.error { background: var(--danger); color: #fff; }
 .toast p { flex: 1; }
-.toast .btn { min-height: 30px; background: transparent; color: inherit; border-color: color-mix(in srgb, currentColor 40%, transparent); }
+.toast .btn { height: 30px; min-height: 30px; padding: 0 10px; background: transparent; color: inherit; border-color: color-mix(in srgb, currentColor 40%, transparent); }
 @keyframes toast-in { from { transform: translateY(-8px); opacity: 0; } }
 
 /* ---- Auth pages */
@@ -238,7 +249,7 @@ html { -webkit-tap-highlight-color: transparent; overscroll-behavior-y: none; }
 
 /* Links and inputs in the dark theme. */
 a:hover { color: var(--primary); }
-input, select, textarea { background: var(--input-bg); color: var(--fg); border-color: var(--input-line); }
+input, select, textarea { background-color: var(--input-bg); color: var(--fg); border-color: var(--input-line); }
 
 /* Connections: each login's accounts as a list you can open. */
 .conn-accounts summary { cursor: pointer; font-size: 13px; color: var(--muted-fg); }
@@ -273,7 +284,7 @@ input, select, textarea { background: var(--input-bg); color: var(--fg); border-
 .hist-row { display: flex; align-items: center; justify-content: space-between; gap: 8px 16px; flex-wrap: wrap; margin: 6px 0; }
 .hist-row p { margin: 0; font-size: 13px; }
 .more-history { display: flex; align-items: center; gap: 6px; margin-left: auto; }
-.more-history select { width: auto; min-width: 0; min-height: 32px; height: 32px; padding: 0 30px 0 10px; font-size: 14px; }
+.more-history select { width: auto; min-width: 0; min-height: 32px; height: 32px; padding: 0 30px 0 10px; font-size: 13px; }
 .dup-toggle { display: flex; align-items: center; gap: 6px; margin: 10px 0 2px; font-size: 13px; color: var(--muted-fg); cursor: pointer; }
 .dup-toggle input { margin: 0; }
 body.hide-dups-on .conn-accounts li.dup { display: none; }
@@ -284,10 +295,9 @@ body.hide-dups-on .conn-accounts li.dup { display: none; }
 .inst-head .conn-inst { margin: 0; }
 .inst-head .row { display: flex; gap: 8px; align-items: center; }
 
-@media (max-width: 640px) {
-  .btn, input[type="text"], input[type="search"], input[type="date"], input[type="number"], select { min-height: 44px; }
-  .btn.small { min-height: 40px; }
-  .more-history select { min-height: 40px; height: 40px; }
+@media (pointer: coarse) {
+  .btn, .btn.small, input[type="text"], input[type="search"], input[type="date"], input[type="number"], select { height: 44px; min-height: 44px; }
+  .more-history select { min-height: 44px; height: 44px; }
 }
 
 /* Cards on Connections that fold away: click the title */
@@ -325,11 +335,10 @@ body.hide-dups-on .conn-accounts li.dup { display: none; }
 
 /* The Skip / Undo button beside a missing check. */
 .coverage-table form.inline { display: inline-block; margin-left: 8px; }
-.coverage-table form.inline .btn { height: 28px; padding: 0 10px; font-size: 13px; }
+.coverage-table form.inline .btn { height: 32px; padding: 0 12px; font-size: 13px; }
 .inst > summary .inst-count { font-size: 13px; white-space: nowrap; }
 .more-history span { font-size: 13px; }
-.more-history .btn.small { min-height: 32px; height: 32px; padding: 0 14px; font-size: 14px; }
-@media (max-width: 640px) { .more-history .btn.small { min-height: 40px; height: 40px; } }
+
 
 /* Passkeys: a clear list, with Rename tucked away until wanted. */
 .pk-list .item { padding-left: 0; padding-right: 0; align-items: flex-start; }
@@ -380,3 +389,25 @@ select option { background: var(--card); color: var(--fg); }
 .choice strong { overflow-wrap: anywhere; }
 .item-sub, .item-main { overflow-wrap: anywhere; }
 details.separate > summary { cursor: pointer; font-size: 13px; color: var(--muted-fg); margin-bottom: 8px; }
+
+/* The sidebar is the React app's, so it uses the React button class; same look as .btn (web/src/styles.css). */
+#side-root .btn-outline {
+  height: 38px; padding: 0 12px; border: 1px solid var(--input-line); background: transparent; color: var(--fg); border-radius: 8px;
+  font: inherit; font-size: 13px; font-weight: 600; display: flex; align-items: center; justify-content: center; gap: 8px; white-space: nowrap; cursor: pointer; margin-top: 4px;
+}
+#side-root .btn-outline:hover:not(:disabled) { background: var(--accent); }
+#side-root .btn-outline:disabled { opacity: 0.6; cursor: default; }
+
+#side-root .sync { align-items: stretch; }
+/* Phones: an institution's count and status drop under its name instead of squeezing it into a few letters. */
+@media (max-width: 640px) {
+  .inst > summary { flex-wrap: wrap; row-gap: 2px; }
+  .inst > summary .inst-name { flex: 1 1 calc(100% - 44px); overflow-wrap: break-word; }
+  .inst > summary .inst-count, .inst > summary .pill { margin-left: 40px; }
+  .coverage-table form.inline { margin-left: 0; }
+}
+input[type="checkbox"], input[type="radio"] { accent-color: var(--primary); }
+.card.form-grid { gap: 16px; }
+.card > .row { flex-wrap: wrap; }
+.card h1 { font-size: 20px; }
+.collapsible > summary + p.muted { margin-bottom: 8px; }
