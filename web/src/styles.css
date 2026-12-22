@@ -683,6 +683,7 @@ html:has(dialog.panel[open]) { overflow: hidden; }
 .apy-hero .chip-src.yours { color: var(--accent); border-color: var(--accent); }
 .apy-hero .chip-src.estimated { color: var(--good); border-color: var(--good); }
 .tx-head > .fold-head { flex: 1; padding: 0; }
+.month-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; font-size: 13px; margin-bottom: -8px; }
 .range-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .range-dates { display: inline-flex; align-items: center; gap: 6px; }
 .range-dates .input { height: 34px; width: 150px; }

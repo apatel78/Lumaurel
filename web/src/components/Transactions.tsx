@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react"
 import { CategoryMark, categoryLabel } from "./CategoryMark"
 import { api, type Account, type Category, type Trip, type Txn, type TxnPage } from "../api"
-import { cap, money, shortDate, signed } from "../format"
+import { money, signed, txnDate } from "../format"
 import { TxnPanel } from "./TxnPanel"
 import { PendingTag } from "./Bits"
 
@@ -282,7 +282,7 @@ export function Transactions({ accounts, categories, uncategorized, query, versi
                 <td>
                   <input type="checkbox" aria-label={`Select ${t.title}`} checked={selected.has(t.id)} onChange={(e) => pick(i, (e.nativeEvent as MouseEvent).shiftKey)} />
                 </td>
-                <td className="muted">{cap(shortDate(t.date))}</td>
+                <td className="muted">{txnDate(t.date)}</td>
                 <td>
                   <div className="merchant">
                     <button className="link-btn" onClick={() => setOpenId(t.id)}>

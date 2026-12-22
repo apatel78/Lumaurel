@@ -63,6 +63,11 @@ export const parseDate = (iso: string) => {
   const [y, m, d] = iso.split("-").map(Number)
   return new Date(y, m - 1, d)
 }
+/** A transaction's date as it is: "Dec 2", with the year when it isn't this year. No "Today" or weekdays. */
+export const txnDate = (iso: string) => {
+  const d = parseDate(iso)
+  return d.toLocaleDateString("en-US", { month: "short", day: "numeric", ...(d.getFullYear() === new Date().getFullYear() ? {} : { year: "numeric" }) })
+}
 /** The one way dates read everywhere: "Today", "Yesterday", the weekday for 2–6 days ago, "Nov 21" earlier this year, "Jul 20, 2025" from another year. */
 export const shortDate = (iso: string) => {
   const d = parseDate(iso)
@@ -75,6 +80,13 @@ export const shortDate = (iso: string) => {
   return d.toLocaleDateString("en-US", { month: "short", day: "numeric", ...(d.getFullYear() === now.getFullYear() ? {} : { year: "numeric" }) })
 }
 export const monthKey = (iso: string) => iso.slice(0, 7)
+/** "December", or "December 2024" once it's a year or more back. */
+export const monthTitle = (key: string, todayKey: string) => {
+  const [y, m] = key.split("-").map(Number)
+  const [ty, tm] = todayKey.split("-").map(Number)
+  const name = new Date(y, m - 1, 1).toLocaleDateString("en-US", { month: "long" })
+  return (ty - y) * 12 + (tm - m) >= 12 ? `${name} ${y}` : name
+}
 export const addMonths = (key: string, n: number) => {
   const [y, m] = key.split("-").map(Number)
   const d = new Date(y, m - 1 + n, 1)

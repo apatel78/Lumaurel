@@ -451,7 +451,7 @@ pub async fn accounts(State(st): State<AppState>, ctx: Ctx) -> Res {
 }
 
 /// GET /api/v1/accounts/{id}
-pub async fn account(State(st): State<AppState>, ctx: Ctx, Path(id): Path<Uuid>) -> Res {
+pub async fn account(State(st): State<AppState>, ctx: Ctx, Path(id): Path<Uuid>, Query(q): Query<MonthQuery>) -> Res {
     let mut conn = st.db.acquire().await?;
     let a = Account::find(&mut conn, id).await?.or_404()?;
     let rows: Vec<(NaiveDate, i64)> = sqlx::query_as(
@@ -463,8 +463,22 @@ pub async fn account(State(st): State<AppState>, ctx: Ctx, Path(id): Path<Uuid>)
     let history: Vec<(NaiveDate, i64)> = rows.into_iter().map(|(d, c)| (d, display_balance(&a.account_type, c))).collect();
     let (txn_count, oldest): (i64, Option<NaiveDate>) =
         sqlx::query_as("SELECT count(*), min(posted_date) FROM transactions WHERE account_id = $1").bind(id).fetch_one(&mut *conn).await?;
-    let params = Params { account: Some(id.to_string()), ..Default::default() };
-    let (recent, _) = Search::new(&params).rows(&mut conn).await?;
+    // The month shown: the cards and the list below follow it, the chart doesn't.
+    let month = month_of(&q, ctx.today);
+    let month_last = month_end(month).min(ctx.today);
+    let params = Params { account: Some(id.to_string()), from: Some(month.to_string()), to: Some(month_last.to_string()), ..Default::default() };
+    let search = Search::new(&params);
+    let (recent, more) = search.rows(&mut conn).await?;
+    let month_count = search.totals(&mut conn).await?.count;
+    // Change over the month: the balance at its end against the balance the month began with (the last one before it,
+    // or the first one in it when the account is newer).
+    let end = history.iter().rev().find(|(d, _)| *d <= month_last);
+    let start = history.iter().rev().find(|(d, _)| *d < month).or_else(|| history.iter().find(|(d, _)| *d >= month && *d <= month_last));
+    // Needs two different days, and the month has to have a balance of its own.
+    let change = match (start, end) {
+        (Some((sd, s)), Some((ed, e))) if sd != ed && *ed >= month => Some(e - s),
+        _ => None,
+    };
     let loan = if a.account_type == "loan" { Some(loan_json(&mut conn, id, ctx.today).await?) } else { None };
     let apy = if a.account_type == "hysa" { crate::apy::for_id(&mut conn, id, &a.name(), ctx.today).await? } else { None };
     let holdings = if a.investment() { report::holdings(&mut conn, &[id], ctx.today - Duration::days(30)).await? } else { vec![] };
@@ -478,7 +492,11 @@ pub async fn account(State(st): State<AppState>, ctx: Ctx, Path(id): Path<Uuid>)
         "history": series(&history),
         "txn_count": txn_count,
         "oldest": oldest,
-        "recent": recent.iter().take(20).map(txn_json).collect::<Vec<_>>(),
+        "recent": recent.iter().map(txn_json).collect::<Vec<_>>(),
+        "more": more,
+        "month": month_json(month, ctx.today),
+        "month_count": month_count,
+        "month_change_cents": change,
         "types": types_json(),
         "today": ctx.today,
     }))

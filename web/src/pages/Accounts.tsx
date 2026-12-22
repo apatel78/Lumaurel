@@ -1,8 +1,8 @@
 import { useEffect, useState, type ReactNode } from "react"
 import { api, type AccountFull, type AccountPage as One, type AccountsPage as Data, type LoanTerms, type Apy } from "../api"
-import { cap, dollars, longDate, money, shortDate, signed, toInput } from "../format"
+import { dollars, monthTitle, longDate, money, signed, toInput, txnDate } from "../format"
 import { AreaChart } from "../components/Charts"
-import { Chips, Failed, Loading, PageHead, PendingTag, Stat, useReturnFocus } from "../components/Bits"
+import { Chips, Failed, Loading, MonthSwitch, PageHead, PendingTag, Stat, useReturnFocus } from "../components/Bits"
 import { CategoryPill } from "../components/Transactions"
 import { RowPanel } from "../components/TxnPanel"
 import { Holdings, payoffLine } from "./Investments"
@@ -591,6 +591,11 @@ const RANGES = [
   ["custom", "Custom"],
 ] as const
 type RangeKey = (typeof RANGES)[number][0]
+/** The last day of a "YYYY-MM" month, as an ISO date. */
+function monthLast(key: string): string {
+  const [y, m] = key.split("-").map(Number)
+  return new Date(Date.UTC(y, m, 0)).toISOString().slice(0, 10)
+}
 /** An ISO date moved by whole days. */
 function shiftDays(iso: string, days: number): string {
   const [y, m, d] = iso.split("-").map(Number)
@@ -622,8 +627,11 @@ export function AccountPage({ id, o, version, run }: PageProps & { id: string })
   const { isShut, toggle } = useCollapsed()
   const [range, setRange] = useState<RangeKey>(() => (RANGES.some(([k]) => k === localStorage.getItem(RANGE_KEY)) ? (localStorage.getItem(RANGE_KEY) as RangeKey) : "1y"))
   const [custom, setCustom] = useState({ from: "", to: "" })
+  // The month the Change card, the Transactions card and the list at the bottom show; undefined is this month.
+  const [month, setMonth] = useState<string | undefined>(undefined)
+  useEffect(() => setMonth(undefined), [id])
   useEffect(() => {
-    api.account(id).then(
+    api.account(id, month).then(
       (x) => {
         setD(x)
         setF({ display_name: x.account.name, account_type: x.account.account_type, hidden: x.account.hidden, include_in_spending: x.account.include_in_spending })
@@ -631,15 +639,15 @@ export function AccountPage({ id, o, version, run }: PageProps & { id: string })
       },
       (e: Error) => setError(e.message),
     )
-  }, [id, version])
+  }, [id, version, month])
   if (error) return <Failed error={error} />
   if (!d || !f) return <Loading />
   const a = d.account
-  // Change since a year ago: from the first balance in the last 365 days. One day of history can't say anything.
-  const yearStart = shiftDays(d.today, -365)
-  const lastYear = d.history.filter(([day]) => day >= yearStart)
-  const first = lastYear[0]?.[1]
-  const change = lastYear.length > 1 && first != null && a.balance_cents != null ? a.balance_cents - first : null
+  // What the month moved the balance by (what's owed, for a card or loan).
+  const change = d.month_change_cents
+  const todayKey = d.today.slice(0, 7)
+  const monthName = monthTitle(d.month.key, todayKey)
+  const owed = a.group === "credit" || a.group === "loans"
   const shown = inRange(d.history, range, custom, d.today)
   return (
     <>
@@ -649,14 +657,12 @@ export function AccountPage({ id, o, version, run }: PageProps & { id: string })
             Import CSV
           </a>
         )}
-        <a className="btn-outline" href={`#/transactions?account=${a.id}`}>
-          Transactions
-        </a>
+        <MonthSwitch monthKey={d.month.key} label={d.month.label} current={d.month.current} onChange={(k) => setMonth(k && k >= todayKey ? undefined : k)} />
       </PageHead>
       <div className="kpis">
         <Stat label={a.group === "credit" || a.group === "loans" ? "Owed" : "Balance"} value={a.balance_cents == null ? "—" : money(a.balance_cents)} sub={a.balance_date ? `updated ${longDate(a.balance_date)}` : "no balance yet"} />
-        <Stat label="Change" value={change == null ? "—" : signed(change, dollars)} tone={change == null ? undefined : change > 0 ? "good" : change < 0 ? "bad" : undefined} sub={change == null ? "Not enough history yet" : lastYear[0][0] <= shiftDays(d.today, -330) ? "Since last year" : `Since ${longDate(lastYear[0][0])}`} />
-        <Stat label="Transactions" value={d.txn_count.toLocaleString()} sub={d.oldest ? `since ${longDate(d.oldest)}` : "none yet"} />
+        <Stat label="Change" value={change == null ? "—" : signed(change, dollars)} tone={change == null || change === 0 ? undefined : change > 0 !== owed ? "good" : "bad"} sub={change == null ? `No balances in ${monthName}` : d.month.current ? `So far in ${monthName}` : `In ${monthName}`} />
+        <Stat label="Transactions" value={d.month_count.toLocaleString()} sub={d.month.current ? `So far in ${monthName}` : `In ${monthName}`} />
         <Stat label="Source" value={a.is_manual ? "Manual" : "Synced"} sub={a.is_manual ? "You enter balances" : `Last sync ${d.last_sync_label}${a.stale ? " · no new data in 3+ days" : ""}`} />
       </div>
       <div className="row">
@@ -779,7 +785,11 @@ export function AccountPage({ id, o, version, run }: PageProps & { id: string })
       {!!d.holdings?.length && <Holdings d={{ holdings: d.holdings }} period={false} />}
       <section className="tx-card">
         <div className="tx-head">
-          <FoldHead title="Recent transactions" shut={isShut("account-recent")} onToggle={() => toggle("account-recent")} />
+          <FoldHead title={`${monthName} Transactions`} shut={isShut("account-recent")} onToggle={() => toggle("account-recent")}>
+            <a className="btn-outline" href={`#/transactions?account=${a.id}`}>
+              All transactions
+            </a>
+          </FoldHead>
         </div>
         {!isShut("account-recent") && (
         <>
@@ -788,7 +798,7 @@ export function AccountPage({ id, o, version, run }: PageProps & { id: string })
             {d.recent.map((t) => (
               <tr key={t.id} className={t.pending ? "is-pending" : undefined} onClick={() => setOpenId(t.id)}>
                 <td className="muted" style={{ width: 80 }}>
-                  {cap(shortDate(t.date))}
+                  {txnDate(t.date)}
                 </td>
                 <td>
                   <div className="merchant">
@@ -807,9 +817,14 @@ export function AccountPage({ id, o, version, run }: PageProps & { id: string })
             ))}
           </tbody>
         </table>
+        {d.more && (
+          <div className="empty">
+            Showing the latest {d.recent.length}. <a href={`#/transactions?account=${a.id}&from=${d.month.start}&to=${monthLast(d.month.key)}`}>See them all</a>
+          </div>
+        )}
         {d.recent.length === 0 && (
           <div className="empty">
-            No transactions in this account{a.is_manual && <>. <a href="/settings/import">Import a CSV file</a></>}
+            No transactions in {monthName}{a.is_manual && <>. <a href="/settings/import">Import a CSV file</a></>}
           </div>
         )}
         </>

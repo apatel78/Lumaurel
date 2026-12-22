@@ -452,6 +452,10 @@ export interface Apy {
 
 export interface AccountPage {
   last_sync_label: string
+  more: boolean
+  month: { key: string; label: string; current: boolean; start: string }
+  month_count: number
+  month_change_cents: Cents | null
   loan?: LoanTerms | null
   apy?: Apy | null
   holdings?: InvestHolding[]
@@ -556,7 +560,7 @@ export const api = {
   loans: () => get<LoansPage>("/api/v1/loans"),
 
   accounts: () => get<AccountsPage>("/api/v1/accounts"),
-  account: (id: string) => get<AccountPage>(`/api/v1/accounts/${id}`),
+  account: (id: string, month?: string) => get<AccountPage>(`/api/v1/accounts/${id}${month ? `?month=${month}` : ""}`),
   createAccount: (f: { name: string; institution: string; account_type: string; balance: string; date: string }) => post<Done>("/accounts", pairs(f)),
   updateAccount: (id: string, f: { display_name: string; account_type: string; hidden: boolean; include_in_spending: boolean }) =>
     post<Done>(`/accounts/${id}`, pairs({ ...f, hidden: f.hidden ? "1" : undefined, include_in_spending: f.include_in_spending ? "1" : undefined })),

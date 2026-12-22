@@ -2799,3 +2799,37 @@ async fn a_locked_demo_stays_demo_until_a_passkey_is_used(db: PgPool) {
     assert_eq!(a.post_json("/api/v1/demo/lock", serde_json::json!({ "required": true }), None).await.status, StatusCode::OK);
     assert!(a.get("/api/v1/transactions").await.body.contains("Zebra Secret"));
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn an_account_page_follows_the_month_you_pick(db: PgPool) {
+    use chrono::Datelike;
+    let a = signed_in_with_bank(db).await;
+    let acct = manual_account(&a, "checking", "Main").await;
+    let today = a.state.cfg.today();
+    let this = today.with_day(1).unwrap();
+    let last_end = this - chrono::Duration::days(1);
+    let last_start = last_end.with_day(1).unwrap();
+    for (d, cents) in [(last_start - chrono::Duration::days(1), 100_000), (last_end, 130_000), (today, 150_000), (this, 130_000)] {
+        sqlx::query("INSERT INTO balance_snapshots (account_id, as_of_date, balance_cents, source) VALUES ($1, $2, $3, 'test') ON CONFLICT DO NOTHING").bind(acct).bind(d).bind(cents).execute(&a.state.db).await.unwrap();
+    }
+    for (i, d) in [last_start, last_end, last_end, this].into_iter().enumerate() {
+        sqlx::query("INSERT INTO transactions (account_id, source_txn_id, posted_date, amount_cents, description_raw, payee_normalized, kind, source) VALUES ($1, $2, $3, -500, 'SHOP', 'shop', 'expense', 'test')")
+            .bind(acct).bind(format!("m{i}")).bind(d).execute(&a.state.db).await.unwrap();
+    }
+    let now = a.get_api(&format!("/api/v1/accounts/{acct}")).await;
+    assert_eq!(now["month_count"], 1);
+    assert_eq!(now["recent"].as_array().unwrap().len(), 1);
+    // Balance at the end of the month so far, against the end of last month.
+    assert_eq!(now["month_change_cents"], 20_000);
+    assert_eq!(now["month"]["current"], true);
+    let key = last_start.format("%Y-%m").to_string();
+    let before = a.get_api(&format!("/api/v1/accounts/{acct}?month={key}")).await;
+    assert_eq!(before["month_count"], 3);
+    assert_eq!(before["month_change_cents"], 30_000);
+    assert_eq!(before["month"]["current"], false);
+    // A month with no balances has no change; a future month falls back to this one.
+    let old = a.get_api(&format!("/api/v1/accounts/{acct}?month=2001-01")).await;
+    assert_eq!((old["month_count"].as_i64(), old["month_change_cents"].is_null()), (Some(0), true));
+    let future = a.get_api(&format!("/api/v1/accounts/{acct}?month=2099-01")).await;
+    assert_eq!(future["month"]["current"], true);
+}
