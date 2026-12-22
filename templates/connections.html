@@ -157,7 +157,7 @@
 
 <section class="card">
   <h2>{% if has_simplefin %}Reconnect SimpleFIN{% else %}Connect SimpleFIN{% endif %}</h2>
-  <p class="muted"><a href="https://beta-bridge.simplefin.org" rel="noreferrer" target="_blank">SimpleFIN Bridge</a> is a low-cost service that reads your banks for apps like this one; you sign in to your banks there, never here. In SimpleFIN Bridge, go to My Account → Apps → New Connection, create a setup token and paste it here.</p>
+  <p class="muted">To add an institution to SimpleFIN, do it on <a href="https://beta-bridge.simplefin.org" rel="noreferrer" target="_blank">SimpleFIN's website</a>, not here. Then go to My Account → Apps → New Connection, create a setup token and paste it below.</p>
   <form method="post" action="/settings/connections" class="stack">
     <textarea name="setup_token" rows="3" placeholder="aHR0cHM6Ly9..." required autocomplete="off" aria-label="SimpleFIN setup token"></textarea>
     <div><button class="btn primary" data-busy="Connecting…">Connect SimpleFIN</button></div>
@@ -167,7 +167,7 @@
 <section class="card">
   <h2>Add an institution with Plaid</h2>
   {% if plaid %}
-    <p class="muted">For institutions SimpleFIN can't reach: banks, cards, brokerages, HSAs and student loans. Plaid {{ plaid_env }}. Holdings and loan details come along wherever the institution offers them.</p>
+    <p class="muted">To add an institution to Plaid, simply click the button below. For institutions SimpleFIN can't reach or backfill data for.</p>
     <div data-plaid data-token-url="/settings/connections/plaid_link_token" data-done-url="/settings/connections/plaid_exchange">
       <div class="row">
         <button class="btn" data-plaid-open>Connect with Plaid</button>

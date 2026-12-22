@@ -258,8 +258,6 @@ input, select, textarea { background: var(--input-bg); color: var(--fg); border-
 .inst { border-top: 1px solid var(--border); }
 .inst > summary { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 44px; cursor: pointer; list-style: none; }
 .inst > summary::-webkit-details-marker { display: none; }
-.inst > summary::before { content: "›"; color: var(--muted-fg); transition: transform 150ms; }
-.inst[open] > summary::before { transform: rotate(90deg); }
 .inst > summary .inst-name { flex: 1; font-weight: 500; overflow-wrap: anywhere; }
 .inst[open] { padding-bottom: 12px; }
 .skip { position: absolute; left: -9999px; }
@@ -295,9 +293,17 @@ body.hide-dups-on .conn-accounts li.dup { display: none; }
 /* Cards on Connections that fold away: click the title */
 .collapsible > summary { display: flex; align-items: center; justify-content: space-between; gap: 12px; cursor: pointer; list-style: none; min-height: 32px; }
 .collapsible > summary::-webkit-details-marker { display: none; }
-.collapsible > summary h2 { display: flex; align-items: center; gap: 8px; margin: 0; }
-.collapsible > summary h2::before { content: "›"; color: var(--muted-fg); transition: transform 150ms; }
-.collapsible[open] > summary h2::before { transform: rotate(90deg); }
+.collapsible > summary h2 { display: flex; align-items: center; gap: 12px; margin: 0; }
+/* The fold button: the same bordered chevron the React app uses on its cards (pointing down open, right shut). */
+.collapsible > summary h2::before, .inst > summary::before, .conn-accounts > summary::before {
+  content: ""; width: 28px; height: 28px; flex: none; box-sizing: border-box; border: 1px solid var(--border); border-radius: 8px;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 14 14' fill='none' stroke='%238b8f97' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 5.25 7 9l4-3.75'/%3E%3C/svg%3E") center / 14px no-repeat;
+  transform: rotate(-90deg); transition: transform 150ms;
+}
+.collapsible[open] > summary h2::before, .inst[open] > summary::before, .conn-accounts[open] > summary::before { transform: none; }
+.collapsible > summary h2:hover::before, .inst > summary:hover::before, .conn-accounts > summary:hover::before { border-color: var(--muted-fg); }
+.conn-accounts > summary { display: flex; align-items: center; gap: 12px; list-style: none; }
+.conn-accounts > summary::-webkit-details-marker { display: none; }
 .collapsible[open] > summary { margin-bottom: 8px; }
 
 /* Recent syncs */

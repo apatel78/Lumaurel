@@ -113,7 +113,6 @@ struct ConnectionsPage {
     plaid_last: String,
     has_simplefin: bool,
     plaid: bool,
-    plaid_env: String,
     runs: Vec<RunView>,
     institutions: Vec<InstitutionCoverage>,
     verified: usize,
@@ -297,7 +296,6 @@ pub async fn connections_page(State(st): State<AppState>, ctx: Ctx) -> Res {
         plaid_links,
         connections,
         plaid: st.cfg.plaid_configured(),
-        plaid_env: st.cfg.plaid_env.clone(),
         runs,
     })
 }
