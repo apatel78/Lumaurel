@@ -2893,3 +2893,201 @@ async fn a_duplicate_lends_the_counted_copy_its_cost_basis(db: PgPool) {
     assert_eq!(cost(sec).await, Some(150_000), "same position and share count: the cost comes across");
     assert_eq!(cost(other).await, None, "a different share count is not the same position");
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn you_can_enter_what_a_holding_cost_when_no_source_says(db: PgPool) {
+    let a = signed_in_with_bank(db).await;
+    let (account, coin): (Uuid, i64) = {
+        let id: Uuid = sqlx::query_scalar("SELECT id FROM accounts WHERE account_type = 'brokerage' LIMIT 1").fetch_one(&a.state.db).await.unwrap();
+        let mut ids = vec![];
+        for (key, name, kind) in [("t:eth", "Ethereum", "crypto"), ("t:usd", "U S Dollar", "cash"), ("t:known", "Known", "stock")] {
+            ids.push(sqlx::query_scalar::<_, i64>("INSERT INTO securities (source_key, name, security_type) VALUES ($1, $2, $3) RETURNING id").bind(key).bind(name).bind(kind).fetch_one(&a.state.db).await.unwrap());
+        }
+        sqlx::query("DELETE FROM holding_snapshots WHERE account_id = $1").bind(id).execute(&a.state.db).await.unwrap();
+        for (sec, cost) in [(ids[0], None), (ids[1], None), (ids[2], Some(900i64))] {
+            sqlx::query("INSERT INTO holding_snapshots (account_id, security_id, as_of_date, quantity, market_value_cents, cost_basis_cents, source) VALUES ($1, $2, current_date, 2, 10000, $3, 'plaid')")
+                .bind(id).bind(sec).bind(cost).execute(&a.state.db).await.unwrap();
+        }
+        for other in [ids[1], ids[2]] {
+            let r = a.post_api(&format!("/accounts/{id}/cost"), &[("security_id", other.to_string()), ("cost", "5".into())]).await;
+            assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY, "cash, or a cost the institution sends");
+        }
+        (id, ids[0])
+    };
+    let url = format!("/accounts/{account}/cost");
+    let page = || async {
+        let d = a.get_api(&format!("/api/v1/accounts/{account}")).await;
+        let h = d["holdings"].as_array().unwrap().iter().find(|h| h["id"] == coin).unwrap().clone();
+        (h["cost_basis_cents"].as_i64(), h["cost_from"].as_str().map(String::from))
+    };
+    assert_eq!(a.post_api(&url, &[("security_id", coin.to_string()), ("cost", "lots".into())]).await.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(page().await, (None, None));
+    assert_eq!(a.post_api(&url, &[("security_id", coin.to_string()), ("cost", "$75.50".into())]).await.status, StatusCode::OK);
+    assert_eq!(page().await, (Some(7_550), Some("yours".into())));
+    // Half of it sold: half the cost.
+    sqlx::query("UPDATE holding_snapshots SET quantity = 1 WHERE security_id = $1").bind(coin).execute(&a.state.db).await.unwrap();
+    assert_eq!(page().await.0, Some(3_775));
+    assert_eq!(a.post_api(&url, &[("security_id", coin.to_string()), ("cost", "".into())]).await.status, StatusCode::OK);
+    assert_eq!(page().await, (None, None));
+
+    let inv = a.get_api("/api/v1/investments?p=1M").await;
+    let row = inv["accounts"].as_array().unwrap().iter().find(|x| x["id"] == account.to_string()).unwrap().clone();
+    assert_eq!(row["cash_cents"], 10_000, "cash sitting in the account");
+}
+
+// ---- Reviewing by merchant, trades, dates, trip ideas --------------------------
+
+/// An account and a way to add transactions to it.
+async fn plain_account(a: &App, name: &str, kind: &str) -> Uuid {
+    sqlx::query_scalar("INSERT INTO accounts (source_account_id, institution, source_name, account_type, include_in_spending) VALUES ($1, 'Test', $1, $2, $2 NOT IN ('brokerage', 'retirement', 'loan')) RETURNING id")
+        .bind(name)
+        .bind(kind)
+        .fetch_one(&a.state.db)
+        .await
+        .unwrap()
+}
+
+async fn plain_txn(a: &App, account: Uuid, days_ago: i64, cents: i64, payee: &str, kind: &str) -> Uuid {
+    sqlx::query_scalar(
+        "INSERT INTO transactions (account_id, source, source_txn_id, posted_date, amount_cents, description_raw, payee_normalized, kind)
+         VALUES ($1, 'manual', gen_random_uuid()::text, $2, $3, $4, $4, $5) RETURNING id",
+    )
+    .bind(account)
+    .bind(a.state.cfg.today() - chrono::Duration::days(days_ago))
+    .bind(cents)
+    .bind(payee)
+    .bind(kind)
+    .fetch_one(&a.state.db)
+    .await
+    .unwrap()
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn review_groups_by_merchant_and_changes_nothing_until_you_save(db: PgPool) {
+    let mut a = app(db);
+    a.sign_in().await;
+    let card = plain_account(&a, "Card", "credit_card").await;
+    for d in [1, 2, 3] {
+        plain_txn(&a, card, d, -1_000, "CORNER SHOP", "expense").await;
+    }
+    plain_txn(&a, card, 4, -13_900, "ODD CHARGE", "expense").await;
+    let subs = a.category_id("Subscriptions").await;
+    let next = (a.state.cfg.today() + chrono::Duration::days(361)).to_string();
+    a.post_api("/api/v1/recurring", &[("name", "Prime".into()), ("amount", "139.00".into()), ("direction", "out".into()), ("cadence", "yearly".into()), ("next_date", next), ("category_id", subs.to_string())]).await;
+
+    let g = a.get_api("/api/v1/review").await["groups"].clone();
+    assert_eq!((g[0]["payee"].as_str(), g[0]["count"].as_i64(), g[0]["total_cents"].as_i64()), (Some("CORNER SHOP"), Some(3), Some(-3_000)), "{g}");
+    assert!(g[0]["suggestion"].is_null());
+    assert_eq!(g[1]["suggestion"], json!({ "category_id": subs, "from": "Prime" }));
+    assert_eq!(a.scalar::<i64>("SELECT count(*) FROM transactions WHERE category_id IS NOT NULL").await, 0, "looking changes nothing");
+
+    // Saved for two of the three, with a rule for new ones; undo takes back both.
+    let groceries = a.category_id("Groceries").await;
+    let mut pairs: Vec<(&str, String)> = g[0]["rows"].as_array().unwrap()[..2].iter().map(|r| ("ids", r["id"].as_str().unwrap().to_string())).collect();
+    pairs.extend([("category_id", groceries.to_string()), ("always", "1".into())]);
+    let rules = "SELECT count(*) FROM category_rules WHERE pattern = 'CORNER SHOP'";
+    assert_eq!(a.post_api("/transactions/bulk_category", &pairs).await.status, StatusCode::OK);
+    assert_eq!((a.scalar::<i64>("SELECT count(*) FROM transactions WHERE category_id IS NOT NULL").await, a.scalar::<i64>(rules).await), (2, 1), "the one left out stays as it was");
+    assert_eq!(a.post_api("/transactions/bulk_undo", &[]).await.status, StatusCode::OK);
+    assert_eq!((a.scalar::<i64>("SELECT count(*) FROM transactions WHERE category_id IS NOT NULL").await, a.scalar::<i64>(rules).await), (0, 0));
+    // Without "Also new ones" there is no rule.
+    pairs.pop();
+    pairs.push(("always", "0".into()));
+    a.post_api("/transactions/bulk_category", &pairs).await;
+    assert_eq!(a.scalar::<i64>(rules).await, 0);
+    // Nor does the next sync file the one left out.
+    let mut conn = a.state.db.acquire().await.unwrap();
+    lumaurel::categorize::classifier::classify_range(&mut conn, None, None).await.unwrap();
+    assert_eq!(a.scalar::<i64>("SELECT count(*) FROM transactions WHERE payee_normalized = 'CORNER SHOP' AND category_id IS NULL").await, 1);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn trades_can_be_hidden_and_dates_narrow_the_list(db: PgPool) {
+    let mut a = app(db);
+    a.sign_in().await;
+    let card = plain_account(&a, "Card", "credit_card").await;
+    let broker = plain_account(&a, "Broker", "brokerage").await;
+    plain_txn(&a, card, 1, -500, "CAFE", "expense").await;
+    plain_txn(&a, card, 40, -700, "OLD CAFE", "expense").await;
+    plain_txn(&a, broker, 1, -9_000, "VERIZON", "investment").await;
+    let names = async |q: &str| -> Vec<String> {
+        a.get_api(&format!("/api/v1/transactions{q}")).await["rows"].as_array().unwrap().iter().map(|t| t["description"].as_str().unwrap().to_string()).collect()
+    };
+    assert_eq!(names("").await.len(), 3);
+    assert_eq!(names("?trades=hide").await, ["CAFE", "OLD CAFE"]);
+    assert_eq!(names("?kind=investment").await, ["VERIZON"]);
+    let from = a.state.cfg.today() - chrono::Duration::days(10);
+    assert_eq!(names(&format!("?trades=hide&from={from}")).await, ["CAFE"]);
+    assert_eq!(names(&format!("?to={from}")).await, ["OLD CAFE"]);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn money_inside_a_retirement_account_is_not_income(db: PgPool) {
+    let mut a = app(db);
+    a.sign_in().await;
+    let bank = plain_account(&a, "Bank", "checking").await;
+    let ira = plain_account(&a, "IRA", "retirement").await;
+    plain_txn(&a, bank, 0, 200_000, "ACME PAYROLL", "income").await;
+    plain_txn(&a, ira, 0, 323_756, "IRA MATCH", "income").await;
+    assert_eq!(month_income(&a, &a.state.cfg.today().format("%Y-%m").to_string()).await, 200_000);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_stay_is_offered_as_a_trip_until_dismissed(db: PgPool) {
+    let mut a = app(db);
+    a.sign_in().await;
+    let card = plain_account(&a, "Card", "credit_card").await;
+    let first = plain_txn(&a, card, 20, -10_000, "HOLIDAY INN", "expense").await;
+    plain_txn(&a, card, 18, -5_000, "HOLIDAY INN", "expense").await;
+    let s = a.get_api("/api/v1/trips").await["suggestions"].clone();
+    assert_eq!((s.as_array().unwrap().len(), s[0]["total_cents"].as_i64()), (1, Some(15_000)), "{s}");
+    assert_eq!(a.scalar::<i64>("SELECT count(*) FROM trips").await, 0);
+    assert_eq!(a.post_api("/api/v1/trips/dismiss", &[("key", first.to_string())]).await.status, StatusCode::OK);
+    assert_eq!(a.get_api("/api/v1/trips").await["suggestions"], json!([]));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn stored_trades_transfers_and_savings_accounts_are_put_right_once(db: PgPool) {
+    let mut a = app(db);
+    a.sign_in().await;
+    let broker = plain_account(&a, "Broker", "brokerage").await;
+    let bank = plain_account(&a, "Bank", "checking").await;
+    let hysa = plain_account(&a, "Cash", "hysa").await;
+    sqlx::query("UPDATE accounts SET type_locked = true, include_in_spending = false WHERE id = $1").bind(hysa).execute(&a.state.db).await.unwrap();
+    let fuel = a.category_id("Transportation").await;
+    let trade = plain_txn(&a, broker, 1, -65_025, "buy 1 shares of Vanguard S&P 500 ETF for $650.25 each", "expense").await;
+    let mine = plain_txn(&a, broker, 1, -65_025, "buy 2 shares of Vanguard S&P 500 ETF for $650.25 each", "expense").await;
+    let sent = plain_txn(&a, bank, 1, -5_000, "ROBINHOOD DEBITS", "expense").await;
+    let coffee = plain_txn(&a, bank, 1, -500, "CAFE", "expense").await;
+    sqlx::query("UPDATE transactions SET category_id = $1, category_locked = (id = $3) WHERE id IN ($2, $3)").bind(fuel).bind(trade).bind(mine).execute(&a.state.db).await.unwrap();
+    sqlx::raw_sql(include_str!("../migrations/0025_trades_and_spending.sql")).execute(&a.state.db).await.unwrap();
+    // A buy matched to an unrelated deposit of the same amount.
+    let transfer = a.category_id("Transfer").await;
+    let bought = plain_txn(&a, broker, 1, -100_000, "buy 2 shares of VTI for $500 each", "transfer").await;
+    let paid = plain_txn(&a, bank, 2, 100_000, "Coinbase Inc.", "transfer").await;
+    sqlx::query("UPDATE transactions SET category_id = $1, transfer_group_id = $2 WHERE id IN ($2, $3)").bind(transfer).bind(bought).bind(paid).execute(&a.state.db).await.unwrap();
+    let sql = include_str!("../migrations/0026_review_saves_and_trade_pairs.sql");
+    sqlx::raw_sql(&format!("BEGIN; {} COMMIT;", &sql[sql.find("-- A buy").unwrap()..])).execute(&a.state.db).await.unwrap();
+    let mut conn = a.state.db.acquire().await.unwrap();
+    lumaurel::categorize::classifier::classify_range(&mut conn, None, None).await.unwrap();
+    let state = async |id: Uuid| -> (Option<i64>, String) { sqlx::query_as("SELECT category_id, kind FROM transactions WHERE id = $1").bind(id).fetch_one(&a.state.db).await.unwrap() };
+    assert_eq!(state(trade).await, (None, "investment".into()));
+    assert_eq!(state(mine).await, (Some(fuel), "expense".into()), "one you filed yourself");
+    assert_eq!((state(bought).await, state(paid).await.1), ((None, "investment".into()), "transfer".into()));
+    assert_eq!(a.scalar::<i64>("SELECT count(*) FROM transactions WHERE transfer_group_id IS NOT NULL").await, 0);
+    assert_eq!(state(sent).await.1, "transfer");
+    assert_eq!(state(coffee).await.1, "expense");
+    assert!(a.scalar::<bool>("SELECT include_in_spending FROM accounts WHERE source_name = 'Cash'").await);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_brokerage_changed_to_savings_starts_counting(db: PgPool) {
+    let mut a = app(db);
+    a.sign_in().await;
+    let id = plain_account(&a, "Wealthfront", "brokerage").await;
+    let counts = "SELECT include_in_spending FROM accounts WHERE source_name = 'Wealthfront'";
+    assert!(!a.scalar::<bool>(counts).await);
+    let r = a.post_json("/api/v1/accounts/arrange", json!({ "accounts": [{ "id": id, "name": "Wealthfront", "account_type": "hysa" }] }), None).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert!(a.scalar::<bool>(counts).await);
+}

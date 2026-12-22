@@ -168,7 +168,10 @@ pub fn rule_matches(r: &Rule, t: &Txn, regexes: &HashMap<i64, Option<Regex>>) ->
 pub fn find_transfer_pairs(txns: &[Txn], is_transfer_category: &dyn Fn(Option<i64>) -> bool, kept: &dyn Fn(&Txn) -> bool) -> Vec<(Uuid, Uuid)> {
     let eligible: Vec<&Txn> = txns
         .iter()
-        .filter(|t| t.amount_cents != 0 && !t.has_splits && (!kept(t) || is_transfer_category(t.category_id)))
+        .filter(|t| t.amount_cents != 0 && !t.has_splits)
+        // A trade only happens to cost what some deposit was; it isn't where that money went.
+        .filter(|t| !(is_in(&INVEST, &t.account_type) && defaults::TRADE.is_match(&t.description_raw.to_uppercase())))
+        .filter(|t| !kept(t) || is_transfer_category(t.category_id))
         .collect();
     let mut ins: HashMap<i64, Vec<&Txn>> = HashMap::new();
     for t in eligible.iter().filter(|t| t.amount_cents > 0) {
@@ -230,7 +233,7 @@ pub fn derive_kind(cat: Option<&CategoryInfo>, amount_cents: i64, account_type: 
     }
     // An HSA also pays medical bills, so money out is spending unless it buys a fund.
     // Money in is a contribution or a trade (interest gets its own category first).
-    if is_in(&INVEST, account_type) && (account_type != "hsa" || amount_cents > 0 || defaults::SECURITY.is_match(&description.to_uppercase())) {
+    if is_in(&INVEST, account_type) && (account_type != "hsa" || amount_cents > 0 || defaults::SECURITY.is_match(&description.to_uppercase()) || defaults::TRADE.is_match(&description.to_uppercase())) {
         return "investment".into();
     }
     if amount_cents > 0 { "income" } else { "expense" }.into()
@@ -261,6 +264,13 @@ pub fn categorize(t: &Txn, ctx: &Context) -> Pick {
         } else if defaults::PAYROLL.is_match(&text) && is_in(&CASH, &t.account_type) {
             key = Some("paycheck");
         }
+    }
+    // A trade is named after what was bought, not where: Verizon stock isn't a phone bill.
+    if key.is_none() && is_in(&INVEST, &t.account_type) && defaults::TRADE.is_match(&t.description_raw.to_uppercase()) {
+        return Pick { category_id: None, via: "none", rule_id: None };
+    }
+    if key.is_none() && is_in(&CASH, &t.account_type) && defaults::BROKERS.is_match(&t.description_raw.to_uppercase()) {
+        key = Some("transfer");
     }
     // Card refunds keep the merchant's expense category.
     let key = key.or_else(|| defaults::keyword_category(&text));

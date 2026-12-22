@@ -5,6 +5,7 @@ pub mod api;
 pub mod api_pages;
 pub mod api_v1;
 pub mod organize;
+pub mod review;
 pub mod auth;
 pub mod core;
 pub mod coverage;
@@ -85,6 +86,7 @@ fn owner_routes() -> Router<AppState> {
         .route("/accounts/{id}/delete", post(accounts::delete))
         .route("/accounts/{id}/loan", post(accounts::loan_terms))
         .route("/accounts/{id}/apy", post(accounts::set_apy))
+        .route("/accounts/{id}/cost", post(accounts::set_cost))
         .route("/accounts/duplicate/add", post(accounts::mark_duplicate))
         .route("/accounts/{id}/duplicate/swap", post(accounts::use_this_copy))
         .route("/accounts/{id}/duplicate/separate", post(accounts::not_a_duplicate))
@@ -146,6 +148,8 @@ fn owner_routes() -> Router<AppState> {
         .route("/api/v1/transactions/{id}/splits", get(transactions::splits))
         .route("/api/v1/transactions/{id}/rename", post(organize::rename))
         .route("/api/v1/trips", get(organize::trips).post(organize::create_trip))
+        .route("/api/v1/review", get(review::groups))
+        .route("/api/v1/trips/dismiss", post(organize::dismiss_trip))
         .route("/api/v1/trips/remove", post(organize::remove_from_trip))
         .route("/api/v1/trips/{id}", get(organize::trip).post(organize::update_trip))
         .route("/api/v1/trips/{id}/add", post(organize::add_to_trip))

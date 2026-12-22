@@ -53,6 +53,15 @@ export const compact = (cents: number) => {
   if (Math.abs(v) >= 1000) return `$${(v / 1000).toFixed(1)}K`
   return `$${Math.round(v)}`
 }
+/** Axis labels, all with the same number of decimals and enough of them to tell the lines apart: 1.5K 2.0K, or 1,102 1,104. */
+export const tickLabels = (ticks: number[]) => {
+  const top = Math.max(...ticks.map(Math.abs)) / 100
+  const [unit, suffix] = top >= 1_000_000 ? [1_000_000, "M"] : top >= 1000 ? [1000, "K"] : [1, ""]
+  const decimals = (u: number) => [0, 1, 2, 3, 4].find((n) => ticks.every((t) => Math.abs((t / 100 / u) * 10 ** n - Math.round((t / 100 / u) * 10 ** n)) < 1e-6)) ?? 4
+  const text = (n: number, u: number, s: string) => ticks.map((t) => (t / 100 / u).toLocaleString("en-US", { minimumFractionDigits: n, maximumFractionDigits: n }) + s)
+  // Past two decimals of a thousand, whole dollars are easier to read.
+  return unit === 1000 && decimals(unit) > 2 ? text(Math.min(2, decimals(1)), 1, "") : text(unit === 1 ? Math.min(2, decimals(1)) : decimals(unit), unit, suffix)
+}
 export const pct = (r: number) => `${r >= 0 ? "+" : "−"}${Math.abs(r * 100).toFixed(1)}%`
 export const price = money
 export const shares = (n: number) => n.toLocaleString("en-US", { maximumFractionDigits: 4 })

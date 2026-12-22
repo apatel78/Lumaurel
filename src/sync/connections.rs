@@ -63,7 +63,36 @@ pub async fn remove(db: &PgPool, cfg: &Config, http: &dyn Http, id: Uuid) -> Res
             }
     }
     sqlx::query("DELETE FROM connections WHERE id = $1").bind(id).execute(db).await.map_err(|e| e.to_string())?;
-    Ok(())
+    clear_leftovers(db).await.map_err(|e| e.to_string())
+}
+
+/// Removes what a deleted connection leaves behind when there's nothing in it: hidden duplicates with no
+/// transactions, holdings or anything of yours. The account that counts keeps the balances it had from them.
+pub async fn clear_leftovers(db: &PgPool) -> sqlx::Result<()> {
+    let mut tx = db.begin().await?;
+    let empty: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT a.id FROM accounts a
+         WHERE a.connection_id IS NULL AND NOT a.is_manual AND a.duplicate_of IS NOT NULL
+           AND NOT EXISTS (SELECT 1 FROM transactions t WHERE t.account_id = a.id OR t.merged_from = a.id)
+           AND NOT EXISTS (SELECT 1 FROM holding_snapshots h WHERE h.account_id = a.id)
+           AND NOT EXISTS (SELECT 1 FROM holding_costs c WHERE c.account_id = a.id)
+           AND NOT EXISTS (SELECT 1 FROM csv_imports i WHERE i.account_id = a.id)
+           AND NOT EXISTS (SELECT 1 FROM recurring r WHERE a.id IN (r.interest_account_id, r.loan_account_id))
+           AND NOT EXISTS (SELECT 1 FROM accounts d WHERE d.duplicate_of = a.id)
+         FOR UPDATE",
+    )
+    .fetch_all(&mut *tx)
+    .await?;
+    if !empty.is_empty() {
+        // Copied days would go with the account they came from; make them the counted account's own.
+        sqlx::query("UPDATE balance_snapshots SET merged_from = NULL, source = regexp_replace(source, '^merged:', '') WHERE merged_from = ANY($1)")
+            .bind(&empty)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("DELETE FROM accounts WHERE id = ANY($1)").bind(&empty).execute(&mut *tx).await?;
+        tracing::info!("Removed {} empty account(s) left by a deleted connection", empty.len());
+    }
+    tx.commit().await
 }
 
 pub fn read_item(cfg: &Config, secret_encrypted: &str) -> Result<Item, String> {

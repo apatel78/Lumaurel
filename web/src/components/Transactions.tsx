@@ -1,3 +1,4 @@
+import { ReviewByMerchant } from "./ReviewByMerchant"
 import { useEffect, useMemo, useRef, useState } from "react"
 import { CategoryMark, categoryLabel } from "./CategoryMark"
 import { api, type Account, type Category, type Trip, type Txn, type TxnPage } from "../api"
@@ -5,7 +6,7 @@ import { money, signed, txnDate } from "../format"
 import { TxnPanel } from "./TxnPanel"
 import { PendingTag } from "./Bits"
 
-type Show = "all" | "review" | "pending"
+type Show = "all" | "review" | "pending" | "trades"
 
 interface Props {
   accounts: Account[]
@@ -22,6 +23,8 @@ interface Props {
 export function CategoryPill({ t, cats }: { t: Txn; cats: Category[] }) {
   const cat = cats.find((c) => c.id === t.category_id)
   if (t.split_count > 0) return <span className="pill">Split · {t.split_count}</span>
+  // A buy or sell isn't spending, so it has no category to miss.
+  if (!cat && t.kind === "investment" && !t.needs_review) return null
   if (!cat) return <span className="pill-empty">{t.needs_review ? "Choose category" : "No category"}</span>
   return (
     <span className="pill">
@@ -52,12 +55,58 @@ export function CategorySelect({ cats, value, onChange, label, placeholder = "Ch
   )
 }
 
+type When = { key: string; from?: string; to?: string }
+
+const iso = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`
+
+/** The first and last day a date choice means. */
+export function datesOf(w: When, now = new Date()): { from?: string; to?: string } {
+  const [y, m, d] = [now.getFullYear(), now.getMonth(), now.getDate()]
+  switch (w.key) {
+    case "month": return { from: iso(new Date(y, m, 1)) }
+    case "last": return { from: iso(new Date(y, m - 1, 1)), to: iso(new Date(y, m, 0)) }
+    case "90": return { from: iso(new Date(y, m, d - 89)) }
+    case "year": return { from: iso(new Date(y, 0, 1)) }
+    case "custom": return { from: w.from || undefined, to: w.to || undefined }
+    default: return {}
+  }
+}
+
+function DateFilter({ value, onChange }: { value: When; onChange: (w: When) => void }) {
+  return (
+    <>
+      <select className="select" aria-label="Dates" value={value.key} onChange={(e) => onChange({ ...value, key: e.target.value })}>
+        <option value="">Any date</option>
+        <option value="month">This month</option>
+        <option value="last">Last month</option>
+        <option value="90">Last 90 days</option>
+        <option value="year">This year</option>
+        <option value="custom">Custom…</option>
+      </select>
+      {value.key === "custom" && (
+        <span className="date-range">
+          <input className="input" type="date" aria-label="From" max={value.to} value={value.from ?? ""} onChange={(e) => onChange({ ...value, from: e.target.value })} />
+          <span className="muted">to</span>
+          <input className="input" type="date" aria-label="To" min={value.from} value={value.to ?? ""} onChange={(e) => onChange({ ...value, to: e.target.value })} />
+        </span>
+      )}
+    </>
+  )
+}
+
 export function Transactions({ accounts, categories, uncategorized, query, version, onChanged, full }: Props) {
   // #/transactions?account=…&category=none links open the list already filtered.
   const initial = full ? new URLSearchParams(location.hash.split("?")[1] ?? "") : new URLSearchParams()
   const [show, setShow] = useState<Show>(initial.get("category") === "none" ? "review" : "all")
   const [category, setCategory] = useState(initial.get("category") === "none" ? "" : (initial.get("category") ?? ""))
   const [account, setAccount] = useState(initial.get("account") ?? "")
+  const [when, setWhen] = useState<When>({ key: "" })
+  // To review, on the full page: a merchant at a time, or one by one.
+  const [byMerchant, setByMerchant] = useState(true)
+  const merchants = !!full && show === "review" && byMerchant && !query.trim() && !account && !when.key
+  // Buys and sells would bury your spending, so they stay under Trades unless you're looking for them.
+  const investing = ["investments", "hsa"].includes(accounts.find((a) => a.id === account)?.group ?? "")
+  const hideTrades = show === "all" && !investing && !query.trim()
   const [pages, setPages] = useState(1)
   const [rows, setRows] = useState<Txn[] | null>(null)
   const [meta, setMeta] = useState<Omit<TxnPage, "rows"> | null>(null)
@@ -74,8 +123,11 @@ export function Transactions({ accounts, categories, uncategorized, query, versi
       category: show === "review" ? "none" : category || undefined,
       status: show === "pending" ? "pending" : undefined,
       account: account || undefined,
+      kind: show === "trades" ? "investment" : undefined,
+      trades: hideTrades ? "hide" : undefined,
+      ...datesOf(when),
     }),
-    [query, show, category, account],
+    [query, show, category, account, hideTrades, when],
   )
 
   useEffect(() => setPages(1), [params])
@@ -163,7 +215,7 @@ export function Transactions({ accounts, categories, uncategorized, query, versi
         <div>
           <h2>{full && meta ? `${meta.count.toLocaleString()} transaction${meta.count === 1 ? "" : "s"}` : "Transactions"}</h2>
           <div className="seg" role="group" aria-label="Show">
-            <button aria-pressed={show === "all"} onClick={() => setShow("all")}>
+            <button aria-pressed={show === "all"} title={hideTrades ? "Everything except trades" : undefined} onClick={() => setShow("all")}>
               All
             </button>
             <button aria-pressed={show === "review"} onClick={() => setShow("review")}>
@@ -171,6 +223,9 @@ export function Transactions({ accounts, categories, uncategorized, query, versi
             </button>
             <button aria-pressed={show === "pending"} onClick={() => setShow("pending")}>
               Pending
+            </button>
+            <button aria-pressed={show === "trades"} title="Buys, sells and money moved inside investment accounts" onClick={() => setShow("trades")}>
+              Trades
             </button>
           </div>
         </div>
@@ -228,6 +283,7 @@ export function Transactions({ accounts, categories, uncategorized, query, versi
             </>
           ) : (
             <>
+              <DateFilter value={when} onChange={setWhen} />
               <select className="select" aria-label="Category" value={category} disabled={show === "review"} onChange={(e) => setCategory(e.target.value)}>
                 <option value="">All categories</option>
                 <option value="none">Uncategorized</option>
@@ -260,6 +316,30 @@ export function Transactions({ accounts, categories, uncategorized, query, versi
           )}
         </div>
       </div>
+      {full && show === "review" && !query.trim() && !account && !when.key && (
+        <div className="review-mode">
+          <div className="seg" role="group" aria-label="Review">
+            <button aria-pressed={byMerchant} onClick={() => setByMerchant(true)}>
+              By merchant
+            </button>
+            <button aria-pressed={!byMerchant} onClick={() => setByMerchant(false)}>
+              One by one
+            </button>
+          </div>
+          {byMerchant && <span className="muted">Pick a category for a merchant, then Save. Open one to leave some out</span>}
+        </div>
+      )}
+      {merchants ? (
+        <ReviewByMerchant
+          cats={categories}
+          version={`${version}-${reload}`}
+          onSave={async (picked, c, always) => {
+            const ok = await run(api.bulkCategory(picked, c, always))
+            if (ok) setCanUndo(true)
+            return ok
+          }}
+        />
+      ) : (
       <div className="tx-scroll">
         <table className="tx tx-list">
           <thead>
@@ -311,7 +391,8 @@ export function Transactions({ accounts, categories, uncategorized, query, versi
         {rows && shown.length === 0 && <div className="empty">{show === "review" ? "Nothing to review" : "No transactions match"}</div>}
         {!rows && !error && <div className="empty">Loading…</div>}
       </div>
-      {meta && (full ? meta.more : meta.count > shown.length) && (
+      )}
+      {!merchants && meta && (full ? meta.more : meta.count > shown.length) && (
         <div className="tx-foot">
           <span>
             Showing {shown.length} of {meta.count.toLocaleString()}

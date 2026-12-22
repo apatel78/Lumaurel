@@ -6,6 +6,7 @@ import type { Account, Txn } from "../api"
 import { MonthBars, MonthSwitch } from "../components/Bits"
 import { CategoryPill } from "../components/Transactions"
 import { Sidebar } from "../components/Sidebar"
+import { Grip, SortableList } from "../components/Sortable"
 import { owedAcross } from "../components/Cards"
 import { limitsLeft } from "../pages/Spending"
 import { setDemo } from "../format"
@@ -74,6 +75,12 @@ describe("CategoryPill", () => {
     render(<CategoryPill t={txn({})} cats={cats} />)
     expect(el.textContent).toBe("Choose category")
   })
+  it("says nothing about a trade, which has no category to miss", () => {
+    render(<CategoryPill t={txn({ kind: "investment", needs_review: false })} cats={cats} />)
+    expect(el.textContent).toBe("")
+    render(<CategoryPill t={txn({ kind: "expense", needs_review: false })} cats={cats} />)
+    expect(el.textContent).toBe("No category")
+  })
   it("shows the category, or the split", () => {
     render(<CategoryPill t={txn({ category_id: 1, needs_review: false })} cats={cats} />)
     expect(el.textContent).toBe("Housing")
@@ -89,7 +96,47 @@ describe("CategoryPill", () => {
   })
 })
 
+describe("SortableList", () => {
+  it("moves a row with the arrow keys on its handle, within the list", () => {
+    let order = ["a", "b", "c"]
+    const draw = () =>
+      render(
+        <SortableList items={order.map((id) => ({ id }))} label={(x) => x.id} onOrder={(next) => (order = next.map((x) => x.id))}>
+          {(x, grip) => (
+            <li key={x.id}>
+              <Grip {...grip} />
+              {x.id}
+            </li>
+          )}
+        </SortableList>,
+      )
+    const press = (name: string, key: string) => {
+      draw()
+      act(() => void el.querySelector(`[aria-label="Move ${name}"]`)!.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true })))
+    }
+    press("a", "ArrowDown")
+    expect(order).toEqual(["b", "a", "c"])
+    press("b", "ArrowUp")
+    expect(order).toEqual(["b", "a", "c"])
+    press("c", "ArrowUp")
+    expect(order).toEqual(["b", "c", "a"])
+  })
+})
+
 describe("Sidebar", () => {
+  it("names the accounts that need attention and links to them", () => {
+    const acct = (id: string, stale: boolean) => ({ id, name: `Acct ${id}`, institution: "Bank", group: "cash" as const, group_label: "", type_label: "", balance_cents: 1, stale })
+    const draw = (stale: number) =>
+      render(<Sidebar page="" accounts={[acct("ok", false), ...Array.from({ length: stale }, (_, i) => acct(String(i), true))]} uncategorized={0} lastSync="today" syncing={false} onSync={() => {}} demo={false} onToggleDemo={() => {}} />)
+    draw(1)
+    expect(el.querySelector(".attention")!.textContent).toContain("No new data in 3+ days:Acct 0")
+    expect(el.querySelector(".attention a")!.getAttribute("href")).toBe("#/accounts/0")
+    draw(5)
+    expect(el.querySelectorAll(".attention a").length).toBe(3)
+    expect(el.querySelector(".attention")!.textContent).toContain("and 3 more")
+    draw(0)
+    expect(el.querySelector(".attention")).toBeNull()
+  })
   const links = (base?: string) => {
     render(<Sidebar page="settings" accounts={[]} uncategorized={0} lastSync="today" syncing={false} onSync={() => {}} demo={false} onToggleDemo={() => {}} base={base} />)
     return [...el.querySelectorAll<HTMLAnchorElement>("a.nv")].map((a) => a.getAttribute("href"))

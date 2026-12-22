@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react"
-import { compact, money, parseDate } from "../format"
+import { money, parseDate, tickLabels } from "../format"
 
 type Point = [string, number]
 
@@ -69,7 +69,7 @@ export function AreaChart({ points, label }: { points: Point[]; label: string })
       }
     })
     const every = Math.ceil(marks.length / Math.max(3, Math.min(12, Math.floor(W / 55))))
-    return { ticks, x, y, line, area, marks: marks.filter((_, k) => k % every === 0) }
+    return { ticks, labels: tickLabels(ticks), x, y, line, area, marks: marks.filter((_, k) => k % every === 0) }
   }, [points, W])
 
   if (!g) return <div className="empty">Not enough history yet</div>
@@ -114,9 +114,9 @@ export function AreaChart({ points, label }: { points: Point[]; label: string })
         ))}
       </g>
       <g fontSize="12" style={{ fill: "var(--muted)" }} textAnchor="end">
-        {g.ticks.map((t) => (
+        {g.ticks.map((t, i) => (
           <text key={t} x={PAD.l - 8} y={g.y(t) + 4}>
-            {compact(t).replace("$", "")}
+            {g.labels[i]}
           </text>
         ))}
       </g>

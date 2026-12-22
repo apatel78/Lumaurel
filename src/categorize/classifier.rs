@@ -51,7 +51,7 @@ pub async fn load_context(db: &mut PgConnection) -> sqlx::Result<Context> {
     let memory: Vec<(String, i64)> = sqlx::query_as(
         "SELECT DISTINCT ON (t.payee_normalized) t.payee_normalized, t.category_id
          FROM transactions t
-         WHERE t.category_locked AND t.category_id IS NOT NULL AND t.payee_normalized <> ''
+         WHERE t.category_locked AND NOT t.category_once AND t.category_id IS NOT NULL AND t.payee_normalized <> ''
            AND NOT EXISTS (SELECT 1 FROM transaction_splits s WHERE s.transaction_id = t.id)
          ORDER BY t.payee_normalized, t.updated_at DESC",
     )

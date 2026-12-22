@@ -9,7 +9,7 @@ use serde_json::json;
 use uuid::Uuid;
 
 use super::core::*;
-use crate::ledger::edits::{self, EditError, SplitLine};
+use crate::ledger::edits::{Reach, self, EditError, SplitLine};
 use crate::models::TxnRow;
 use crate::state::AppState;
 use crate::util::pluralize;
@@ -61,7 +61,7 @@ pub async fn set_category(State(st): State<AppState>, ctx: Ctx, Path(id): Path<U
     let Some(cat) = first_value(&pairs, "category_id").and_then(|c| c.parse::<i64>().ok()) else { return Ok(error_reply(&ctx, "Pick a category")) };
     let always = first_value(&pairs, "always").as_deref() == Some("1");
     let mut tx = st.db.begin().await?;
-    match edits::set_category(&mut tx, &[id], cat, always).await {
+    match edits::set_category(&mut tx, &[id], cat, if always { Reach::Always } else { Reach::Remember }).await {
         Ok(rule_created) => {
             tx.commit().await?;
             change_reply(&ctx, saved_message(rule_created))
@@ -76,13 +76,22 @@ pub async fn bulk_category(State(st): State<AppState>, ctx: Ctx, Form(pairs): Fo
         Err(e) => return edit_failed(&ctx, e),
     };
     let choice = first_value(&pairs, "category_id").unwrap_or_default();
+    // "Also new ones": saves a rule per merchant too, without touching the ones you didn't pick.
+    // Reviewing by merchant always says which ("0" or "1"); other bulk changes don't, and are remembered as usual.
+    let asked = first_value(&pairs, "always");
+    let always = asked.as_deref() == Some("1") && choice != "clear";
+    let reach = if asked.is_some() { Reach::Once } else { Reach::Remember };
     let mut tx = st.db.begin().await?;
     edits::remember(&mut tx).await?;
+    edits::remember_rules(&mut tx, if always { &ids } else { &[] }).await?;
     let result = if choice == "clear" {
         edits::clear_category(&mut tx, &ids).await
     } else {
         match choice.parse::<i64>() {
-            Ok(cat) => edits::set_category(&mut tx, &ids, cat, false).await.map(|_| ()),
+            Ok(cat) => match edits::set_category(&mut tx, &ids, cat, reach).await {
+                Ok(_) if always => edits::save_rules(&mut tx, &ids, cat).await.map(|_| ()).map_err(Into::into),
+                other => other.map(|_| ()),
+            },
             Err(_) => return Ok(error_reply(&ctx, "Pick a category")),
         }
     };

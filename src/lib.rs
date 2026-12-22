@@ -23,6 +23,7 @@ pub mod recurring;
 pub mod spending;
 pub mod state;
 pub mod sync;
+pub mod trips;
 pub mod ui;
 pub mod util;
 pub mod web;

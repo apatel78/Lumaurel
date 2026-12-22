@@ -9,6 +9,7 @@ use sqlx::PgConnection;
 use uuid::Uuid;
 
 use super::core::*;
+use crate::investments::report;
 use crate::models::{display_balance, Account, ACCOUNT_TYPES, LIABILITIES, NOT_SPENDING};
 use crate::state::AppState;
 use crate::util::parse_iso_date;
@@ -190,6 +191,8 @@ pub async fn arrange(State(st): State<AppState>, ctx: Ctx, axum::Json(b): axum::
         // A blank name, or the institution's own name, means "use the institution's name".
         let n = sqlx::query(
             "UPDATE accounts SET display_name = CASE WHEN $2 = '' OR $2 = source_name THEN NULL ELSE $2 END,
+                 -- A type that isn't day-to-day spending turned into one that is (or back) takes that type's default.
+                 include_in_spending = CASE WHEN (account_type = ANY($6)) <> ($3 = ANY($6)) THEN NOT ($3 = ANY($6)) ELSE include_in_spending END,
                  type_locked = type_locked OR $3 <> account_type, account_type = $3, display_order = $4,
                  hidden = $5 OR duplicate_of IS NOT NULL
              WHERE id = $1",
@@ -199,6 +202,7 @@ pub async fn arrange(State(st): State<AppState>, ctx: Ctx, axum::Json(b): axum::
         .bind(&a.account_type)
         .bind(i as i32 + 1)
         .bind(a.hidden)
+        .bind(&NOT_SPENDING[..])
         .execute(&mut *tx)
         .await?
         .rows_affected();
@@ -353,6 +357,52 @@ pub async fn set_apy(State(st): State<AppState>, ctx: Ctx, Path(id): Path<Uuid>,
         return Ok(ctx.redirect_alert(&to, "Only high-yield savings accounts and loans have a rate"));
     }
     Ok(ctx.redirect_notice(&to, if bps.is_some() { "Rate saved" } else { "Rate cleared" }))
+}
+
+#[derive(Deserialize)]
+pub struct CostForm {
+    security_id: i64,
+    cost: Option<String>,
+}
+
+/// POST /accounts/{id}/cost: what you paid in total for a position no source sends a cost for. Empty clears it.
+pub async fn set_cost(State(st): State<AppState>, ctx: Ctx, Path(id): Path<Uuid>, Form(f): Form<CostForm>) -> Res {
+    let to = format!("/accounts/{id}");
+    let typed = f.cost.unwrap_or_default();
+    let mut conn = st.db.acquire().await?;
+    if typed.trim().is_empty() {
+        // The other copy of the account may be the one it was typed on.
+        sqlx::query("DELETE FROM holding_costs WHERE security_id = $2 AND account_id IN (SELECT id FROM accounts WHERE id = $1 OR duplicate_of = $1)")
+            .bind(id)
+            .bind(f.security_id)
+            .execute(&mut *conn)
+            .await?;
+        return Ok(ctx.redirect_notice(&to, "Cost cleared"));
+    }
+    let cents = match money::parse_dollars(&typed) {
+        Ok(v) if v >= 0 => v,
+        _ => return Ok(ctx.redirect_alert(&to, "Enter the total you paid in dollars, like 1250.00")),
+    };
+    let held = report::holdings(&mut conn, &[id], ctx.today).await?.into_iter().find(|h| h.security_id == f.security_id && h.security_type != "cash");
+    let quantity = held.as_ref().and_then(|h| h.quantity.parse::<rust_decimal::Decimal>().ok()).filter(|q| q.is_sign_positive() && !q.is_zero());
+    let (Some(held), Some(quantity)) = (held, quantity) else {
+        return Ok(ctx.redirect_alert(&to, "This account doesn't hold that any more"));
+    };
+    if held.cost_basis_cents.is_some() && held.cost_from.is_none() {
+        return Ok(ctx.redirect_alert(&to, "Your institution already sends the cost for this one"));
+    }
+    sqlx::query(
+        "INSERT INTO holding_costs (account_id, security_id, cost_cents, quantity, set_on) VALUES ($1, $2, $3, $4, $5)
+         ON CONFLICT (account_id, security_id) DO UPDATE SET cost_cents = excluded.cost_cents, quantity = excluded.quantity, set_on = excluded.set_on",
+    )
+    .bind(id)
+    .bind(f.security_id)
+    .bind(cents)
+    .bind(quantity)
+    .bind(ctx.today)
+    .execute(&mut *conn)
+    .await?;
+    Ok(ctx.redirect_notice(&to, "Cost saved"))
 }
 
 async fn st_is_loan(db: &sqlx::PgPool, id: Uuid) -> sqlx::Result<bool> {

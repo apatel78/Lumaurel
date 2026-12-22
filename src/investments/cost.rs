@@ -113,8 +113,32 @@ pub struct Position {
     pub quantity: f64,
 }
 
-/// Costs for the positions their own account's entries explain (or those of its copy through another source).
-pub async fn work_out(db: &mut PgConnection, positions: &[Position]) -> sqlx::Result<Vec<(Uuid, i64, Cost)>> {
+/// A cost you typed for a position: the total, for how many shares, and when.
+#[derive(Debug, Clone, sqlx::FromRow)]
+struct Typed {
+    shown: Uuid,
+    security_id: i64,
+    cost_cents: i64,
+    quantity: f64,
+    set_on: NaiveDate,
+}
+
+/// What a typed cost comes to for the shares held now. Fewer shares keep the average; more need the purchases
+/// made since to explain them, or it no longer says what the position cost.
+fn from_typed(t: &Typed, p: &Position, copies: &[(Uuid, Vec<Entry>)]) -> Option<Cost> {
+    if p.quantity <= t.quantity * (1.0 + 1e-6) {
+        return Some(Cost { cents: (t.cost_cents as f64 * p.quantity / t.quantity).round() as i64, includes_deposits: false });
+    }
+    let since = copies.iter().find_map(|(_, all)| {
+        let later: Vec<Entry> = all.iter().filter(|e| e.date > t.set_on).cloned().collect();
+        from_entries(&later, p.symbol.as_deref(), &p.name, p.quantity - t.quantity)
+    })?;
+    Some(Cost { cents: t.cost_cents + since.cents, ..since })
+}
+
+/// Costs for the positions you typed one for (the last field says so), or that their own account's entries
+/// explain (or those of its copy through another source).
+pub async fn work_out(db: &mut PgConnection, positions: &[Position]) -> sqlx::Result<Vec<(Uuid, i64, Cost, bool)>> {
     if positions.is_empty() {
         return Ok(vec![]);
     }
@@ -124,6 +148,15 @@ pub async fn work_out(db: &mut PgConnection, positions: &[Position]) -> sqlx::Re
          FROM transactions t JOIN accounts a ON a.id = t.account_id
          WHERE coalesce(a.duplicate_of, a.id) = ANY($1) AND t.raw ? 'investment_transaction_id' AND t.merged_from IS NULL AND NOT t.pending
          ORDER BY a.id, t.posted_date, t.id",
+    )
+    .bind(&ids)
+    .fetch_all(&mut *db)
+    .await?;
+    // Typed on the copy that counted at the time, which may be the other one now.
+    let typed: Vec<Typed> = sqlx::query_as(
+        "SELECT coalesce(a.duplicate_of, a.id) AS shown, c.security_id, c.cost_cents, c.quantity::float8 AS quantity, c.set_on
+         FROM holding_costs c JOIN accounts a ON a.id = c.account_id WHERE coalesce(a.duplicate_of, a.id) = ANY($1)
+         ORDER BY a.duplicate_of IS NOT NULL, c.set_on DESC",
     )
     .bind(&ids)
     .fetch_all(db)
@@ -140,8 +173,12 @@ pub async fn work_out(db: &mut PgConnection, positions: &[Position]) -> sqlx::Re
     Ok(positions
         .iter()
         .filter_map(|p| {
-            let cost = by_copy.get(&p.shown)?.iter().find_map(|(_, e)| from_entries(e, p.symbol.as_deref(), &p.name, p.quantity))?;
-            Some((p.shown, p.security_id, cost))
+            let copies = by_copy.get(&p.shown).map(Vec::as_slice).unwrap_or_default();
+            if let Some(cost) = typed.iter().find(|t| t.shown == p.shown && t.security_id == p.security_id).and_then(|t| from_typed(t, p, copies)) {
+                return Some((p.shown, p.security_id, cost, true));
+            }
+            let cost = copies.iter().find_map(|(_, e)| from_entries(e, p.symbol.as_deref(), &p.name, p.quantity))?;
+            Some((p.shown, p.security_id, cost, false))
         })
         .collect())
 }
@@ -168,6 +205,18 @@ mod tests {
         ];
         assert_eq!(from_entries(&list, Some("ON6O"), "Ss S&P 500 Index I", 0.149), exact(30_000));
         assert_eq!(from_entries(&list, Some("ON6O"), "Ss S&P 500", 0.149), None, "a name that only starts the same is another fund");
+    }
+
+    #[test]
+    fn a_typed_cost_follows_later_sales_and_purchases() {
+        let set_on = NaiveDate::from_ymd_opt(2026, 11, 10).unwrap();
+        let t = Typed { shown: Uuid::nil(), security_id: 1, cost_cents: 10_000, quantity: 10.0, set_on };
+        let p = |quantity| Position { shown: Uuid::nil(), security_id: 1, symbol: Some("X".into()), name: "X Corp".into(), quantity };
+        let copies = [(Uuid::nil(), vec![e(5, Some("X"), "buy", "Bought X", 10.0, 999.0), e(12, Some("X"), "buy", "Bought X", 2.0, 50.0)])];
+        assert_eq!(from_typed(&t, &p(10.0), &copies), exact(10_000));
+        assert_eq!(from_typed(&t, &p(5.0), &copies), exact(5_000), "half sold");
+        assert_eq!(from_typed(&t, &p(12.0), &copies), exact(15_000), "bought since");
+        assert_eq!(from_typed(&t, &p(20.0), &copies), None, "shares nothing explains");
     }
 
     #[test]

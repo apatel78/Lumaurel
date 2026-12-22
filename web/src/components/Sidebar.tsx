@@ -1,7 +1,7 @@
 import type { Account } from "../api"
 import { useEffect, useState } from "react"
 import { getTheme, setTheme, type Theme } from "../theme"
-import { IBank, IEye, IIncome, IList, IOverview, IPie, IPlane, ISettings, ISync, ITrend, IMoon, ISun, Logo } from "./Icons"
+import { IBank, IEye, IIncome, IList, IOverview, IPie, IPlane, IRepeat, ISettings, ISync, ITrend, IMoon, ISun, Logo } from "./Icons"
 
 /** The four that stay on a phone's bottom bar; the rest are under More. */
 const PHONE = ["", "transactions", "spending", "accounts"]
@@ -12,9 +12,10 @@ const NAV: { href: string; page: string; also?: string[]; label: string; icon: (
   { href: "#/trips", page: "trips", label: "Trips", icon: IPlane },
   { href: "#/spending", page: "spending", label: "Spending", icon: IPie },
   { href: "#/income", page: "income", label: "Income", icon: IIncome },
+  { href: "#/recurring", page: "recurring", label: "Recurring", icon: IRepeat },
   { href: "#/investments", page: "investments", also: ["hsa", "loans"], label: "Investments", icon: ITrend },
   { href: "#/accounts", page: "accounts", label: "Accounts", icon: IBank },
-  { href: "#/settings", page: "settings", also: ["rules", "recurring"], label: "Settings", icon: ISettings },
+  { href: "#/settings", page: "settings", also: ["rules"], label: "Settings", icon: ISettings },
 ]
 
 interface Props {
@@ -33,7 +34,7 @@ interface Props {
 export function Sidebar({ page, accounts, uncategorized, lastSync, syncing, onSync, demo, onToggleDemo, base = "" }: Props) {
   const [theme, setThemeState] = useState<Theme>(getTheme)
   const nextTheme: Theme = theme === "light" ? "dark" : "light"
-  const stale = accounts.filter((a) => a.stale).length
+  const stale = accounts.filter((a) => a.stale)
   const institutions = new Set(accounts.map((a) => a.institution ?? a.name)).size
   const [more, setMore] = useState(false)
   useEffect(() => setMore(false), [page])
@@ -75,7 +76,7 @@ export function Sidebar({ page, accounts, uncategorized, lastSync, syncing, onSy
         <button type="button" className={inMore ? "nv more-btn here" : "nv more-btn"} aria-expanded={more} onClick={() => setMore((m) => !m)}>
           <span className="dots" aria-hidden="true">⋯</span>
           <span className="grow">More</span>
-          {stale > 0 && <span className="dot warn-dot" />}
+          {stale.length > 0 && <span className="dot warn-dot" />}
         </button>
       </nav>
 
@@ -92,13 +93,28 @@ export function Sidebar({ page, accounts, uncategorized, lastSync, syncing, onSy
         {accounts.some((a) => !a.is_manual) && (
           <>
         <div className="sync-status">
-          <span className="dot" style={{ background: stale ? "#d28e05" : "#16a34a" }} />
+          <span className="dot" style={{ background: stale.length ? "#d28e05" : "#16a34a" }} />
           Synced {lastSync}
         </div>
         <div className="muted" style={{ fontSize: 12 }}>
           {institutions} institution{institutions === 1 ? "" : "s"} · {accounts.length} account{accounts.length === 1 ? "" : "s"}
-            {stale ? ` · ${stale} need attention` : lastSync && lastSync !== "never" ? " · All current" : ""}
+            {!stale.length && lastSync && lastSync !== "never" ? " · All current" : ""}
         </div>
+        {stale.length > 0 && (
+          <div className="attention">
+            <div>No new data in 3+ days:</div>
+            {stale.slice(0, stale.length > 3 ? 2 : 3).map((a) => (
+              <a key={a.id} href={`${base}#/accounts/${a.id}`} onClick={() => setMore(false)}>
+                {a.name}
+              </a>
+            ))}
+            {stale.length > 3 && (
+              <a href={`${base}#/accounts`} onClick={() => setMore(false)}>
+                and {stale.length - 2} more
+              </a>
+            )}
+          </div>
+        )}
         <button className="btn-outline" onClick={onSync} disabled={syncing} aria-busy={syncing || undefined}>
           <ISync />
           {syncing ? "Syncing…" : "Sync now"}

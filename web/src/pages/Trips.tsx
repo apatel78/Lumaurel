@@ -1,6 +1,6 @@
 import { RowPanel } from "../components/TxnPanel"
 import { useEffect, useState } from "react"
-import { api, type Category, type Trip, type TripDetail, type TripInput, type Txn } from "../api"
+import { api, type Category, type Trip, type TripDetail, type TripInput, type TripSuggestion, type Txn } from "../api"
 import { categoryColor, dateRange, dollars, inCurrency, money, signed, toInput, txnDate } from "../format"
 import { CategoryPill } from "../components/Transactions"
 import { confirmDialog } from "../confirm"
@@ -49,7 +49,7 @@ function TripForm({ initial, onSave, onCancel, submit }: { initial?: Partial<Tri
     >
       <label>
         Name
-        <input className="input" autoFocus={!initial} required maxLength={100} placeholder="Austin long weekend" value={name} onChange={(e) => setName(e.target.value)} />
+        <input className="input" autoFocus={!initial?.name} required maxLength={100} placeholder="Austin long weekend" value={name} onChange={(e) => setName(e.target.value)} />
       </label>
       <label>
         From
@@ -93,9 +93,15 @@ function TripForm({ initial, onSave, onCancel, submit }: { initial?: Partial<Tri
 
 export function TripsPage({ o, version, run }: PageProps) {
   const [trips, setTrips] = useState<Trip[] | null>(null)
+  const [ideas, setIdeas] = useState<TripSuggestion[]>([])
   const [adding, setAdding] = useState(false)
+  // The suggestion being turned into a trip.
+  const [from, setFrom] = useState<TripSuggestion | null>(null)
   useEffect(() => {
-    api.trips().then((t) => setTrips(t.trips))
+    api.trips().then((t) => {
+      setTrips(t.trips)
+      setIdeas(t.suggestions ?? [])
+    })
   }, [version])
   return (
     <>
@@ -105,7 +111,13 @@ export function TripsPage({ o, version, run }: PageProps) {
           <span className="muted">Group the spending from a trip to see what it really cost</span>
         </div>
         <div className="head-right">
-          <button className="btn-accent" onClick={() => setAdding((a) => !a)}>
+          <button
+            className="btn-accent"
+            onClick={() => {
+              setFrom(null)
+              setAdding((a) => !a)
+            }}
+          >
             New trip
           </button>
         </div>
@@ -114,10 +126,12 @@ export function TripsPage({ o, version, run }: PageProps) {
         <section className="card">
           <h2>New trip</h2>
           <TripForm
+            key={from?.key ?? "new"}
+            initial={from ? { start_date: from.start_date, end_date: from.end_date } : undefined}
             submit="Create trip"
             onCancel={() => setAdding(false)}
             onSave={async (f) => {
-              const ok = await run(api.createTrip(f))
+              const ok = await run(api.createTrip({ ...f, ids: from?.ids }))
               if (ok) setAdding(false)
               return ok
             }}
@@ -126,6 +140,37 @@ export function TripsPage({ o, version, run }: PageProps) {
         </section>
       )}
       {trips && trips.length === 0 && !adding && <div className="card empty">No trips yet. Make one, then add the flights, hotel and dinners to it</div>}
+      {!adding && ideas.length > 0 && (
+        <section className="card">
+          <h2>Were these trips?</h2>
+          <ul className="rec-list">
+            {ideas.map((s) => (
+              <li key={s.key} className="rec">
+                <div className="grow">
+                  <div className="t">{s.places.slice(0, 3).join(", ")}</div>
+                  <div className="s">
+                    {dateRange(s.start_date, s.end_date)} · {s.ids.length} charge{s.ids.length === 1 ? "" : "s"} · {dollars(s.total_cents)}
+                  </div>
+                </div>
+                <div className="btn-row">
+                  <button
+                    className="btn-outline"
+                    onClick={() => {
+                      setFrom(s)
+                      setAdding(true)
+                    }}
+                  >
+                    Make a trip
+                  </button>
+                  <button className="btn-ghost" onClick={() => run(api.dismissTrip(s.key))}>
+                    Not a trip
+                  </button>
+                </div>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
       <div className="trip-grid">
         {trips?.map((t) => (
           <a key={t.id} className="card trip-card" href={`#/trips/${t.id}`}>

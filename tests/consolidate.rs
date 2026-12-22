@@ -391,3 +391,67 @@ async fn a_plans_cost_comes_from_its_contributions_which_count_once(db: PgPool) 
     let h = report::holdings(&mut conn, &[kept], day(-30)).await.unwrap();
     assert_eq!((h[0].cost_basis_cents, h[0].cost_from), (Some(25_000), None));
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn an_empty_leftover_goes_but_its_balances_and_anything_with_data_stay(db: PgPool) {
+    let (kept, dup) = linked_pair(&db, "brokerage").await;
+    let (kept2, full) = linked_pair_again(&db).await;
+    for (back, account) in [(3, dup), (0, kept)] {
+        sqlx::query("INSERT INTO balance_snapshots (account_id, as_of_date, balance_cents, source) VALUES ($1, $2, 50000, 'plaid')").bind(account).bind(day(-back)).execute(&db).await.unwrap();
+    }
+    txn(&db, full, "plaid", day(-2), -1_000, "COFFEE", false).await;
+    merge(&db).await;
+    let accounts = || async { sqlx::query_scalar::<_, Uuid>("SELECT id FROM accounts").fetch_all(&db).await.unwrap() };
+    lumaurel::sync::connections::clear_leftovers(&db).await.unwrap();
+    assert_eq!(accounts().await.len(), 4, "still connected: nothing goes");
+    sqlx::query("DELETE FROM connections WHERE provider = 'plaid'").execute(&db).await.unwrap();
+    lumaurel::sync::connections::clear_leftovers(&db).await.unwrap();
+    let left = accounts().await;
+    assert!(!left.contains(&dup) && left.contains(&kept) && left.contains(&kept2) && left.contains(&full), "only the empty one");
+    merge(&db).await;
+    let days: i64 = sqlx::query_scalar("SELECT count(*) FROM balance_snapshots WHERE account_id = $1").bind(kept).fetch_one(&db).await.unwrap();
+    assert_eq!(days, 2, "the day only the leftover knew is kept");
+}
+
+/// A second pair on the same two connections.
+async fn linked_pair_again(db: &PgPool) -> (Uuid, Uuid) {
+    let of = |p: &'static str| async move { sqlx::query_scalar::<_, Uuid>("SELECT id FROM connections WHERE provider = $1").bind(p).fetch_one(db).await.unwrap() };
+    let kept = account(db, of("simplefin").await, "Fidelity Roth", "retirement").await;
+    let dup = account(db, of("plaid").await, "Roth", "retirement").await;
+    sqlx::query("UPDATE accounts SET duplicate_of = $2, hidden = true WHERE id = $1").bind(dup).bind(kept).execute(db).await.unwrap();
+    (kept, dup)
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn stored_trade_names_and_plan_funds_are_put_right(db: PgPool) {
+    let (kept, _) = linked_pair(&db, "brokerage").await;
+    let rows = [
+        ("Deposit of 0.025000 ETH totaling $41.25. - DEPOSIT", "DEPOSIT OF 0. ETH TOTALING $41.25. - DEPOSIT", "ETH DEPOSIT"),
+        ("buy 0.02000000 BTC for $50000.00 each", "BUY FOR EACH", "BTC"),
+        ("buy 0.350000 shares of Vanguard S&P 500 ETF for $650.72 each", "BUY SHARES OF VANGUARD S&P ETF FOR EACH", "VANGUARD S&P 500 ETF"),
+        ("buy 1.150000 shares of Invesco QQQ for $610.43 each", "INVESCO", "INVESCO"),
+        ("COFFEE FOR EACH OF US", "COFFEE FOR EACH OF US", "COFFEE FOR EACH OF US"),
+    ];
+    for (d, before, _) in rows {
+        let t = txn(&db, kept, "plaid", day(-1), 100, d, false).await;
+        sqlx::query("UPDATE transactions SET payee_normalized = $2 WHERE id = $1").bind(t).bind(before).execute(&db).await.unwrap();
+    }
+    sqlx::query("INSERT INTO securities (source_key, name, security_type) VALUES ('a', 'FID GR CO POOL CL S', 'other'), ('b', 'Mystery', 'other')").execute(&db).await.unwrap();
+    // The table already exists here; only the updates run again.
+    let sql = include_str!("../migrations/0024_own_costs_names_types.sql");
+    sqlx::raw_sql(&sql[sql.find("-- Workplace").unwrap()..]).execute(&db).await.unwrap();
+    for (d, _, after) in rows {
+        let got: String = sqlx::query_scalar("SELECT payee_normalized FROM transactions WHERE description_raw = $1").bind(d).fetch_one(&db).await.unwrap();
+        assert_eq!(got, after, "{d}");
+        // A sync that sends the row again names it the same.
+        if after != before_of(&rows, d) {
+            assert_eq!(lumaurel::categorize::payees::for_txn(None, d), after);
+        }
+    }
+    let types: Vec<String> = sqlx::query_scalar("SELECT security_type FROM securities ORDER BY source_key").fetch_all(&db).await.unwrap();
+    assert_eq!(types, ["mutual_fund", "other"]);
+}
+
+fn before_of<'a>(rows: &[(&str, &'a str, &str)], d: &str) -> &'a str {
+    rows.iter().find(|r| r.0 == d).unwrap().1
+}

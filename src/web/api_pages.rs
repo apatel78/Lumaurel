@@ -146,7 +146,7 @@ pub async fn income(State(st): State<AppState>, ctx: Ctx, Query(q): Query<MonthQ
     let mut conn = st.db.acquire().await?;
     let month = month_of(&q, ctx.today);
     let months = sources::monthly(&mut conn, month, 12).await?;
-    let average = sources::average_monthly(&months, month_start(ctx.today));
+    let (average, average_months) = sources::average_monthly(&months, month_start(ctx.today));
     let rows: Vec<(i64, String, String, String, Option<i64>, i64, i32, NaiveDate)> = sqlx::query_as(
         "SELECT id, name, cadence, status, category_id, typical_amount_cents, deposit_count, last_seen FROM income_sources ORDER BY status = 'suggested' DESC, last_seen DESC",
     )
@@ -157,6 +157,7 @@ pub async fn income(State(st): State<AppState>, ctx: Ctx, Query(q): Query<MonthQ
         "month": month_json(month, ctx.today),
         "by_category": by_category.into_iter().map(|(id, total, count)| json!({ "category_id": id, "total_cents": total, "count": count })).collect::<Vec<_>>(),
         "average_cents": average,
+        "average_months": average_months,
         "months": months.iter().map(|m| json!({ "month": m.month, "total_cents": m.total, "paychecks": m.paychecks, "interest": m.interest, "dividends": m.dividends, "other": m.other })).collect::<Vec<_>>(),
         "buckets": sources::BUCKETS.iter().map(|b| json!({ "key": b, "label": sources::bucket_label(b) })).collect::<Vec<_>>(),
         "sources": rows.into_iter().map(|r| json!({
@@ -236,6 +237,7 @@ async fn invest_page(st: &AppState, ctx: &Ctx, q: &InvestQuery, hsa: bool) -> Re
     let group = report::performance(&mut conn, &ids, &period, today).await?;
     let all_group = if selected.is_some() { report::performance(&mut conn, &accounts.iter().map(|a| a.id).collect::<Vec<_>>(), &period, today).await? } else { group_clone(&group) };
     let holdings = report::holdings(&mut conn, &ids, group.perf.start).await?;
+    let cash = report::cash(&mut conn, &accounts.iter().map(|a| a.id).collect::<Vec<_>>()).await?;
     let held: HashSet<&String> = holdings.iter().flat_map(|h| h.accounts.iter()).collect();
     let mut body = json!({
         "empty": false,
@@ -246,7 +248,8 @@ async fn invest_page(st: &AppState, ctx: &Ctx, q: &InvestQuery, hsa: bool) -> Re
         "accounts": accounts.iter().map(|a| {
             let p = all_group.per_account.get(&a.id);
             json!({ "id": a.id, "name": a.name(), "institution": a.institution, "type_label": a.type_label(),
-                    "value_cents": p.map(|p| p.end_value), "gain_cents": p.map(|p| p.gain), "return_rate": p.and_then(|p| p.return_rate) })
+                    "value_cents": p.map(|p| p.end_value), "gain_cents": p.map(|p| p.gain), "return_rate": p.and_then(|p| p.return_rate),
+                    "cash_cents": cash.get(&a.id) })
         }).collect::<Vec<_>>(),
         "holdings": holdings.iter().map(holding_json).collect::<Vec<_>>(),
         "without_holdings": accounts.iter().filter(|a| ids.contains(&a.id) && !held.contains(&a.name())).map(|a| a.name()).collect::<Vec<_>>(),

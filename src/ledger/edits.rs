@@ -48,14 +48,25 @@ pub fn distinct(raw: &[String]) -> Result<Vec<Uuid>, EditError> {
     Ok(out)
 }
 
-/// Sets one category on transactions (removing any splits). With always_for_payee,
+/// Which other transactions follow a category you pick.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Reach {
+    /// None: the merchant's others are left for you to pick.
+    Once,
+    /// Ones the app has yet to sort remember it (merchant memory).
+    Remember,
+    /// All of the payee's, through a rule.
+    Always,
+}
+
+/// Sets one category on transactions (removing any splits). With Reach::Always,
 /// also saves a rule for each payee and re-applies rules to all history; returns
 /// whether a rule was saved. Call inside a transaction.
-pub async fn set_category(db: &mut PgConnection, ids: &[Uuid], category_id: i64, always_for_payee: bool) -> Result<bool, EditError> {
+pub async fn set_category(db: &mut PgConnection, ids: &[Uuid], category_id: i64, reach: Reach) -> Result<bool, EditError> {
     let ctx = classifier::load_context(&mut *db).await?;
     let Some(cat) = ctx.categories.get(&category_id).filter(|c| !c.archived).cloned() else { return invalid("That category no longer exists") };
-    let rows: Vec<(Uuid, i64, String, String, Option<Uuid>)> = sqlx::query_as(
-        "SELECT t.id, t.amount_cents, t.payee_normalized, a.account_type, t.transfer_group_id
+    let rows: Vec<(Uuid, i64, String, Option<Uuid>)> = sqlx::query_as(
+        "SELECT t.id, t.amount_cents, a.account_type, t.transfer_group_id
          FROM transactions t JOIN accounts a ON a.id = t.account_id WHERE t.id = ANY($1)",
     )
     .bind(ids)
@@ -65,40 +76,50 @@ pub async fn set_category(db: &mut PgConnection, ids: &[Uuid], category_id: i64,
         return invalid("Transaction not found");
     }
     sqlx::query("DELETE FROM transaction_splits WHERE transaction_id = ANY($1)").bind(ids).execute(&mut *db).await?;
-    for (id, amount, _, account_type, group) in &rows {
-        sqlx::query("UPDATE transactions SET category_id = $2, category_locked = true, kind = $3, transfer_group_id = $4, updated_at = now() WHERE id = $1")
+    for (id, amount, account_type, group) in &rows {
+        sqlx::query("UPDATE transactions SET category_id = $2, category_locked = true, category_once = $5, kind = $3, transfer_group_id = $4, updated_at = now() WHERE id = $1")
             .bind(id)
             .bind(cat.id)
             .bind(engine::derive_kind(Some(&cat), *amount, account_type, ""))
             .bind(if cat.kind == "transfer" { *group } else { None })
+            .bind(reach == Reach::Once)
             .execute(&mut *db)
             .await?;
     }
     let mut rule_created = false;
-    if always_for_payee {
-        let payees: std::collections::BTreeSet<&String> = rows.iter().map(|r| &r.2).filter(|p| !p.is_empty()).collect();
-        for payee in payees {
-            let n = sqlx::query("UPDATE category_rules SET set_category_id = $2, enabled = true WHERE field = 'payee' AND match = 'equals' AND pattern = $1")
-                .bind(payee)
-                .bind(cat.id)
-                .execute(&mut *db)
-                .await?
-                .rows_affected();
-            if n == 0 {
-                sqlx::query("INSERT INTO category_rules (field, match, pattern, set_category_id) VALUES ('payee', 'equals', $1, $2)")
-                    .bind(payee)
-                    .bind(cat.id)
-                    .execute(&mut *db)
-                    .await?;
-            }
-            rule_created = true;
-        }
+    if reach == Reach::Always {
+        rule_created = save_rules(&mut *db, ids, cat.id).await?;
         classifier::classify_range(&mut *db, None, None).await?;
     } else {
         // Re-pair around the edit (e.g. the other side of an un-marked transfer).
         reclassify_around(&mut *db, ids).await?;
     }
     Ok(rule_created)
+}
+
+/// Saves a rule for each payee of these transactions, for new ones. Changes no transaction itself; returns
+/// whether there was a payee to save one for. Call inside a transaction.
+pub async fn save_rules(db: &mut PgConnection, ids: &[Uuid], category_id: i64) -> sqlx::Result<bool> {
+    let payees: Vec<String> = sqlx::query_scalar("SELECT DISTINCT payee_normalized FROM transactions WHERE id = ANY($1) AND payee_normalized <> '' ORDER BY 1")
+        .bind(ids)
+        .fetch_all(&mut *db)
+        .await?;
+    for payee in &payees {
+        let n = sqlx::query("UPDATE category_rules SET set_category_id = $2, enabled = true WHERE field = 'payee' AND match = 'equals' AND pattern = $1")
+            .bind(payee)
+            .bind(category_id)
+            .execute(&mut *db)
+            .await?
+            .rows_affected();
+        if n == 0 {
+            sqlx::query("INSERT INTO category_rules (field, match, pattern, set_category_id) VALUES ('payee', 'equals', $1, $2)")
+                .bind(payee)
+                .bind(category_id)
+                .execute(&mut *db)
+                .await?;
+        }
+    }
+    Ok(!payees.is_empty())
 }
 
 /// Lets rules and merchant memory decide again for these transactions. Call inside a transaction.
@@ -113,12 +134,46 @@ pub async fn clear_category(db: &mut PgConnection, ids: &[Uuid]) -> Result<(), E
 }
 
 const BULK_UNDO: &str = "bulk_undo";
+const BULK_UNDO_RULES: &str = "bulk_undo_rules";
+
+/// Notes the merchant rules a bulk change is about to save over (or add), so undoing it takes them back too.
+pub async fn remember_rules(db: &mut PgConnection, ids: &[Uuid]) -> sqlx::Result<()> {
+    let before: Option<serde_json::Value> = sqlx::query_scalar(
+        "SELECT jsonb_agg(jsonb_build_object('payee', p.payee, 'rule', r.id, 'category_id', r.set_category_id, 'enabled', r.enabled))
+         FROM (SELECT DISTINCT payee_normalized AS payee FROM transactions WHERE id = ANY($1) AND payee_normalized <> '') p
+         LEFT JOIN category_rules r ON r.field = 'payee' AND r.match = 'equals' AND r.pattern = p.payee",
+    )
+    .bind(ids)
+    .fetch_one(&mut *db)
+    .await?;
+    settings::set(db, BULK_UNDO_RULES, &serde_json::json!(before)).await
+}
+
+async fn undo_rules(db: &mut PgConnection) -> sqlx::Result<()> {
+    let Some(before) = settings::get(db, BULK_UNDO_RULES).await?.filter(|v| v.is_array()) else { return Ok(()) };
+    sqlx::query(
+        "DELETE FROM category_rules r USING jsonb_to_recordset($1) AS b(payee text, rule bigint)
+         WHERE b.rule IS NULL AND r.field = 'payee' AND r.match = 'equals' AND r.pattern = b.payee",
+    )
+    .bind(&before)
+    .execute(&mut *db)
+    .await?;
+    sqlx::query(
+        "UPDATE category_rules r SET set_category_id = b.category_id, enabled = b.enabled
+         FROM jsonb_to_recordset($1) AS b(rule bigint, category_id bigint, enabled boolean)
+         WHERE r.id = b.rule AND EXISTS (SELECT 1 FROM categories c WHERE c.id = b.category_id)",
+    )
+    .bind(&before)
+    .execute(&mut *db)
+    .await?;
+    settings::set(db, BULK_UNDO_RULES, &serde_json::json!(null)).await
+}
 
 /// Notes how everything is filed before a bulk change. Call keep_changes after it, in the same transaction.
 pub async fn remember(db: &mut PgConnection) -> sqlx::Result<()> {
     sqlx::query(
         "CREATE TEMP TABLE bulk_before ON COMMIT DROP AS
-         SELECT t.id, t.category_id, t.category_locked, t.kind, t.transfer_group_id,
+         SELECT t.id, t.category_id, t.category_locked, t.category_once, t.kind, t.transfer_group_id,
                 coalesce((SELECT jsonb_agg(to_jsonb(s)) FROM transaction_splits s WHERE s.transaction_id = t.id), '[]') AS splits
          FROM transactions t",
     )
@@ -145,9 +200,9 @@ pub async fn keep_changes(db: &mut PgConnection, ids: &[Uuid]) -> sqlx::Result<(
 pub async fn undo_bulk(db: &mut PgConnection) -> Result<u64, EditError> {
     let Some(before) = settings::get(db, BULK_UNDO).await?.filter(|v| v.is_array()) else { return invalid("Nothing to undo") };
     let restored: Vec<Uuid> = sqlx::query_scalar(
-        "UPDATE transactions t SET category_id = (SELECT c.id FROM categories c WHERE c.id = b.category_id), category_locked = b.category_locked,
+        "UPDATE transactions t SET category_id = (SELECT c.id FROM categories c WHERE c.id = b.category_id), category_locked = b.category_locked, category_once = coalesce(b.category_once, false),
            kind = b.kind, transfer_group_id = b.transfer_group_id, updated_at = now()
-         FROM jsonb_to_recordset($1) AS b(id uuid, category_id bigint, category_locked boolean, kind text, transfer_group_id uuid)
+         FROM jsonb_to_recordset($1) AS b(id uuid, category_id bigint, category_locked boolean, category_once boolean, kind text, transfer_group_id uuid)
          WHERE t.id = b.id RETURNING t.id",
     )
     .bind(&before)
@@ -163,6 +218,7 @@ pub async fn undo_bulk(db: &mut PgConnection) -> Result<u64, EditError> {
     .bind(&restored)
     .execute(&mut *db)
     .await?;
+    undo_rules(&mut *db).await?;
     settings::set(db, BULK_UNDO, &serde_json::json!(null)).await?;
     Ok(restored.len() as u64)
 }

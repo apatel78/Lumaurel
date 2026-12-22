@@ -43,8 +43,8 @@ pub struct Holding {
     pub start_value_cents: Option<i64>,
     pub accounts: Vec<String>,
     pub as_of_date: NaiveDate,
-    /// Set when no source gave the cost and it was worked out: "purchases", or "deposits" when part of it is
-    /// the value of coins on the day they were moved in.
+    /// Set when no source gave the cost and it was worked out: "purchases", "yours" when you typed it, or
+    /// "deposits" when part of it is the value of coins on the day they were moved in.
     pub cost_from: Option<&'static str>,
 }
 
@@ -196,13 +196,25 @@ const CURRENT: &str = "WITH src AS (
   FROM holding_snapshots h JOIN latest l ON l.held = h.account_id AND l.d = h.as_of_date
 )";
 
+/// Money each account holds that isn't invested (cash and money market positions), when there is any.
+pub async fn cash(db: &mut PgConnection, ids: &[Uuid]) -> sqlx::Result<HashMap<Uuid, i64>> {
+    let rows: Vec<(Uuid, i64)> = sqlx::query_as(&format!(
+        "{CURRENT} SELECT cur.shown, sum(cur.market_value_cents)::bigint FROM cur JOIN securities s ON s.id = cur.security_id
+         WHERE s.security_type = 'cash' GROUP BY cur.shown HAVING sum(cur.market_value_cents) > 0"
+    ))
+    .bind(ids)
+    .fetch_all(db)
+    .await?;
+    Ok(rows.into_iter().collect())
+}
+
 /// Current holdings (each account's latest date), combined by security across
 /// accounts, with each one's value at start when known.
 pub async fn holdings(db: &mut PgConnection, ids: &[Uuid], start: NaiveDate) -> sqlx::Result<Vec<Holding>> {
     if ids.is_empty() {
         return Ok(vec![]);
     }
-    type Row = (i64, Option<String>, String, String, Decimal, Option<i64>, i64, Option<i64>, Option<bool>, Option<i64>, Vec<String>, NaiveDate, bool, bool);
+    type Row = (i64, Option<String>, String, String, Decimal, Option<i64>, i64, Option<i64>, Option<bool>, Option<i64>, Vec<String>, NaiveDate, bool, bool, bool);
     // No source gave a cost: the purchases themselves may tell.
     let unknown: Vec<cost::Position> = sqlx::query_as(&format!(
         "{CURRENT} SELECT cur.shown, cur.security_id, s.symbol, s.name, cur.quantity::float8 AS quantity FROM cur JOIN securities s ON s.id = cur.security_id
@@ -214,7 +226,7 @@ pub async fn holdings(db: &mut PgConnection, ids: &[Uuid], start: NaiveDate) -> 
     let worked = cost::work_out(db, &unknown).await?;
     let rows: Vec<Row> = sqlx::query_as(
         &format!("{CURRENT}, worked AS (
-          SELECT * FROM unnest($3::uuid[], $4::bigint[], $5::bigint[], $6::boolean[]) AS w(shown, security_id, cost, deposits)
+          SELECT * FROM unnest($3::uuid[], $4::bigint[], $5::bigint[], $6::boolean[], $7::boolean[]) AS w(shown, security_id, cost, deposits, typed)
         ), start_day AS (
           SELECT src.shown, src.held, max(h.as_of_date) AS d FROM src JOIN holding_snapshots h ON h.account_id = src.held
           WHERE h.as_of_date <= $2 GROUP BY src.shown, src.held
@@ -226,7 +238,7 @@ pub async fn holdings(db: &mut PgConnection, ids: &[Uuid], start: NaiveDate) -> 
           sum(cur.market_value_cents)::bigint, sum(coalesce(cur.cost_basis_cents, w.cost))::bigint, bool_and(coalesce(cur.cost_basis_cents, w.cost) IS NOT NULL),
           -- No change to report if any account holding it now wasn't recorded at the start.
           CASE WHEN bool_and(cur.shown IN (SELECT shown FROM start_day)) THEN st.v END, array_agg(DISTINCT coalesce(a.display_name, a.source_name)), max(cur.as_of_date),
-          bool_or(w.cost IS NOT NULL), bool_or(coalesce(w.deposits, false))
+          bool_or(w.cost IS NOT NULL), bool_or(coalesce(w.deposits, false)), bool_or(coalesce(w.typed, false))
         FROM cur JOIN securities s ON s.id = cur.security_id JOIN accounts a ON a.id = cur.shown
         LEFT JOIN st ON st.security_id = s.id
         LEFT JOIN worked w ON w.shown = cur.shown AND w.security_id = cur.security_id
@@ -239,6 +251,7 @@ pub async fn holdings(db: &mut PgConnection, ids: &[Uuid], start: NaiveDate) -> 
     .bind(worked.iter().map(|w| w.1).collect::<Vec<_>>())
     .bind(worked.iter().map(|w| w.2.cents).collect::<Vec<_>>())
     .bind(worked.iter().map(|w| w.2.includes_deposits).collect::<Vec<_>>())
+    .bind(worked.iter().map(|w| w.3).collect::<Vec<_>>())
     .fetch_all(db)
     .await?;
     Ok(rows
@@ -255,9 +268,10 @@ pub async fn holdings(db: &mut PgConnection, ids: &[Uuid], start: NaiveDate) -> 
             start_value_cents: r.9,
             accounts: r.10,
             as_of_date: r.11,
-            cost_from: match (r.8, r.12, r.13) {
-                (Some(true), _, true) => Some("deposits"),
-                (Some(true), true, _) => Some("purchases"),
+            cost_from: match (r.8, r.12, r.13, r.14) {
+                (Some(true), _, true, _) => Some("deposits"),
+                (Some(true), _, _, true) => Some("yours"),
+                (Some(true), true, _, _) => Some("purchases"),
                 _ => None,
             },
         })

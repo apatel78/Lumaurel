@@ -119,7 +119,7 @@ export function SpendingPage({ o, version, run }: PageProps) {
             const over = r.limit_cents != null && r.spent_cents > r.limit_cents
             const href = c ? `#/spending/${c.id}?month=${d.month.key}` : "#/transactions?category=none"
             return (
-              <li key={r.category_id ?? "none"} className="cat-row">
+              <li key={r.category_id ?? "none"} className="cat-row has-limit">
                 <a className="cat-main" href={href}>
                   <CategoryMark c={c} />
                   <span className="grow">
@@ -139,7 +139,7 @@ export function SpendingPage({ o, version, run }: PageProps) {
                   (editing === c.id ? (
                     <LimitEditor category={c} month={d.month.key} limit={r.limit_cents} run={run} onDone={() => setEditing(null)} />
                   ) : (
-                    <button className="link-btn small" onClick={() => setEditing(c.id)}>
+                    <button className="link-btn small limit-btn" onClick={() => setEditing(c.id)}>
                       {r.limit_cents != null ? "Change limit" : "Set a limit"}
                     </button>
                   ))}
@@ -265,7 +265,11 @@ export function CategoryDetail({ id, o, version, run, kind }: PageProps & { id: 
   if (!d) return <Loading />
   const c = d.category
   const color = categoryColor(c)
-  const avg = d.trend.slice(0, -1).reduce((s, p) => s + p[1], 0) / Math.max(1, d.trend.length - 1)
+  // Months before the first one with anything in it are missing history, not zeros.
+  const before = d.trend.slice(0, -1)
+  const first = before.findIndex((p) => p[1] !== 0)
+  const counted = first < 0 ? [] : before.slice(first)
+  const avg = counted.reduce((s, p) => s + p[1], 0) / Math.max(1, counted.length)
   // Opened from Settings → Categories, Back goes there.
   const back = new URLSearchParams(location.hash.split("?")[1] ?? "").get("from") === "categories"
     ? { href: "#/settings/categories", label: "Categories" }
@@ -277,7 +281,7 @@ export function CategoryDetail({ id, o, version, run, kind }: PageProps & { id: 
       </PageHead>
       <div className="kpis">
         <Stat label={income ? "Received" : "Spent"} value={dollars(d.spent_cents)} sub={d.month.label} />
-        <Stat label="Monthly average" value={dollars(avg)} sub="previous 11 months" />
+        <Stat label="Monthly average" value={dollars(avg)} sub={counted.length ? `Previous ${counted.length} month${counted.length === 1 ? "" : "s"}` : "No earlier months"} />
         {income ? (
           <Stat label="Last 12 months" value={dollars(d.trend.reduce((sum, p) => sum + p[1], 0))} />
         ) : (

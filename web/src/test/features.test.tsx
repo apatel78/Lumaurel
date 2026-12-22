@@ -5,11 +5,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import App from "../App"
 import { api, type Category, type Txn } from "../api"
 import { GetStarted, overWhat } from "../components/Cards"
+import { ReviewByMerchant } from "../components/ReviewByMerchant"
+import { datesOf } from "../components/Transactions"
 import { SplitEditor } from "../components/SplitEditor"
 import { TxnPanel } from "../components/TxnPanel"
 import { confirmDialog } from "../confirm"
-import { costBasis, inCurrency, looksLikeCardPayment, payoff, setDemo } from "../format"
-import { Holdings, payoffLine } from "../pages/Investments"
+import { costBasis, inCurrency, looksLikeCardPayment, payoff, setDemo, tickLabels } from "../format"
+import { Stat } from "../components/Bits"
+import { Holdings, payoffLine, periodPhrase } from "../pages/Investments"
 import { previewText } from "../pages/Rules"
 import { limitsOver, useHashMonth } from "../pages/Spending"
 
@@ -58,6 +61,33 @@ describe("loan payoff", () => {
     expect(payoffLine(130_000, { rate_bps: 0, average_payment_cents: 10_000 })).toBe("paid off in 1 year 1 month, $0 more in interest")
     expect(payoffLine(1_000_000, { rate_bps: 2400, payment_cents: 100 })).toBe("the payment doesn't cover the interest")
     expect(payoffLine(1000, {})).toBeNull()
+  })
+})
+
+describe("period and axis wording", () => {
+  it("says since when, once the balances don't go back the whole period", () => {
+    expect(periodPhrase("3M", "2026-12-18", "2026-12-21")).toBe("Since Dec 18")
+    expect(periodPhrase("3M", "2026-09-21", "2026-12-21")).toBe("Over the last 3 months")
+    expect(periodPhrase("1M", "2026-11-24", "2026-12-21")).toBe("Over the last month")
+    expect(periodPhrase("YTD", "2026-01-02", "2026-12-21")).toBe("So far this year")
+    expect(periodPhrase("1Y", "2026-03-01", "2026-12-21")).toBe("Since Mar 1")
+    expect(periodPhrase("ALL", "2026-03-01", "2026-12-21")).toBe("Since Mar 1")
+  })
+  it("labels chart lines so no two read the same", () => {
+    expect(tickLabels([110_200, 110_400, 110_600])).toEqual(["1,102", "1,104", "1,106"])
+    expect(tickLabels([400_000, 450_000, 500_000])).toEqual(["4.0K", "4.5K", "5.0K"])
+    expect(tickLabels([0, 5_000_000, 10_000_000])).toEqual(["0K", "50K", "100K"])
+    expect(tickLabels([0, 5_000, 10_000])).toEqual(["0", "50", "100"])
+    expect(tickLabels([100_000_000, 100_500_000])).toEqual(["1.000M", "1.005M"])
+  })
+  it("offers to type a cost only where the institution sends none", async () => {
+    const h = (id: number, more: object) => ({ id, symbol: `S${id}`, name: `N${id}`, type: "crypto", quantity: "2", price_cents: 100, value_cents: 200, cost_basis_cents: null, gain_cents: null, period_change_cents: null, accounts: ["A"], as_of: "2026-12-21", ...more })
+    const list = [h(1, {}), h(2, { cost_basis_cents: 150, cost_from: "deposits" }), h(3, { cost_basis_cents: 150 }), h(4, { type: "cash" })]
+    const names = () => [...document.querySelectorAll(".cost-btn")].map((b) => b.textContent)
+    await render(<Holdings d={{ holdings: list }} period={false} scope="account" onCost={async () => true} />)
+    expect(names()).toEqual(["Add cost", "≈$1.50"])
+    await render(<Holdings d={{ holdings: list }} />)
+    expect(names()).toEqual([])
   })
 })
 
@@ -211,5 +241,40 @@ describe("demo mode", () => {
     expect(document.querySelector(".confirm-dialog")?.textContent).toContain("real numbers")
     await act(async () => button("Cancel").click())
     expect(el.querySelector(".demo-banner")).not.toBeNull()
+  })
+})
+
+describe("top card percentage", () => {
+  it("shows a pill in the same tone, and none when the percentage isn't known", async () => {
+    await render(<Stat label="Change" value="−$50.00" tone="bad" rate={-0.05} />)
+    expect(el.querySelector(".rate")!.textContent).toBe("−5.0%")
+    expect(el.querySelector(".rate")!.classList.contains("bad")).toBe(true)
+    await render(<Stat label="Change" value="—" rate={null} />)
+    expect(el.querySelector(".rate")).toBeNull()
+  })
+})
+
+describe("reviewing and dates", () => {
+  it("offers a merchant's category from Recurring and saves only when told", async () => {
+    const rows = [txn({ id: "a" }), txn({ id: "b" })]
+    vi.spyOn(api, "review").mockResolvedValue({
+      groups: [{ payee: "PRIME", name: "Prime", count: 2, total_cents: -200, first_date: "2026-12-01", last_date: "2026-12-02", suggestion: { category_id: 9, from: "Amazon Prime" }, rows }],
+    })
+    const save = vi.fn(async () => true)
+    await render(<ReviewByMerchant cats={[transfer]} version="1" onSave={save} />)
+    expect(el.textContent).toContain("Same as Amazon Prime in Recurring")
+    expect(save).not.toHaveBeenCalled()
+    await act(async () => el.querySelector<HTMLButtonElement>(".review-name")!.click())
+    await act(async () => el.querySelector<HTMLInputElement>(".review-list input")!.click())
+    await act(async () => button("Save 1").click())
+    expect(save).toHaveBeenCalledWith(["b"], 9, false)
+  })
+  it("turns a date choice into days", () => {
+    const now = new Date(2026, 0, 15)
+    expect(datesOf({ key: "" }, now)).toEqual({})
+    expect(datesOf({ key: "month" }, now)).toEqual({ from: "2026-01-01" })
+    expect(datesOf({ key: "last" }, now)).toEqual({ from: "2025-12-01", to: "2025-12-31" })
+    expect(datesOf({ key: "90" }, now)).toEqual({ from: "2025-10-18" })
+    expect(datesOf({ key: "custom", from: "2026-01-02", to: "" }, now)).toEqual({ from: "2026-01-02", to: undefined })
   })
 })

@@ -2,7 +2,7 @@ import { useEffect, useState } from "react"
 import { CategoryMark } from "../components/CategoryMark"
 import { api, type Category, type HysaRow, type RecurringItem, type RecurringPage as Data, type Suggestion } from "../api"
 import { CADENCE_LABEL, dollars, longDate, money, signed, toInput } from "../format"
-import { BackLink, Chips, useReturnFocus } from "../components/Bits"
+import { Chips, useReturnFocus } from "../components/Bits"
 import { confirmDialog } from "../confirm"
 import type { PageProps } from "./types"
 
@@ -436,7 +436,6 @@ export function RecurringPage({ o, version, run }: PageProps) {
     <>
       <header className="head">
         <div className="head-left">
-          <BackLink href="#/settings" label="Back to settings" />
           <h1>Recurring</h1>
         </div>
         <div className="head-right">

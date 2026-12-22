@@ -154,7 +154,7 @@ pub async fn overview(State(st): State<AppState>, ctx: Ctx, Query(q): Query<Over
         })
     };
 
-    let net_worth = net_worth_series(&mut conn, &accounts, &invest_ids, today).await?;
+    let (net_worth, net_worth_since) = net_worth_series(&mut conn, &accounts, &invest_ids, today).await?;
     let upcoming = crate::recurring::upcoming(&mut conn, today).await?;
     let (recent, _) = Search::new(&Params::default()).rows(&mut conn).await?;
     let uncategorized = classifier::uncategorized_count(&mut conn).await?;
@@ -173,6 +173,8 @@ pub async fn overview(State(st): State<AppState>, ctx: Ctx, Query(q): Query<Over
         }).collect::<Vec<_>>(),
         "categories": cats.iter().map(|c| json!({ "id": c.id, "key": c.key, "name": c.name, "kind": c.kind, "color": c.color, "icon": c.icon, "archived": c.archived })).collect::<Vec<_>>(),
         "net_worth": net_worth.iter().map(|(d, c)| json!([d, c])).collect::<Vec<_>>(),
+        // Before this day some of it is an assumption (investments held flat), so changes are counted from here.
+        "net_worth_since": net_worth_since,
         "investments": investments,
         "upcoming": upcoming,
         "recent": recent.iter().take(50).map(txn_json).collect::<Vec<_>>(),
@@ -229,17 +231,29 @@ pub async fn transactions(State(st): State<AppState>, Query(p): Query<Params>) -
 /// Daily net worth for the last year. Investment accounts use their balance
 /// history; everything else is walked back from today's balance using the
 /// transactions posted since (balances keep the provider's sign).
-async fn net_worth_series(conn: &mut sqlx::PgConnection, accounts: &[Account], invest_ids: &[Uuid], today: NaiveDate) -> sqlx::Result<Vec<(NaiveDate, i64)>> {
+async fn net_worth_series(conn: &mut sqlx::PgConnection, accounts: &[Account], invest_ids: &[Uuid], today: NaiveDate) -> sqlx::Result<(Vec<(NaiveDate, i64)>, NaiveDate)> {
     // Only as far back as there's anything on record.
     let first: Option<NaiveDate> = sqlx::query_scalar(
         "SELECT least((SELECT min(posted_date) FROM transactions), (SELECT min(as_of_date) FROM balance_snapshots))",
     )
     .fetch_one(&mut *conn)
     .await?;
-    let start = first.unwrap_or(today).max(today - Duration::days(365)).min(today - Duration::days(1));
+    let mut start = first.unwrap_or(today).max(today - Duration::days(365)).min(today - Duration::days(1));
     let other: Vec<&Account> = accounts.iter().filter(|a| !a.investment() && a.balance_cents.is_some()).collect();
     let other_ids: Vec<Uuid> = other.iter().map(|a| a.id).collect();
     let now_other: i64 = other.iter().filter_map(|a| a.balance_cents).sum();
+    // One old transaction in a small account doesn't make a year of history: start when most of the money has some.
+    let firsts: HashMap<Uuid, NaiveDate> = sqlx::query_as("SELECT account_id, min(posted_date) FROM transactions WHERE account_id = ANY($1) GROUP BY 1")
+        .bind(&other_ids)
+        .fetch_all(&mut *conn)
+        .await?
+        .into_iter()
+        .collect();
+    let known: Vec<(NaiveDate, i64)> =
+        other.iter().filter(|a| !a.is_manual).filter_map(|a| Some((*firsts.get(&a.id)?, a.balance_cents.unwrap_or(0).abs()))).collect();
+    if let Some(d) = mostly_known_from(known) {
+        start = start.max(d.min(today - Duration::days(1)));
+    }
     let daily: Vec<(NaiveDate, i64)> = sqlx::query_as(
         "SELECT posted_date, sum(amount_cents)::bigint FROM transactions
          WHERE account_id = ANY($1) AND NOT pending AND posted_date > $2 GROUP BY 1 ORDER BY 1",
@@ -265,5 +279,18 @@ async fn net_worth_series(conn: &mut sqlx::PgConnection, accounts: &[Account], i
         d -= Duration::days(1);
     }
     out.reverse();
-    Ok(out)
+    let held: Vec<(NaiveDate, i64)> = series_by.values().filter_map(|s| Some((s.first()?.0, s.last()?.1.abs()))).collect();
+    let since = mostly_known_from(held).map_or(start, |d| d.max(start));
+    Ok((out, since))
+}
+
+/// The day by which accounts holding at least half the money have records: (first day on record, balance) of each.
+fn mostly_known_from(mut accounts: Vec<(NaiveDate, i64)>) -> Option<NaiveDate> {
+    let total: i64 = accounts.iter().map(|a| a.1).sum();
+    accounts.sort();
+    let mut have = 0;
+    accounts.into_iter().find(|(_, cents)| {
+        have += cents;
+        have * 2 >= total
+    }).map(|(d, _)| d)
 }

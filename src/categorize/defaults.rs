@@ -15,7 +15,9 @@ pub static KEYWORDS: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
         (re(r"\b(UBER EATS|DOORDASH|GRUBHUB|POSTMATES|SEAMLESS|CAVIAR)\b"), "dining"),
         (re(r"\b(STARBUCKS|DUNKIN|CHIPOTLE|SWEETGREEN|MCDONALD'?S?|CHICK-?FIL-?A|TACO BELL|WENDY'?S?|BURGER KING|PANERA|DOMINO'?S?|PIZZA|SUBWAY|SHAKE SHACK|CAFE|COFFEE|RESTAURANT|GRILL|BAR & GRILL|KITCHEN|SUSHI|RAMEN|BAKERY|BLUE BOTTLE|PEETS|TST)\b"), "dining"),
         (re(r"\b(TRADER JOE'?S?|WHOLE ?FOODS|WHOLEFDS|SAFEWAY|KROGER|PUBLIX|ALDI|WEGMANS|COSTCO|SAMS CLUB|H-E-B|HEB|GIANT|STOP & SHOP|FOOD LION|SPROUTS|INSTACART|RALPHS|VONS|MARKET BASKET|HARRIS TEETER|GROCERY)\b"), "groceries"),
-        (re(r"\b(SHELL|EXXON|EXXONMOBIL|MOBIL|CHEVRON|BP|SUNOCO|CITGO|VALERO|ARCO|MARATHON|SPEEDWAY|WAWA|SHEETZ|QUIKTRIP|RACETRAC|CIRCLE K|76)\b"), "transportation"),
+        (re(r"\b(SHELL|EXXON|EXXONMOBIL|MOBIL|CHEVRON|BP|SUNOCO|CITGO|VALERO|ARCO|MARATHON|SPEEDWAY|WAWA|SHEETZ|QUIKTRIP|RACETRAC|CIRCLE K)\b"), "transportation"),
+        // The gas station, not the cents of a price.
+        (re(r"(^|\s)(76)(\s|$)"), "transportation"),
         (re(r"\b(UBER|LYFT|MTA|BART|METRO|TRANSIT|PARKING|PARKMOBILE|E-?Z ?PASS|TOLL|AMTRAK|CLIPPER|VENTRA)\b"), "transportation"),
         (re(r"\b(NETFLIX|SPOTIFY|HULU|DISNEY ?PLUS|DISNEYPLUS|HBO ?MAX|MAX\.COM|YOUTUBE ?PREMIUM|APPLE\.COM|ICLOUD|AUDIBLE|PATREON|PARAMOUNT|PEACOCK|DROPBOX|GITHUB|OPENAI|CHATGPT|ANTHROPIC|CLAUDE\.AI|ADOBE|MICROSOFT 365|NYTIMES|SIMPLEFIN)\b"), "subscriptions"),
         // "shopping" is Clothing & Accessories; stores that sell everything go to Other.
@@ -37,6 +39,12 @@ pub static KEYWORDS: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
 
 pub static PAYROLL: LazyLock<Regex> = LazyLock::new(|| re(r"\b(PAYROLL|DIR DEP|DIRECT DEP|DIRECT DEPOSIT|SALARY|PAYCHECK|ADP|GUSTO|PAYCHEX)\b"));
 pub static INTEREST: LazyLock<Regex> = LazyLock::new(|| re(r"\b(INTEREST (PAYMENT|PAID|EARNED|CREDIT)|INT PAYMENT|BANK INT|INTEREST$)\b"));
+/// Money moved to or from a brokerage or exchange is still yours. (Migration 0025 has the same names.)
+pub static BROKERS: LazyLock<Regex> = LazyLock::new(|| {
+    re(r"\b(ROBINHOOD|COINBASE|WEBULL|KRAKEN|ETRADE|E\*TRADE|BETTERMENT|VANGUARD|FIDELITY INVESTMENTS?|FID BKG SVC|INTERACTIVE BROKERS|SCHWAB BROKERAGE)\b")
+});
+/// A buy or sell in an investment account: "buy 5 shares of X for $10 each", "Buy: X", "YOU BOUGHT X".
+pub static TRADE: LazyLock<Regex> = LazyLock::new(|| re(r"^\s*(BUY|SELL) [0-9.,]+ .*FOR \$|^\s*(BUY|SELL): |\bYOU (BOUGHT|SOLD)\b"));
 /// A fund being bought or sold inside an account.
 pub static SECURITY: LazyLock<Regex> = LazyLock::new(|| re(r"\b(ETF|INDEX|FUND|SHARES)\b"));
 pub static DIVIDEND: LazyLock<Regex> = LazyLock::new(|| re(r"\b(DIVIDEND|DIV REINV|QUAL DIV|CASH DIV)\b"));

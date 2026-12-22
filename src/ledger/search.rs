@@ -11,6 +11,10 @@ use crate::util::parse_iso_date;
 pub const PAGE_SIZE: i64 = 100;
 pub const KINDS: [&str; 7] = ["expense", "income", "transfer", "refund", "investment", "fee", "interest"];
 
+/// Transactions that still need a category (after "WHERE ...", with t and a joined).
+pub const TO_REVIEW: &str = " AND t.category_id IS NULL AND t.kind IN ('expense', 'refund', 'income') AND a.include_in_spending
+                      AND NOT EXISTS (SELECT 1 FROM transaction_splits s WHERE s.transaction_id = t.id)";
+
 #[derive(Clone, Debug, Default, serde::Deserialize)]
 pub struct Params {
     pub q: Option<String>,
@@ -22,6 +26,8 @@ pub struct Params {
     pub status: Option<String>,
     pub category: Option<String>,
     pub kind: Option<String>,
+    /// "hide" leaves out buys, sells and money moved inside investment accounts.
+    pub trades: Option<String>,
     pub page: Option<String>,
 }
 
@@ -36,6 +42,7 @@ pub struct Search {
     pub status: Option<String>,
     pub category: Option<String>,
     pub kind: Option<String>,
+    pub hide_trades: bool,
     pub page: i64,
 }
 
@@ -72,6 +79,7 @@ impl Search {
             status: p.status.clone().filter(|s| s == "pending" || s == "posted"),
             kind: p.kind.clone().filter(|k| KINDS.contains(&k.as_str())),
             category,
+            hide_trades: p.trades.as_deref() == Some("hide"),
             page: p.page.as_deref().and_then(|v| v.parse::<i64>().ok()).unwrap_or(1).clamp(1, 10_000),
             from: p.from.as_deref().and_then(parse_iso_date),
             to: p.to.as_deref().and_then(parse_iso_date),
@@ -103,12 +111,12 @@ impl Search {
         if let Some(k) = &self.kind {
             b.push(" AND t.kind = ").push_bind(k.as_str());
         }
+        if self.hide_trades {
+            b.push(" AND t.kind <> 'investment'");
+        }
         match self.category.as_deref() {
             Some("none") => {
-                b.push(
-                    " AND t.category_id IS NULL AND t.kind IN ('expense', 'refund', 'income') AND a.include_in_spending
-                      AND NOT EXISTS (SELECT 1 FROM transaction_splits s WHERE s.transaction_id = t.id)",
-                );
+                b.push(TO_REVIEW);
             }
             Some(c) => {
                 let id: i64 = c.parse().unwrap_or(0);

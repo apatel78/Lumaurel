@@ -573,6 +573,7 @@ async fn carry_edits(db: &mut PgConnection, from: Uuid, to: Uuid) -> sqlx::Resul
     sqlx::query(
         "UPDATE transactions t SET
            category_id = CASE WHEN f.category_locked AND NOT t.category_locked THEN f.category_id ELSE t.category_id END,
+           category_once = CASE WHEN f.category_locked AND NOT t.category_locked THEN f.category_once ELSE t.category_once END,
            category_locked = t.category_locked OR f.category_locked,
            kind = CASE WHEN f.kind_locked AND NOT t.kind_locked THEN f.kind ELSE t.kind END,
            kind_locked = t.kind_locked OR f.kind_locked,
@@ -668,9 +669,9 @@ async fn pool_transactions(db: &mut PgConnection, dup: Uuid, kept: Uuid) -> sqlx
     if !add.is_empty() {
         let new: Vec<Uuid> = sqlx::query_scalar(
             "INSERT INTO transactions (account_id, source_txn_id, posted_date, transacted_date, amount_cents, description_raw, payee_raw, payee_normalized,
-                                       memo, pending, category_id, category_locked, kind, kind_locked, note, display_name, trip_id, source, merged_from)
+                                       memo, pending, category_id, category_locked, category_once, kind, kind_locked, note, display_name, trip_id, source, merged_from)
              SELECT $2, 'merged:' || d.id, d.posted_date, d.transacted_date, d.amount_cents, d.description_raw, d.payee_raw, d.payee_normalized,
-                    d.memo, d.pending, d.category_id, d.category_locked, d.kind, d.kind_locked, d.note, d.display_name, d.trip_id, d.source, $1
+                    d.memo, d.pending, d.category_id, d.category_locked, d.category_once, d.kind, d.kind_locked, d.note, d.display_name, d.trip_id, d.source, $1
              FROM transactions d WHERE d.account_id = $1 AND d.id = ANY($3)
              ON CONFLICT DO NOTHING RETURNING id",
         )

@@ -349,7 +349,7 @@ pub fn guess_security_type(symbol: Option<&str>, name: &str) -> &'static str {
     static BOND_N: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b(BOND|TREASURY|T-BILL|NOTE)\b").unwrap());
     static FUND_W: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bFUND\b").unwrap());
     static MF_SYM: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\A[A-Z]{4}X\z").unwrap());
-    static MF_N: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b(FUND|INDEX FD|ADMIRAL|INSTL|TARGET|PORTFOLIO)\b").unwrap());
+    static MF_N: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b(FUND|INDEX|ADMIRAL|INSTL|TARGET|PORTFOLIO|POOL CL|COLLECTIVE|COMMINGLED|(LGE|LRG|LG|MID|SM|SML) CP)\b").unwrap());
     static STOCK_SYM: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\A[A-Z.]{1,5}\z").unwrap());
     let sym = symbol.unwrap_or("").to_uppercase();
     // Plaid writes uninvested cash as "CUR:USD" ("U S Dollar").
@@ -407,6 +407,11 @@ mod tests {
         assert_eq!(guess_security_type(Some("BTC"), "Bitcoin"), "crypto");
         assert_eq!(guess_security_type(None, "Cash & Cash Investments"), "cash");
         assert_eq!(guess_security_type(Some("AAPL"), "Apple Inc"), "stock");
+        for (id, name) in [("ON6O", "SS S&P 500 INDEX I"), ("7530", "FID GR CO POOL CL S"), ("LSV.LGE.CP.VALUE.EQ", "Lsv Lge Cp Value Eq")] {
+            assert_eq!(guess_security_type(Some(id), name), "mutual_fund", "a workplace plan's fund: {name}");
+        }
+        assert_eq!(guess_security_type(Some("POOL"), "Pool Corp"), "stock");
+        assert_eq!(guess_security_type(Some("GOOG"), "Alphabet Inc CL C"), "stock");
         assert_eq!(guess_security_type(Some("CUR:USD"), "U S Dollar"), "cash", "Plaid's uninvested cash");
     }
 }

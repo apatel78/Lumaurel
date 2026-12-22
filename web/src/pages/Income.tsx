@@ -78,7 +78,7 @@ export function IncomePage({ o, version, run }: PageProps) {
       </PageHead>
       <div className="kpis">
         <Stat label={d.month.current ? "So far this month" : d.month.label} value={dollars(sel?.total_cents ?? 0)} tone="good" sub={d.month.label} />
-        <Stat label="Monthly average" value={dollars(d.average_cents)} sub="full months only" />
+        <Stat label="Monthly average" value={dollars(d.average_cents)} sub={d.average_months ? `Over ${d.average_months} full month${d.average_months === 1 ? "" : "s"}` : "No full month yet"} />
         <Stat label="Last 12 months" value={dollars(year)} />
         <Stat label="Regular payers" value={String(d.sources.filter((s) => s.status === "confirmed").length)} sub={suggested.length ? `${suggested.length} to review` : d.sources.length ? "all reviewed" : "none found yet"} />
       </div>

@@ -36,7 +36,7 @@ static MASKED: LazyLock<Regex> = LazyLock::new(|| re(r"\bX{2,}\d*\b"));
 static STARS: LazyLock<Regex> = LazyLock::new(|| re(r"\*+"));
 static TRAILING: LazyLock<Regex> = LazyLock::new(|| re(r"[\s.,\-/]+\z"));
 static WORD_START: LazyLock<Regex> = LazyLock::new(|| re(r"(^|[^a-z0-9'.])([a-z])"));
-static ACRONYMS: LazyLock<Regex> = LazyLock::new(|| re(r"\b(Usa|Us|Llc|Inc|Atm|Ach|Ira|Hsa)\b"));
+static ACRONYMS: LazyLock<Regex> = LazyLock::new(|| re(r"\b(Usa|Us|Llc|Inc|Atm|Ach|Ira|Hsa|Etf|Btc|Eth|Voo|Vti|Vug|Vxus|Qqq)\b"));
 
 pub fn normalize(raw: &str) -> String {
     let mut s = SPACES.replace_all(&raw.to_uppercase(), " ").trim().to_string();
@@ -75,7 +75,29 @@ pub fn display(normalized: &str) -> String {
     ACRONYMS.replace_all(&s, |c: &regex::Captures| c[0].to_uppercase()).to_string()
 }
 
+/// Robinhood words a trade as a sentence full of numbers: "Deposit of 0.025000 ETH totaling $41.25." or
+/// "buy 0.02 BTC for $50000.00 each". Its name is what was traded: "ETH DEPOSIT", "BTC".
+/// (Migration 0024 renames rows stored before this the same way.)
+fn trade_name(description: &str) -> Option<String> {
+    static COINS: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)^\s*(deposit|withdrawal) of [0-9.,]+ ([a-z0-9]+) totaling \$"));
+    static TRADE: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)^\s*(?:buy|sell) [0-9.,]+ (?:shares? of )?(.+?) for \$"));
+    if let Some(c) = COINS.captures(description) {
+        return Some(format!("{} {}", &c[2], &c[1]).to_uppercase());
+    }
+    TRADE.captures(description).map(|c| c[1].trim().to_uppercase())
+}
+
+/// A source's own payee for such a sentence is the sentence with the numbers taken out ("Buy for Each").
+fn is_leftover(payee: &str) -> bool {
+    let p = payee.to_uppercase();
+    p.contains("TOTALING") || p.contains("FOR EACH")
+}
+
 pub fn for_txn(payee: Option<&str>, description: &str) -> String {
+    if payee.is_none_or(|p| p.trim().is_empty() || is_leftover(p))
+        && let Some(name) = trade_name(description) {
+            return name;
+        }
     match payee {
         Some(p) if !p.trim().is_empty() => normalize(p),
         _ => normalize(description),
@@ -95,5 +117,17 @@ mod tests {
         assert_eq!(display("BLUE BOTTLE COFFEE"), "Blue Bottle Coffee");
         assert_eq!(display("ACME CORP PAYROLL PPD ID"), "Acme Corp Payroll Ppd Id");
         assert_eq!(display("AMAZON MKTP US"), "Amazon Mktp US");
+    }
+
+    #[test]
+    fn a_trade_is_named_after_what_was_traded() {
+        let n = |payee, d| display(&for_txn(payee, d));
+        assert_eq!(n(None, "Deposit of 0.025000 ETH totaling $41.25. - DEPOSIT"), "ETH Deposit");
+        assert_eq!(n(Some("Deposit of Totaling"), "Deposit of 0.002000 BTC totaling $90.50."), "BTC Deposit");
+        assert_eq!(n(Some("Buy for Each"), "buy 0.02000000 BTC for $50000.00 each"), "BTC");
+        assert_eq!(n(Some("Buy Shares of Vti for Each"), "buy 0.350000 shares of VTI for $350.32 each"), "VTI");
+        // A real payee stays, and so does an ordinary description.
+        assert_eq!(n(Some("Invesco"), "buy 1.150000 shares of Invesco QQQ for $610.43 each"), "Invesco");
+        assert_eq!(n(None, "BUY BUY BABY"), "Buy Buy Baby");
     }
 }

@@ -77,6 +77,10 @@ async fn migrate(db: &sqlx::PgPool) -> anyhow::Result<()> {
     if let Err(e) = lumaurel::sync::dedupe::merge(&mut conn).await {
         tracing::error!("Pooling duplicate accounts failed: {e}");
     }
+    drop(conn);
+    if let Err(e) = lumaurel::sync::connections::clear_leftovers(db).await {
+        tracing::error!("Clearing empty leftover accounts failed: {e}");
+    }
     Ok(())
 }
 

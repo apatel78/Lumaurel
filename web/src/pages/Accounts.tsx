@@ -7,6 +7,7 @@ import { CategoryPill } from "../components/Transactions"
 import { RowPanel } from "../components/TxnPanel"
 import { Holdings, payoffLine } from "./Investments"
 import { confirmDialog } from "../confirm"
+import { Grip, SortableList, type Handle } from "../components/Sortable"
 import { FoldHead, useCollapsed } from "../components/Fold"
 import type { PageProps } from "./types"
 
@@ -133,23 +134,8 @@ function EditAccounts({ d, run, onDone }: { d: Data; run: PageProps["run"]; onDo
       next[rs.indexOf(other)] = r
       return next
     })
-  // Drag a row by its handle and drop it on another row in the same group: it takes that row's place.
-  const [drag, setDrag] = useState<{ id: string; over: string | null } | null>(null)
-  const dropOn = (targetId: string) =>
-    setRows((rs) => {
-      const from = rs.find((x) => x.id === drag?.id)
-      const to = rs.find((x) => x.id === targetId)
-      if (!from || !to || from === to || groupOf[from.account_type] !== groupOf[to.account_type]) return rs
-      const without = rs.filter((x) => x !== from)
-      const forward = rs.indexOf(from) < rs.indexOf(to)
-      without.splice(without.indexOf(to) + (forward ? 1 : 0), 0, from)
-      return without
-    })
-  const canDrop = (targetId: string) => {
-    const from = rows.find((x) => x.id === drag?.id)
-    const to = rows.find((x) => x.id === targetId)
-    return !!from && !!to && from !== to && groupOf[from.account_type] === groupOf[to.account_type]
-  }
+  // A group's accounts in their new order; the other groups stay as they are.
+  const reorder = (g: string, next: Draft[]) => setRows((rs) => [...rs.filter((r) => groupOf[r.account_type] !== g), ...next])
   const save = async () => {
     setSaving(true)
     const ordered = groups.flatMap((g) => inGroup(g.key)).map((r) => ({ id: r.id, name: r.name, account_type: r.account_type, hidden: r.hidden }))
@@ -177,40 +163,12 @@ function EditAccounts({ d, run, onDone }: { d: Data; run: PageProps["run"]; onDo
                   <div className="card-head">
                     <h2>{g.label}</h2>
                   </div>
-                  <ul className="rec-list">
-                    {list.map((r, i) => {
+                  <SortableList items={list} label={(r) => r.name || r.source_name} onOrder={(next) => reorder(g.key, next)}>
+                    {(r, grip, i) => {
                       const label = r.name || r.source_name
                       return (
-                        <li
-                          key={r.id}
-                          className={`rec edit-rec${r.hidden ? " edit-hidden" : ""}${drag?.id === r.id ? " dragging" : ""}${drag?.over === r.id ? " drop-here" : ""}`}
-                          onDragOver={(e) => {
-                            if (!canDrop(r.id)) return
-                            e.preventDefault()
-                            if (drag?.over !== r.id) setDrag({ id: drag!.id, over: r.id })
-                          }}
-                          onDrop={(e) => {
-                            e.preventDefault()
-                            dropOn(r.id)
-                            setDrag(null)
-                          }}
-                        >
-                          <span
-                            className="drag-handle"
-                            draggable
-                            title="Drag to reorder"
-                            aria-hidden="true"
-                            onDragStart={(e) => {
-                              e.dataTransfer.effectAllowed = "move"
-                              e.dataTransfer.setData("text/plain", r.id)
-                              const li = e.currentTarget.closest("li")
-                              if (li) e.dataTransfer.setDragImage(li, 12, 12)
-                              setDrag({ id: r.id, over: null })
-                            }}
-                            onDragEnd={() => setDrag(null)}
-                          >
-                            ⋮⋮
-                          </span>
+                        <li key={r.id} className={`rec edit-rec${r.hidden ? " edit-hidden" : ""}`}>
+                          <Grip {...grip} />
                           <div className="grow edit-fields">
                             <input className="input" maxLength={80} value={r.name} placeholder={r.source_name} aria-label={`Name for ${r.source_name}`} onChange={(e) => update(r.id, { name: e.target.value })} />
                             <select className="select" value={r.account_type} aria-label={`Type of ${label}`} onChange={(e) => setType(r.id, e.target.value)}>
@@ -256,8 +214,8 @@ function EditAccounts({ d, run, onDone }: { d: Data; run: PageProps["run"]; onDo
                           </div>
                         </li>
                       )
-                    })}
-                  </ul>
+                    }}
+                  </SortableList>
                 </section>
               ),
             }
@@ -322,29 +280,10 @@ function DuplicatePair({ x, run }: { x: AccountFull & { kept: AccountFull }; run
   )
 }
 
-type RowDnd = { dragging: boolean; over: boolean; start: () => void; end: () => void; hover: (e: React.DragEvent) => void; drop: () => void }
-
-function Row({ a, action, dnd }: { a: AccountFull; action?: ReactNode; dnd?: RowDnd }) {
+function Row({ a, action, grip }: { a: AccountFull; action?: ReactNode; grip?: Handle }) {
   return (
-    <li className={`rec${dnd?.dragging ? " dragging" : ""}${dnd?.over ? " drop-here" : ""}`} onDragOver={dnd?.hover} onDrop={(e) => { e.preventDefault(); dnd?.drop() }}>
-      {dnd && (
-        <span
-          className="drag-handle"
-          draggable
-          title="Drag to reorder"
-          aria-hidden="true"
-          onDragStart={(e) => {
-            e.dataTransfer.effectAllowed = "move"
-            e.dataTransfer.setData("text/plain", a.id)
-            const li = e.currentTarget.closest("li")
-            if (li) e.dataTransfer.setDragImage(li, 12, 12)
-            dnd.start()
-          }}
-          onDragEnd={dnd.end}
-        >
-          ⋮⋮
-        </span>
-      )}
+    <li className="rec">
+      {grip && <Grip {...grip} />}
       <a className="grow acct-link" href={`#/accounts/${a.id}`}>
         <div className="t">
           {a.name} {a.is_manual && <span className="pending-tag">Manual</span>} {a.stale && <span className="pending-tag warn-tag">No new data in 3+ days</span>}
@@ -369,20 +308,12 @@ export function AccountsPage({ version, run }: PageProps) {
   const [showHidden, setShowHidden] = useState(false)
   const [editing, setEditing] = useState(false)
   const { isShut, toggle } = useCollapsed()
-  // Drag an account onto another one in its group and the new order is saved straight away.
-  const [drag, setDrag] = useState<{ id: string; over: string | null } | null>(null)
-  const reorder = async (groupKey: string, fromId: string, toId: string) => {
-    if (!d || fromId === toId) return
-    const groups = d.groups.map((g) => {
-      if (g.key !== groupKey) return g
-      const from = g.accounts.find((x) => x.id === fromId)!
-      const without = g.accounts.filter((x) => x.id !== fromId)
-      const forward = g.accounts.indexOf(from) < g.accounts.findIndex((x) => x.id === toId)
-      without.splice(without.findIndex((x) => x.id === toId) + (forward ? 1 : 0), 0, from)
-      return { ...g, accounts: without }
-    })
+  // Drag an account to another place in its group and the new order is saved straight away.
+  const reorder = (groupKey: string, accounts: AccountFull[]) => {
+    if (!d) return
+    const groups = d.groups.map((g) => (g.key === groupKey ? { ...g, accounts } : g))
     setD({ ...d, groups })
-    await run(api.arrangeAccounts(groups.flatMap((g) => g.accounts).map((x) => ({ id: x.id, name: x.name, account_type: x.account_type, hidden: false }))))
+    run(api.arrangeAccounts(groups.flatMap((g) => g.accounts).map((x) => ({ id: x.id, name: x.name, account_type: x.account_type, hidden: false }))))
   }
   const [pair, setPair] = useState({ keep: "", duplicate: "" })
   const [linking, setLinking] = useState(false)
@@ -437,29 +368,9 @@ export function AccountsPage({ version, run }: PageProps) {
                   </span>
                 </FoldHead>
                 {!isShut(g.key) && (
-                  <ul className="rec-list">
-                    {g.accounts.map((a) => (
-                      <Row
-                        key={a.id}
-                        a={a}
-                        dnd={{
-                          dragging: drag?.id === a.id,
-                          over: drag?.over === a.id,
-                          start: () => setDrag({ id: a.id, over: null }),
-                          end: () => setDrag(null),
-                          hover: (e) => {
-                            if (!drag || drag.id === a.id || !g.accounts.some((x) => x.id === drag.id)) return
-                            e.preventDefault()
-                            if (drag.over !== a.id) setDrag({ id: drag.id, over: a.id })
-                          },
-                          drop: () => {
-                            if (drag && g.accounts.some((x) => x.id === drag.id)) reorder(g.key, drag.id, a.id)
-                            setDrag(null)
-                          },
-                        }}
-                      />
-                    ))}
-                  </ul>
+                  <SortableList items={g.accounts} label={(a) => a.name} onOrder={(next) => reorder(g.key, next)}>
+                    {(a, grip) => <Row key={a.id} a={a} grip={grip} />}
+                  </SortableList>
                 )}
               </section>
             ),
@@ -849,7 +760,7 @@ export function AccountPage({ id, o, version, run }: PageProps & { id: string })
       </div>
       {a.account_type === "hysa" && <ApyCard key={`${a.id}-${d.apy?.percent}-${d.apy?.source}`} id={a.id} apy={d.apy ?? null} run={run} />}
       {d.loan && <LoanTermsCard key={`${a.id}-${d.loan.rate_bps}-${d.loan.payment_cents}`} id={a.id} balance={a.balance_cents} terms={d.loan} run={run} />}
-      {!!d.holdings?.length && <Holdings d={{ holdings: d.holdings }} period={false} scope="account" />}
+      {!!d.holdings?.length && <Holdings d={{ holdings: d.holdings }} period={false} scope="account" onCost={(securityId, cost) => run(api.saveCost(a.id, securityId, cost))} />}
       <section className="tx-card">
         <div className="tx-head">
           <FoldHead title={`${monthName} Transactions`} shut={isShut("account-recent")} onToggle={() => toggle("account-recent")}>

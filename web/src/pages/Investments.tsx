@@ -1,6 +1,6 @@
-import { useEffect, useState, type ReactNode } from "react"
+import { Fragment, useEffect, useState, type ReactNode } from "react"
 import { api, type InvestPage, type LoanTerms, type LoansPage } from "../api"
-import { typeColor, cap, costBasis, payoff, dollars, longDate, money, pct, percents, securityTypeLabel, securityTypeOne, signed, price, shares } from "../format"
+import { typeColor, cap, costBasis, payoff, dollars, longDate, money, pct, percents, securityTypeLabel, securityTypeOne, signed, price, shares, parseDate, toInput, txnDate } from "../format"
 import { AreaChart } from "../components/Charts"
 import { Failed, Loading, MonthBars, PageHead, PERIODS, Stat } from "../components/Bits"
 import { FoldHead, useCollapsed } from "../components/Fold"
@@ -49,7 +49,9 @@ const costHint = (h: HoldingRow) =>
     ? "Estimate: your institution doesn't send a cost. Coins you moved in count at their value that day, which may not be what you first paid."
     : h.cost_from === "purchases"
       ? "Your institution doesn't send a cost, so this is added up from your purchases."
-      : undefined
+      : h.cost_from === "yours"
+        ? "The cost you entered."
+        : undefined
 const about = (h: HoldingRow) => (h.cost_from === "deposits" ? "≈" : "")
 /** Total gain or loss as a percent of what was paid. */
 const gainPct = (h: HoldingRow) => (h.gain_cents != null && h.cost_basis_cents ? (h.gain_cents / h.cost_basis_cents) * 100 : null)
@@ -86,8 +88,46 @@ function SortTh({ k, label, right, hint, sort, onSort }: { k: SortKey; label: st
 
 const tone = (v: number | null) => (v == null ? "muted" : v >= 0 ? "good" : "bad")
 
+/** Only what your institution doesn't send can be typed; cash costs what it's worth. */
+const canTypeCost = (h: HoldingRow) => h.type !== "cash" && (h.cost_basis_cents == null || !!h.cost_from)
+
+/** What you paid in total for one holding. */
+function CostForm({ h, onSave, onDone }: { h: HoldingRow; onSave: (securityId: number, cost: string) => Promise<boolean>; onDone: () => void }) {
+  const yours = h.cost_from === "yours"
+  const [cost, setCost] = useState(yours ? toInput(h.cost_basis_cents) : "")
+  const save = async (value: string) => {
+    if (await onSave(h.id, value)) onDone()
+  }
+  return (
+    <form
+      className="cost-form"
+      onKeyDown={(e) => e.key === "Escape" && onDone()}
+      onSubmit={(e) => {
+        e.preventDefault()
+        save(cost)
+      }}
+    >
+      <label>
+        <span>
+          Total you paid for {shares(Number(h.quantity))} {h.symbol && h.symbol.length < 6 ? h.symbol : "shares"}
+        </span>
+        <input className="input" autoFocus required inputMode="decimal" maxLength={14} placeholder={h.cost_basis_cents != null ? toInput(h.cost_basis_cents) : "1250.00"} value={cost} onChange={(e) => setCost(e.target.value)} />
+      </label>
+      <button className="btn-accent">Save</button>
+      {yours && (
+        <button type="button" className="btn-ghost" onClick={() => save("")}>
+          Remove my cost
+        </button>
+      )}
+      <button type="button" className="btn-ghost" onClick={onDone}>
+        Cancel
+      </button>
+    </form>
+  )
+}
+
 /** `scope` "account" is one account's page: no account names under each holding, and shares are of that account. */
-export function Holdings({ d, period = true, scope = "all" }: { d: Pick<InvestPage, "holdings" | "without_holdings"> & { selected?: string | null }; period?: boolean; scope?: "all" | "account" }) {
+export function Holdings({ d, period = true, scope = "all", onCost }: { d: Pick<InvestPage, "holdings" | "without_holdings"> & { selected?: string | null }; period?: boolean; scope?: "all" | "account"; onCost?: (securityId: number, cost: string) => Promise<boolean> }) {
   const total = d.holdings.reduce((s, h) => s + h.value_cents, 0) || 1
   const byType = new Map<string, number>()
   for (const h of d.holdings) byType.set(h.type, (byType.get(h.type) ?? 0) + h.value_cents)
@@ -95,6 +135,7 @@ export function Holdings({ d, period = true, scope = "all" }: { d: Pick<InvestPa
   const slices = percents(types.map(([, v]) => v / total))
   const { isShut, toggle } = useCollapsed()
   const shut = isShut("holdings")
+  const [costFor, setCostFor] = useState<number | null>(null)
   const oneAccount = scope === "account" || !!d.selected
   const [sort, setSort] = useState<{ key: SortKey; dir: 1 | -1 } | null>(null)
   // Words start A to Z, numbers biggest first; the same column again flips it.
@@ -135,7 +176,7 @@ export function Holdings({ d, period = true, scope = "all" }: { d: Pick<InvestPa
       {!shut && (
         <>
           <div className="tx-scroll">
-            <table className="tx tx-hold">
+            <table className={onCost ? "tx tx-hold" : "tx tx-hold no-cost"}>
               <thead>
                 <tr>
                   <SortTh k="holding" label="Holding" sort={sort} onSort={onSort} />
@@ -153,23 +194,38 @@ export function Holdings({ d, period = true, scope = "all" }: { d: Pick<InvestPa
               </thead>
               <tbody>
                 {rows.map((h) => (
-                  <tr key={`${h.id}-${h.accounts.join()}`}>
+                  <Fragment key={`${h.id}-${h.accounts.join()}`}>
+                  <tr>
                     <td>
                       <div className="merchant hold-name">
                         {h.symbol && <span className="ticker" style={{ color: typeColor(h.type), background: `${typeColor(h.type)}1f` }}>{h.symbol}</span>} <span className="hold-title" title={h.name}>{h.name}</span>
                       </div>
                     </td>
                     <td className="muted">{securityTypeOne(h.type)}</td>
-                    <td className="r num muted">{shares(Number(h.quantity))}</td>
+                    <td className="r num muted">{h.type === "cash" ? "—" : shares(Number(h.quantity))}</td>
                     <td className="r num muted">{unitPrice(h) != null ? price(unitPrice(h)!) : "—"}</td>
                     <td className="r num muted" title={costHint(h)}>{avgCost(h) != null ? about(h) + price(avgCost(h)!) : "—"}</td>
-                    <td className="r num muted" title={costHint(h)}>{h.cost_basis_cents != null ? about(h) + money(h.cost_basis_cents) : "—"}</td>
+                    <td className="r num muted" title={costHint(h)}>
+                      {onCost && canTypeCost(h) ? (
+                        <button type="button" className="cost-btn num" aria-expanded={costFor === h.id} aria-label={`${h.cost_basis_cents != null ? "Change" : "Add"} the cost of ${h.symbol || h.name}`} onClick={() => setCostFor(costFor === h.id ? null : h.id)}>
+                          {h.cost_basis_cents != null ? about(h) + money(h.cost_basis_cents) : "Add cost"}
+                        </button>
+                      ) : h.cost_basis_cents != null ? about(h) + money(h.cost_basis_cents) : "—"}
+                    </td>
                     <td className="r num">{money(h.value_cents)}</td>
                     <td className="r num muted">{((h.value_cents / total) * 100).toFixed(1)}%</td>
                     <td className={`r num ${tone(h.gain_cents)}`}>{h.gain_cents == null ? "—" : signed(h.gain_cents, dollars)}</td>
                     <td className={`r num ${tone(gainPct(h))}`}>{gainPct(h) == null ? "—" : `${gainPct(h)! >= 0 ? "+" : "−"}${Math.abs(gainPct(h)!).toFixed(2)}%`}</td>
                     {period && <td className={`r num ${tone(h.period_change_cents)}`}>{h.period_change_cents == null ? "—" : signed(h.period_change_cents, dollars)}</td>}
                   </tr>
+                  {onCost && costFor === h.id && (
+                    <tr className="cost-row">
+                      <td colSpan={period ? 11 : 10}>
+                        <CostForm h={h} onSave={onCost} onDone={() => setCostFor(null)} />
+                      </td>
+                    </tr>
+                  )}
+                  </Fragment>
                 ))}
               </tbody>
             </table>
@@ -211,8 +267,21 @@ function useInvest(kind: "investments" | "hsa", version: number) {
   return { d, error, setPeriod, account, setAccount }
 }
 
-/** "Over the last year", "So far this year"… for the period buttons. */
-const periodPhrase = (k: string) => ({ "1M": "Over the last month", "3M": "Over the last 3 months", YTD: "So far this year", "1Y": "Over the last year", ALL: "All time" })[k] ?? `Over ${k}`
+/** "Over the last year", "So far this year"… for the period buttons, or "Since Dec 18" when the balances don't go back that far. */
+export function periodPhrase(k: string, start: string, finish: string) {
+  const f = parseDate(finish)
+  const back = (days: number) => new Date(f.getFullYear(), f.getMonth(), f.getDate() - days)
+  const phrases: Record<string, [string, Date]> = {
+    "1M": ["Over the last month", back(28)],
+    "3M": ["Over the last 3 months", back(89)],
+    YTD: ["So far this year", new Date(f.getFullYear(), 0, 1)],
+    "1Y": ["Over the last year", back(364)],
+  }
+  const [text, from] = phrases[k] ?? []
+  // A few days short (a weekend, a holiday) is still the period.
+  const late = from && (parseDate(start).getTime() - from.getTime()) / 86_400_000 > 5
+  return text && !late ? text : `Since ${txnDate(start)}`
+}
 
 export function InvestmentsPage({ version }: PageProps) {
   const { d, error, setPeriod, account, setAccount } = useInvest("investments", version)
@@ -220,6 +289,7 @@ export function InvestmentsPage({ version }: PageProps) {
   if (!d) return <Loading />
   const history = d.chart.length > 1
   const cost = costBasis(d.holdings)
+  const cash = d.empty ? 0 : d.accounts.reduce((s, a) => s + (a.cash_cents ?? 0), 0)
   return (
     <>
       <PageHead title="Investments">
@@ -231,9 +301,9 @@ export function InvestmentsPage({ version }: PageProps) {
         <>
           <div className="kpis">
             <Stat label="Value" value={dollars(d.perf!.end_value_cents)} />
-            <Stat label="Change" value={history ? signed(d.perf!.change_cents, dollars) : "—"} tone={!history ? undefined : d.perf!.change_cents >= 0 ? "good" : "bad"} sub={!history ? "Not enough history yet" : periodPhrase(d.period.key)} />
-            <Stat label="Market gain" value={history ? signed(d.perf!.gain_cents, dollars) : "—"} tone={!history ? undefined : d.perf!.gain_cents >= 0 ? "good" : "bad"} sub={!history ? "Not enough history yet" : periodPhrase(d.period.key)} />
-            <Stat label="Gain on cost" value={cost ? signed(cost.gain_cents, dollars) : "—"} tone={!cost ? undefined : cost.gain_cents >= 0 ? "good" : "bad"} sub={cost ? <span title={`On ${dollars(cost.cost_cents)} cost basis${cost.missing ? `; ${cost.missing} holdings have no cost basis and are left out` : ""}`}>Since you bought them</span> : "No cost basis reported"} />
+            <Stat label="Change" rate={history && d.perf!.start_value_cents > 0 ? d.perf!.change_cents / d.perf!.start_value_cents : null} value={history ? signed(d.perf!.change_cents, dollars) : "—"} tone={!history ? undefined : d.perf!.change_cents >= 0 ? "good" : "bad"} sub={!history ? "Not enough history yet" : periodPhrase(d.period.key, d.perf!.start, d.perf!.finish)} />
+            <Stat label="Market gain" rate={history ? d.perf!.return_rate : null} value={history ? signed(d.perf!.gain_cents, dollars) : "—"} tone={!history ? undefined : d.perf!.gain_cents >= 0 ? "good" : "bad"} sub={!history ? "Not enough history yet" : periodPhrase(d.period.key, d.perf!.start, d.perf!.finish)} />
+            <Stat label="Gain on cost" rate={cost && cost.cost_cents > 0 ? cost.gain_cents / cost.cost_cents : null} value={cost ? signed(cost.gain_cents, dollars) : "—"} tone={!cost ? undefined : cost.gain_cents >= 0 ? "good" : "bad"} sub={cost ? <span title={`On ${dollars(cost.cost_cents)} cost basis${cost.missing ? `; ${cost.missing} holdings have no cost basis and are left out` : ""}`}>Since you bought them</span> : "No cost basis reported"} />
           </div>
           <div className="row">
             <div className="acct-chart" style={{ flex: "2 1 520px", minWidth: 0, display: "flex", flexDirection: "column" }}>
@@ -246,6 +316,7 @@ export function InvestmentsPage({ version }: PageProps) {
                 <li className={`rec acct-pick ${!account ? "on" : ""}`}>
                   <button className="grow link-btn" aria-pressed={!account} onClick={() => setAccount(undefined)}>
                     <div className="t">All accounts</div>
+                    {cash > 0 && <div className="s">{dollars(cash)} not invested</div>}
                   </button>
                 </li>
                 {d.accounts.map((a) => (
@@ -255,6 +326,7 @@ export function InvestmentsPage({ version }: PageProps) {
                       <div className="s">
                         {a.institution} · {a.type_label}
                       </div>
+                      {!!a.cash_cents && <div className="s">{dollars(a.cash_cents)} not invested</div>}
                     </button>
                     <div style={{ textAlign: "right" }}>
                       <div className="num">{a.value_cents != null ? dollars(a.value_cents) : "—"}</div>
@@ -293,10 +365,10 @@ export function HsaPage({ version }: PageProps) {
       ) : (
         <>
           <div className="kpis">
-            <Stat label="Balance" value={dollars(h.total_cents)} sub={`${dollars(h.invested_cents)} invested · ${dollars(h.cash_cents)} cash`} />
+            <Stat label="Balance" value={dollars(h.total_cents)} sub={d.holdings.length ? `${dollars(h.invested_cents)} invested · ${dollars(h.cash_cents)} cash` : undefined} />
             <Stat label={`${h.year} deposits`} value={dollars(h.deposits_ytd_cents)} tone="good" />
             <Stat label={`${h.year} withdrawals`} value={dollars(h.withdrawals_ytd_cents)} />
-            <Stat label="Market gain" value={d.chart.length > 1 ? signed(d.perf!.gain_cents, dollars) : "—"} tone={d.chart.length < 2 ? undefined : d.perf!.gain_cents >= 0 ? "good" : "bad"} sub={d.chart.length < 2 ? "Not enough history yet" : d.perf!.return_rate != null ? pct(d.perf!.return_rate) : undefined} />
+            <Stat label="Market gain" rate={d.chart.length > 1 ? d.perf!.return_rate : null} value={d.chart.length > 1 ? signed(d.perf!.gain_cents, dollars) : "—"} tone={d.chart.length < 2 ? undefined : d.perf!.gain_cents >= 0 ? "good" : "bad"} sub={d.chart.length < 2 ? "Not enough history yet" : periodPhrase(d.period.key, d.perf!.start, d.perf!.finish)} />
           </div>
           <Perf d={d} label="HSA value" picker={<PeriodPicker value={d.period.key} onChange={setPeriod} />} />
           <Holdings d={d} />

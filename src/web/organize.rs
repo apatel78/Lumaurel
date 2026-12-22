@@ -66,7 +66,7 @@ fn ids_of(pairs: &[(String, String)]) -> Vec<Uuid> {
 // ---- Trips -----------------------------------------------------------------
 
 /// GET /api/v1/trips — every trip with its totals and top categories.
-pub async fn trips(State(st): State<AppState>) -> Res {
+pub async fn trips(State(st): State<AppState>, ctx: Ctx) -> Res {
     let mut conn = st.db.acquire().await?;
     let rows: Vec<(i64, String, Option<NaiveDate>, Option<NaiveDate>, Option<String>, i64, i64, Option<NaiveDate>, Option<NaiveDate>)> = sqlx::query_as(
         "SELECT tr.id, tr.name, tr.start_date, tr.end_date, tr.note, count(t.id), coalesce(-sum(t.amount_cents), 0)::bigint,
@@ -91,7 +91,8 @@ pub async fn trips(State(st): State<AppState>) -> Res {
                     "first_date": r.7, "last_date": r.8, "by_category": by_category })
         })
         .collect();
-    Ok(Json(json!({ "trips": list })).into_response())
+    let suggestions = crate::trips::suggestions(&mut conn, ctx.today).await?;
+    Ok(Json(json!({ "trips": list, "suggestions": suggestions })).into_response())
 }
 
 /// A bill that repeats (rent, a subscription) isn't part of a trip just because it fell during one.
@@ -263,6 +264,14 @@ pub async fn add_to_trip(State(st): State<AppState>, Path(id): Path<i64>, Form(p
     let name: String = sqlx::query_scalar("SELECT name FROM trips WHERE id = $1").bind(id).fetch_optional(&st.db).await?.or_404()?;
     let n = sqlx::query("UPDATE transactions SET trip_id = $1, updated_at = now() WHERE id = ANY($2)").bind(id).bind(&ids).execute(&st.db).await?.rows_affected();
     ok(format!("Added {} to {name}", pluralize(n as i64, "transaction")))
+}
+
+/// POST /api/v1/trips/dismiss — key: a suggested trip that wasn't one.
+pub async fn dismiss_trip(State(st): State<AppState>, Form(p): Pairs) -> Res {
+    let Ok(key) = Uuid::parse_str(field(&p, "key")) else { return invalid("Nothing to dismiss") };
+    let mut conn = st.db.acquire().await?;
+    crate::trips::dismiss(&mut conn, key).await?;
+    ok("Won't suggest that again")
 }
 
 /// POST /api/v1/trips/remove — ids. Takes them out of whatever trip they're in.

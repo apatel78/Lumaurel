@@ -104,6 +104,8 @@ export interface Overview {
   accounts: Account[]
   categories: Category[]
   net_worth: [string, Cents][]
+  /** The first day all of it rests on records; before it, investments are held at their first known value. */
+  net_worth_since?: string
   investments: Investments | null
   upcoming: Upcoming[]
   recent: Txn[]
@@ -144,6 +146,29 @@ export const tabCache = {
       // Unavailable.
     }
   },
+}
+
+/** One merchant's transactions that still need a category. */
+export interface ReviewGroup {
+  payee: string
+  name: string
+  count: number
+  total_cents: Cents
+  first_date: string
+  last_date: string
+  /** A recurring item these look like. Only offered, never applied by itself. */
+  suggestion: { category_id: number; from: string } | null
+  rows: Txn[]
+}
+
+/** A stay away from home found in the transactions, offered as a trip. */
+export interface TripSuggestion {
+  key: string
+  places: string[]
+  start_date: string
+  end_date: string
+  total_cents: Cents
+  ids: string[]
 }
 
 export interface TxnPage {
@@ -360,6 +385,8 @@ export interface IncomePage {
   by_category: { category_id: number | null; total_cents: Cents; count: number }[]
   month: MonthInfo
   average_cents: Cents
+  /** How many full months the average covers. */
+  average_months: number
   months: { month: string; total_cents: Cents; paychecks: Cents; interest: Cents; dividends: Cents; other: Cents }[]
   buckets: { key: "paychecks" | "interest" | "dividends" | "other"; label: string }[]
   sources: IncomeSource[]
@@ -385,8 +412,8 @@ export interface InvestHolding {
   price_cents: Cents | null
   value_cents: Cents
   cost_basis_cents: Cents | null
-  /** No source gave the cost, so it was worked out from the purchases ("deposits": partly from coins moved in). */
-  cost_from?: "purchases" | "deposits" | null
+  /** No source gave the cost, so it was worked out from the purchases ("deposits": partly from coins moved in) or typed by you ("yours"). */
+  cost_from?: "purchases" | "deposits" | "yours" | null
   gain_cents: Cents | null
   period_change_cents: Cents | null
   accounts: string[]
@@ -399,7 +426,7 @@ export interface InvestPage {
   selected?: string | null
   perf?: Perf
   chart: Series
-  accounts: { id: string; name: string; institution: string; type_label: string; value_cents: Cents | null; gain_cents: Cents | null; return_rate: number | null }[]
+  accounts: { id: string; name: string; institution: string; type_label: string; value_cents: Cents | null; gain_cents: Cents | null; return_rate: number | null; /** Cash and money market positions. */ cash_cents?: Cents | null }[]
   holdings: InvestHolding[]
   without_holdings?: string[]
   hsa?: { total_cents: Cents; invested_cents: Cents; cash_cents: Cents; year: number; deposits_ytd_cents: Cents; withdrawals_ytd_cents: Cents }
@@ -526,11 +553,15 @@ export const api = {
       ]),
     ),
   setNote: (id: string, note: string) => post<Msg>(`/transactions/${id}/note`, pairs({ note })),
-  bulkCategory: (ids: string[], categoryId: number) => post<Msg>("/transactions/bulk_category", pairs({ ids, category_id: categoryId })),
+  /** always: true also saves a rule per merchant for new ones, false leaves the merchant's others alone; left out, it's remembered as usual. */
+  bulkCategory: (ids: string[], categoryId: number, always?: boolean) =>
+    post<Msg>("/transactions/bulk_category", pairs({ ids, category_id: categoryId, always: always === undefined ? undefined : always ? "1" : "0" })),
+  review: () => get<{ groups: ReviewGroup[] }>("/api/v1/review"),
   /** scope "merchant" renames every transaction from the same merchant. Empty name resets. */
   rename: (id: string, name: string, scope: "one" | "merchant") => post<Msg>(`/api/v1/transactions/${id}/rename`, pairs({ name, scope })),
 
-  trips: () => get<{ trips: Trip[] }>("/api/v1/trips"),
+  trips: () => get<{ trips: Trip[]; suggestions?: TripSuggestion[] }>("/api/v1/trips"),
+  dismissTrip: (key: string) => post<Msg>("/api/v1/trips/dismiss", pairs({ key })),
   trip: (id: number) => get<TripDetail>(`/api/v1/trips/${id}`),
   createTrip: (f: TripInput & { ids?: string[] }) =>
     post<Msg & { id: number }>("/api/v1/trips", pairs(f)),
@@ -626,6 +657,7 @@ export const api = {
   },
   markDuplicate: (keep: string, duplicate: string) => post<Done>("/accounts/duplicate/add", pairs({ keep, duplicate })),
   saveApy: (id: string, rate: string) => post<Done>(`/accounts/${id}/apy`, pairs({ rate })),
+  saveCost: (id: string, security_id: number, cost: string) => post<Done>(`/accounts/${id}/cost`, pairs({ security_id: String(security_id), cost })),
   saveLoanTerms: (id: string, rate: string, payment: string) => post<Done>(`/accounts/${id}/loan`, pairs({ rate, payment })),
   bulkUndo: () => post<Msg>("/transactions/bulk_undo", []),
 }

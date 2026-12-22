@@ -532,7 +532,7 @@ html:has(dialog.panel[open]) { overflow: hidden; }
 .chip-list li, .chip-list .pill { max-width: 100%; }
 /* A long category name ends in … so the amounts stay on screen. */
 .pill-name { max-width: 170px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.tx-head .select { max-width: 220px; }
+.tx-head .select { max-width: 180px; }
 /* The holdings bar: every slice full height, with what each color means underneath. */
 .tx-head > div.alloc { gap: 2px; align-items: stretch; flex-wrap: nowrap; }
 .alloc-key { list-style: none; margin: 0; padding: 0 16px 12px; display: flex; flex-wrap: wrap; gap: 6px 16px; font-size: 13px; }
@@ -579,9 +579,8 @@ html:has(dialog.panel[open]) { overflow: hidden; }
   .tx-mini .pill, .tx-mini .pill-empty { max-width: 90px; font-size: 11px; padding: 3px 6px; text-align: center; }
   .tx-mini .pill .cat-icon { display: none; }
   .tx-mini .merchant { overflow-wrap: anywhere; }
-  /* Holdings: name and value (and gain); the rest needs a wider screen. */
-  .tx-hold th:nth-child(2), .tx-hold td:nth-child(2), .tx-hold th:nth-child(3), .tx-hold td:nth-child(3),
-  .tx-hold th:nth-child(4), .tx-hold td:nth-child(4), .tx-hold th:nth-child(7), .tx-hold td:nth-child(7) { display: none; }
+  /* Holdings: name, cost, value and gain; the rest needs a wider screen. */
+  .tx-hold :is(th, td):is(:nth-child(2), :nth-child(3), :nth-child(4), :nth-child(5), :nth-child(8), :nth-child(10), :nth-child(11)) { display: none; }
   .tx-hold .merchant { overflow-wrap: anywhere; }
 }
 /* The narrowest phones: each transaction stacks, so the amount never falls off. */
@@ -717,7 +716,7 @@ tr.is-pending td.num { font-style: italic; opacity: 0.8; }
 @media (max-width: 520px) {
   .edit-fields { grid-template-columns: minmax(0, 1fr); }
   .edit-rec { flex-wrap: wrap; }
-  .edit-rec > .edit-fields { flex: 1 1 100%; }
+  .edit-rec > .edit-fields { flex: 1 1 calc(100% - 64px); }
   .edit-rec > .edit-moves { margin-left: auto; }
   .edit-fields .rate-edit { flex-wrap: wrap; white-space: normal; }
 }
@@ -761,18 +760,70 @@ tr.is-pending td.num { font-style: italic; opacity: 0.8; }
 .sort-btn { text-align: left; }
 .sort-arrow { display: inline-block; width: 8px; font-size: 8px; color: var(--accent); }
 
-.drag-handle { cursor: grab; color: var(--muted, #8a8f98); user-select: none; padding: 0 8px 0 0; font-size: 16px; letter-spacing: -2px; align-self: center; }
-.drag-handle:active { cursor: grabbing; }
-.edit-rec.dragging { opacity: 0.45; }
-.edit-rec.drop-here { box-shadow: 0 -2px 0 0 var(--accent, #00a888); }
 
 .hold-name { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .hold-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; max-width: 260px; }
 .hold-name .ticker { flex: none; white-space: nowrap; }
-.hold-title { max-width: 190px; }
 .tx-hold th, .tx-hold td { padding-left: 8px; padding-right: 8px; }
-.hold-title { max-width: 170px; }
-.hold-title { max-width: 120px; }
 .tx-hold th, .tx-hold td { padding-left: 6px; padding-right: 6px; }
 .tx-hold td:nth-child(2) { white-space: nowrap; }
-.hold-title { max-width: 220px; }
+@media (min-width: 641px) { .hold-title { max-width: clamp(130px, calc(100vw - 1255px), 260px); } }
+/* A top card's percentage: a pill in the corner, level with the label, so it never moves the figure. */
+.kpi:has(> .rate) { position: relative; }
+.kpi:has(> .rate) .label { padding-right: 64px; }
+.kpi .rate { position: absolute; top: 12px; right: 12px; font-size: 12px; font-weight: 600; line-height: 1; padding: 5px 8px; border-radius: 999px; white-space: nowrap; background: color-mix(in srgb, currentColor 14%, transparent); }
+@media (max-width: 640px) { .kpi .rate { top: 9px; right: 9px; } }
+/* Which accounts stopped getting data, under the sync time. */
+.attention { font-size: 12px; color: var(--muted); display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.attention a { padding-bottom: 3px; color: var(--text); text-decoration: underline; text-underline-offset: 2px; text-decoration-color: var(--dash); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (pointer: coarse) { .attention a { padding: 10px 0; } }
+/* A cost you can type yourself, and the line it's typed on. */
+.cost-btn { border: 0; background: transparent; padding: 0; font: inherit; color: inherit; cursor: pointer; text-decoration: underline dotted; text-underline-offset: 3px; white-space: nowrap; }
+.cost-btn:hover { color: var(--text); }
+@media (pointer: coarse) { .cost-btn { min-height: 44px; } }
+.cost-form { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: flex-end; gap: 8px; }
+.cost-form label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
+.cost-form .input { width: 200px; }
+@media (max-width: 640px) {
+  .cost-form { position: sticky; left: 6px; width: calc(100vw - 48px); justify-content: flex-start; }
+  .cost-form label { flex: 1 1 100%; }
+  .cost-form .input { width: 100%; }
+}
+@media (max-width: 640px) {
+  .tx-hold { min-width: 0; }
+  .tx-hold th, .tx-hold th .sort-btn { white-space: normal; text-align: inherit; }
+  .tx-hold .hold-title { max-width: 26vw; }
+  .tx-hold.no-cost :is(th, td):nth-child(6) { display: none; }
+}
+/* Reviewing a merchant at a time. */
+.review-mode { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; padding: 0 16px 12px; font-size: 13px; }
+.review-groups, .review-list { list-style: none; margin: 0; padding: 0; }
+.review { border-top: 1px solid var(--line-row); padding: 10px 16px; }
+.review-row { display: flex; align-items: center; gap: 14px; }
+.review-name { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; border: 0; background: transparent; color: inherit; font: inherit; text-align: left; padding: 0; cursor: pointer; }
+.review-name > span { min-width: 0; }
+.review-name .t, .review-name .s { display: block; }
+.review-name .t { font-weight: 500; overflow-wrap: anywhere; }
+.review-name .s { font-size: 12px; color: var(--muted); }
+.review-name:hover .t { color: var(--accent); }
+.review-sum { font-weight: 600; white-space: nowrap; }
+.review-pick { display: flex; align-items: center; justify-content: flex-end; gap: 10px; flex: 0 0 430px; }
+.review-pick .check { display: flex; align-items: center; gap: 6px; font-size: 13px; white-space: nowrap; }
+.review-list { margin: 8px 0 4px 26px; }
+.review-list label { display: flex; align-items: baseline; gap: 10px; padding: 5px 0; font-size: 13px; }
+.review-list .grow { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.review-date { flex: 0 0 52px; }
+.date-range { display: inline-flex; align-items: center; gap: 6px; }
+/* A category's limit button sits on the line under the amount, so it adds no height. */
+.cat-row.has-limit { position: relative; }
+.cat-row.has-limit .cat-main { align-items: flex-start; }
+.cat-row.has-limit .cat-main > .dot, .cat-row.has-limit .cat-main > .cat-icon { margin-top: 8px; }
+.limit-btn.small { position: absolute; right: 0; top: 30px; padding: 0; line-height: 16px; }
+@media (hover: hover) { .limit-btn { opacity: 0; } .cat-row:hover .limit-btn, .limit-btn:focus-visible { opacity: 1; } }
+@media (max-width: 900px) {
+  .review-row { flex-wrap: wrap; }
+  .review-pick { flex: 1 1 100%; flex-wrap: wrap; justify-content: flex-start; padding-left: 26px; }
+  .review-pick .select { flex: 1 1 140px; min-width: 0; }
+  .review-list { margin-left: 0; }
+}
+@media (max-width: 900px) { .tx-head .select { max-width: 100%; } }

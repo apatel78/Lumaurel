@@ -111,6 +111,8 @@ pub const INCOME_LINES: &str = "FROM transactions t
          LEFT JOIN transaction_splits s ON s.transaction_id = t.id
          LEFT JOIN categories c ON c.id = coalesce(s.category_id, t.category_id)
          WHERE NOT a.hidden
+           -- Interest, dividends or a match inside a retirement account isn't money you can spend.
+           AND a.account_type <> 'retirement'
            -- A split deposit counts its income lines, whatever the rest of it was.
            AND (CASE WHEN s.transaction_id IS NULL THEN t.kind IN ('income', 'interest') AND coalesce(c.kind, 'income') = 'income'
                 ELSE c.kind = 'income' AND t.amount_cents > 0 END)
@@ -208,8 +210,25 @@ pub async fn monthly(db: &mut PgConnection, end_month: NaiveDate, n: i32) -> sql
     Ok(out.into_values().collect())
 }
 
-/// Average of complete months that have any income, so a new app is not dragged down by empty months.
-pub fn average_monthly(months: &[MonthIncome], current_month: NaiveDate) -> i64 {
-    let complete: Vec<&MonthIncome> = months.iter().filter(|m| m.month < current_month && m.total > 0).collect();
-    if complete.is_empty() { 0 } else { complete.iter().map(|m| m.total).sum::<i64>() / complete.len() as i64 }
+/// Average of complete months, and how many that was. It starts at the first month with real income (a tenth of
+/// the best one): before your main account's history begins there's only the odd cent of interest.
+pub fn average_monthly(months: &[MonthIncome], current_month: NaiveDate) -> (i64, usize) {
+    let complete: Vec<i64> = months.iter().filter(|m| m.month < current_month).map(|m| m.total).collect();
+    let best = complete.iter().copied().max().unwrap_or(0);
+    let counted: Vec<i64> = complete.into_iter().skip_while(|t| *t * 10 < best).filter(|t| *t > 0).collect();
+    if counted.is_empty() { (0, 0) } else { (counted.iter().sum::<i64>() / counted.len() as i64, counted.len()) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_average_starts_when_the_history_does() {
+        let m = |month: u32, total| MonthIncome { month: NaiveDate::from_ymd_opt(2026, month, 1).unwrap(), total, ..Default::default() };
+        let now = NaiveDate::from_ymd_opt(2026, 12, 1).unwrap();
+        assert_eq!(average_monthly(&[m(8, 2), m(9, 11_100), m(10, 1_700_000), m(11, 1_500_000), m(12, 9_999_999)], now), (1_600_000, 2));
+        assert_eq!(average_monthly(&[m(9, 400_000), m(10, 0), m(11, 10_000)], now), (205_000, 2), "a lean month after that still counts");
+        assert_eq!(average_monthly(&[m(12, 5)], now), (0, 0));
+    }
 }

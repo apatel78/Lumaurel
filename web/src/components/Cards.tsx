@@ -32,7 +32,9 @@ export const overWhat = (series: [string, number][], today: string) => {
 }
 
 export function Kpis({ o }: { o: Overview }) {
-  const nw = o.net_worth
+  // Counted from the first day it all rests on records, not on investments held flat.
+  const known = o.net_worth.filter(([d]) => !o.net_worth_since || d >= o.net_worth_since)
+  const nw = known
   const first = nw[0]?.[1] ?? 0
   const change = (nw[nw.length - 1]?.[1] ?? 0) - first
   const count = (g: string[]) => o.accounts.filter((a) => g.includes(a.group)).length
@@ -46,7 +48,7 @@ export function Kpis({ o }: { o: Overview }) {
           <Sparkline points={nw} />
         </span>
         <span className={`sub ${change >= 0 ? "good" : "bad"}`} style={{ fontWeight: 500 }}>
-          {signed(change, dollars)} {overWhat(o.net_worth, o.today)}
+          {signed(change, dollars)} {overWhat(nw, o.today)}
         </span>
       </a>
       <a className="kpi" href="#/accounts">
@@ -95,7 +97,7 @@ export function NetWorthCard({ o }: { o: Overview }) {
       <div className="card-head">
         <div>
           <h2>Net worth</h2>
-          <p className="sub">{range === "1M" ? "Last month" : range === "3M" ? "Last 3 months" : "Last 12 months"}</p>
+          <p className="sub">{from && points.length === o.net_worth.length && points.length < 360 ? `Since ${shortDate(from[0])}` : range === "1M" ? "Last month" : range === "3M" ? "Last 3 months" : "Last 12 months"}</p>
         </div>
         <div className="seg" role="group" aria-label="Period">
           {RANGES.map((r) => (
@@ -106,7 +108,11 @@ export function NetWorthCard({ o }: { o: Overview }) {
         </div>
       </div>
       <AreaChart points={points} label={label} />
-      <p className="note">Cash and card history is worked back from transactions; investment history fills in as daily syncs run</p>
+      <p className="note">
+        {from && o.net_worth_since && from[0] < o.net_worth_since
+          ? `Investments are only on record since ${shortDate(o.net_worth_since)}, so before that the line shows them at that day's value. Cash and cards are worked back from transactions`
+          : "Cash and card history is worked back from transactions"}
+      </p>
     </section>
   )
 }
