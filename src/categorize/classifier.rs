@@ -191,13 +191,12 @@ async fn classify(db: &mut PgConnection, from: Option<NaiveDate>, to: Option<Nai
     Ok(stats)
 }
 
-/// Transactions not yet categorized that count toward spending.
+/// Transactions "To review" lists: not yet categorized, and not ignored.
 pub async fn uncategorized_count(db: &mut PgConnection) -> sqlx::Result<i64> {
-    sqlx::query_scalar(
-        "SELECT count(*) FROM transactions t JOIN accounts a ON a.id = t.account_id
-         WHERE t.category_id IS NULL AND t.kind IN ('expense','refund','income') AND a.include_in_spending AND NOT a.hidden
-           AND NOT EXISTS (SELECT 1 FROM transaction_splits s WHERE s.transaction_id = t.id)",
-    )
+    use crate::ledger::search::{IGNORED, UNCATEGORIZED};
+    sqlx::query_scalar(&format!(
+        "SELECT count(*) FROM transactions t JOIN accounts a ON a.id = t.account_id WHERE NOT a.hidden {UNCATEGORIZED} AND NOT {IGNORED}"
+    ))
     .fetch_one(db)
     .await
 }

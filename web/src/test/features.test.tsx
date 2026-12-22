@@ -261,13 +261,28 @@ describe("reviewing and dates", () => {
       groups: [{ payee: "PRIME", name: "Prime", count: 2, total_cents: -200, first_date: "2026-12-01", last_date: "2026-12-02", suggestion: { category_id: 9, from: "Amazon Prime" }, rows }],
     })
     const save = vi.fn(async () => true)
-    await render(<ReviewByMerchant cats={[transfer]} version="1" onSave={save} />)
+    const ignore = vi.fn(async () => true)
+    await render(<ReviewByMerchant cats={[transfer]} version="1" onSave={save} onIgnore={ignore} />)
     expect(el.textContent).toContain("Same as Amazon Prime in Recurring")
     expect(save).not.toHaveBeenCalled()
     await act(async () => el.querySelector<HTMLButtonElement>(".review-name")!.click())
     await act(async () => el.querySelector<HTMLInputElement>(".review-list input")!.click())
     await act(async () => button("Save 1").click())
     expect(save).toHaveBeenCalledWith(["b"], 9, false)
+    await act(async () => button("Ignore 1").click())
+    expect(ignore).toHaveBeenCalledWith(["b"], false)
+  })
+  it("changes whether an ignored merchant's new ones are ignored", async () => {
+    vi.spyOn(api, "review").mockResolvedValue({
+      groups: [{ payee: "SHOP", name: "Shop", count: 1, total_cents: -100, first_date: "2026-12-01", last_date: "2026-12-01", suggestion: null, new_ones_too: true, rows: [txn({ id: "a" })] }],
+    })
+    const yes = vi.fn(async () => true)
+    const newOnes = vi.fn(async () => true)
+    await render(<ReviewByMerchant cats={[transfer]} version="1" onSave={yes} onIgnore={yes} onRestore={yes} onNewOnes={newOnes} />)
+    const box = el.querySelector<HTMLInputElement>(".check input")!
+    expect(box.checked).toBe(true)
+    await act(async () => box.click())
+    expect(newOnes).toHaveBeenCalledWith("SHOP", false)
   })
   it("turns a date choice into days", () => {
     const now = new Date(2026, 0, 15)

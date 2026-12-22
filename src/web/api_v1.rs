@@ -79,7 +79,7 @@ pub(super) fn txn_json(t: &TxnRow) -> TxnJson {
         category_id: t.category_id,
         also_category_ids: t.also_category_ids.clone(),
         merchant_rule: t.merchant_rule,
-        needs_review: t.category_id.is_none() && t.split_count == 0 && matches!(t.kind.as_str(), "expense" | "refund" | "income"),
+        needs_review: !t.ignored && t.category_id.is_none() && t.split_count == 0 && matches!(t.kind.as_str(), "expense" | "refund" | "income"),
         split_count: t.split_count,
         merchant: t.payee(),
         display_name: t.display_name.clone(),

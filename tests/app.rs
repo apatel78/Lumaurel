@@ -3027,6 +3027,44 @@ async fn review_groups_by_merchant_and_changes_nothing_until_you_save(db: PgPool
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn ignored_ones_leave_review_but_still_count(db: PgPool) {
+    let mut a = app(db);
+    a.sign_in().await;
+    let card = plain_account(&a, "Card", "credit_card").await;
+    let shop = plain_txn(&a, card, 1, -1_000, "CORNER SHOP", "expense").await;
+    plain_txn(&a, card, 2, -2_000, "CORNER SHOP", "expense").await;
+    let other = plain_txn(&a, card, 3, -500, "ODD CHARGE", "expense").await;
+    let left = async || a.get_api("/api/v1/sidebar").await["uncategorized"].as_i64().unwrap();
+    let count = async |c: &str| a.get_api(&format!("/api/v1/transactions?category={c}")).await["count"].as_i64().unwrap();
+    assert_eq!(left().await, 3);
+
+    // Just this one: the merchant's other one, and new ones, are still asked about.
+    assert_eq!(a.post_api("/api/v1/review/ignore", &[("ids", other.to_string())]).await.status, StatusCode::OK);
+    plain_txn(&a, card, 0, -500, "ODD CHARGE", "expense").await;
+    assert_eq!((left().await, count("review").await, count("none").await), (3, 3, 4));
+
+    // The merchant for good: all of it goes, and so does the next one.
+    a.post_api("/api/v1/review/ignore", &[("ids", shop.to_string()), ("always", "1".into())]).await;
+    plain_txn(&a, card, 0, -3_000, "CORNER SHOP", "expense").await;
+    assert_eq!((left().await, count("review").await, count("none").await), (1, 1, 5));
+    let g = a.get_api("/api/v1/review?ignored=1").await["groups"].clone();
+    assert_eq!((g[0]["payee"].as_str(), g[0]["count"].as_i64(), g[0]["new_ones_too"].as_bool()), (Some("CORNER SHOP"), Some(3), Some(true)), "{g}");
+    assert_eq!((g[1]["count"].as_i64(), g[1]["new_ones_too"].as_bool()), (Some(1), Some(false)), "{g}");
+    assert_eq!(g[0]["rows"][0]["needs_review"], false);
+    assert_eq!(a.scalar::<i64>("SELECT count(*) FROM transactions WHERE category_id IS NOT NULL OR kind <> 'expense'").await, 0, "nothing else about them changes");
+
+    // Turned off later: the one that came in meanwhile stays ignored, the next is asked about. And on again.
+    let new_ones = async |on: &str| a.post_api("/api/v1/review/new_ones", &[("payee", "CORNER SHOP".to_string()), ("on", on.into())]).await.status;
+    assert_eq!((new_ones("0").await, left().await), (StatusCode::OK, 1));
+    plain_txn(&a, card, 0, -4_000, "CORNER SHOP", "expense").await;
+    assert_eq!(left().await, 2);
+    assert_eq!((new_ones("1").await, left().await), (StatusCode::OK, 1));
+
+    a.post_api("/api/v1/review/restore", &[("payee", "CORNER SHOP".to_string())]).await;
+    assert_eq!(left().await, 5);
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn trades_can_be_hidden_and_dates_narrow_the_list(db: PgPool) {
     let mut a = app(db);
     a.sign_in().await;

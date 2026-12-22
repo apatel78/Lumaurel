@@ -282,6 +282,8 @@ pub struct TxnRow {
     pub category_locked: bool,
     pub kind: String,
     pub note: Option<String>,
+    /// Left without a category on purpose (itself, or its whole merchant).
+    pub ignored: bool,
     pub split_count: i64,
     /// Your name for this one transaction.
     pub display_name: Option<String>,
@@ -297,6 +299,7 @@ pub struct TxnRow {
 
 pub const TXN_ROW_SELECT: &str = r"SELECT t.id, t.account_id, coalesce(a.display_name, a.source_name) AS account_name, a.institution AS account_institution, a.account_type, t.posted_date,
     t.amount_cents, t.description_raw, t.payee_normalized, t.pending, t.category_id, t.category_locked, t.kind, t.note,
+    (t.review_ignored OR EXISTS (SELECT 1 FROM review_ignored_payees i WHERE i.payee_normalized = t.payee_normalized)) AS ignored,
     array_remove(t.also_category_ids, t.category_id) AS also_category_ids,
     (SELECT min(r.id) FROM category_rules r WHERE r.field = 'payee' AND r.match = 'equals' AND r.enabled AND r.pattern = t.payee_normalized AND r.set_category_id = t.category_id) AS merchant_rule,
     (SELECT count(*) FROM transaction_splits s WHERE s.transaction_id = t.id) AS split_count,

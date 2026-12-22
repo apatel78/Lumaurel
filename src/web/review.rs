@@ -1,11 +1,11 @@
 //! Reviewing uncategorized transactions a merchant at a time. This only reads: a category is saved
-//! when you pick one (POST /transactions/bulk_category).
+//! when you pick one (POST /transactions/bulk_category). Ones you'd rather leave without a category can be ignored.
 
 use std::collections::HashMap;
 
-use axum::extract::State;
+use axum::extract::{Query, State};
 use axum::response::IntoResponse;
-use axum::Json;
+use axum::{Form, Json};
 use chrono::{Datelike, NaiveDate};
 use serde_json::{json, Value};
 
@@ -15,6 +15,7 @@ use crate::ledger::{edits, search};
 use crate::models::{Category, TxnRow, TXN_ROW_SELECT};
 use crate::recurring::{self, Item};
 use crate::state::AppState;
+use crate::util::pluralize;
 
 /// Whether a charge on `date` is one of this item's (a few days either side of when it's due).
 fn on_schedule(i: &Item, date: NaiveDate) -> bool {
@@ -46,17 +47,72 @@ fn recurring_for<'a>(items: &'a [Item], payee: &str, rows: &[&TxnRow]) -> Option
     })
 }
 
+/// POST /api/v1/review/ignore: ids, always ("1": the merchants' new ones too). Leaves them without a category and stops asking.
+pub async fn ignore(State(st): State<AppState>, ctx: Ctx, Form(p): Form<Vec<(String, String)>>) -> Res {
+    let ids = match edits::distinct(&all_values(&p, "ids")) {
+        Ok(ids) => ids,
+        Err(e) => return Ok(super::transactions::error_reply(&ctx, &e.to_string())),
+    };
+    let mut tx = st.db.begin().await?;
+    let n = sqlx::query("UPDATE transactions SET review_ignored = true, updated_at = now() WHERE id = ANY($1)").bind(&ids).execute(&mut *tx).await?.rows_affected();
+    if first_value(&p, "always").as_deref() == Some("1") {
+        sqlx::query("INSERT INTO review_ignored_payees (payee_normalized) SELECT DISTINCT payee_normalized FROM transactions WHERE id = ANY($1) AND payee_normalized <> '' ON CONFLICT DO NOTHING")
+            .bind(&ids)
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
+    Ok(Json(json!({ "ok": true, "message": format!("Ignored {}", pluralize(n as i64, "transaction")) })).into_response())
+}
+
+/// POST /api/v1/review/new_ones: payee, on ("1" or "0"). Whether an ignored merchant's new transactions are ignored too;
+/// the ones already ignored stay so either way.
+pub async fn new_ones(State(st): State<AppState>, ctx: Ctx, Form(p): Form<Vec<(String, String)>>) -> Res {
+    let Some(payee) = first_value(&p, "payee").filter(|p| !p.is_empty()) else { return Ok(super::transactions::error_reply(&ctx, "Pick a merchant")) };
+    let on = first_value(&p, "on").as_deref() == Some("1");
+    let mut tx = st.db.begin().await?;
+    if on {
+        sqlx::query("INSERT INTO review_ignored_payees (payee_normalized) VALUES ($1) ON CONFLICT DO NOTHING").bind(&payee).execute(&mut *tx).await?;
+    } else if sqlx::query("DELETE FROM review_ignored_payees WHERE payee_normalized = $1").bind(&payee).execute(&mut *tx).await?.rows_affected() > 0 {
+        // Those that came in meanwhile were only ignored through the merchant.
+        sqlx::query("UPDATE transactions SET review_ignored = true, updated_at = now() WHERE payee_normalized = $1 AND category_id IS NULL AND NOT review_ignored")
+            .bind(&payee)
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
+    Ok(Json(json!({ "ok": true, "message": if on { "New ones will be ignored too" } else { "New ones will show in To review" } })).into_response())
+}
+
+/// POST /api/v1/review/restore: payee. Puts a merchant's ignored transactions, and its new ones, back under "To review".
+pub async fn restore(State(st): State<AppState>, Form(p): Form<Vec<(String, String)>>) -> Res {
+    let payee = first_value(&p, "payee").unwrap_or_default();
+    let mut tx = st.db.begin().await?;
+    sqlx::query("DELETE FROM review_ignored_payees WHERE payee_normalized = $1").bind(&payee).execute(&mut *tx).await?;
+    sqlx::query("UPDATE transactions SET review_ignored = false, updated_at = now() WHERE payee_normalized = $1 AND review_ignored").bind(&payee).execute(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(Json(json!({ "ok": true, "message": "Back under To review" })).into_response())
+}
+
+#[derive(serde::Deserialize)]
+pub struct Which {
+    ignored: Option<String>,
+}
+
 /// GET /api/v1/review: what "To review" lists, grouped by merchant, the ones with most to review first.
-pub async fn groups(State(st): State<AppState>) -> Res {
+/// With ignored=1, the ones you ignored instead.
+pub async fn groups(State(st): State<AppState>, Query(q): Query<Which>) -> Res {
+    let not = if q.ignored.as_deref() == Some("1") { "" } else { "NOT" };
     let mut conn = st.db.acquire().await?;
     let rows: Vec<TxnRow> =
-        sqlx::query_as(&format!("{TXN_ROW_SELECT} WHERE NOT a.hidden {} ORDER BY t.posted_date DESC, t.id", search::TO_REVIEW)).fetch_all(&mut *conn).await?;
+        sqlx::query_as(&format!("{TXN_ROW_SELECT} WHERE NOT a.hidden {} AND {not} {} ORDER BY t.posted_date DESC, t.id", search::UNCATEGORIZED, search::IGNORED)).fetch_all(&mut *conn).await?;
     let usable: HashMap<i64, String> = Category::all(&mut conn).await?.into_iter().filter(|c| !c.archived).map(|c| (c.id, c.name)).collect();
     let items: Vec<Item> = recurring::items(&mut conn)
         .await?
         .into_iter()
         .filter(|i| !i.hidden && i.interest_account_id.is_none() && i.loan_account_id.is_none() && i.category_id.is_some_and(|c| usable.contains_key(&c)))
         .collect();
+    let quiet: Vec<String> = sqlx::query_scalar("SELECT payee_normalized FROM review_ignored_payees").fetch_all(&mut *conn).await?;
     let mut order: Vec<&str> = vec![];
     let mut by: HashMap<&str, Vec<&TxnRow>> = HashMap::new();
     for t in &rows {
@@ -81,6 +137,7 @@ pub async fn groups(State(st): State<AppState>) -> Res {
                 "first_date": list[list.len() - 1].posted_date,
                 "last_date": list[0].posted_date,
                 "suggestion": suggestion,
+                "new_ones_too": quiet.iter().any(|q| q == payee),
                 // As many as one save takes; the rest come up next.
                 "rows": list.iter().take(edits::MAX_IDS).map(|t| txn_json(t)).collect::<Vec<_>>(),
             })

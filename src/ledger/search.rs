@@ -11,9 +11,11 @@ use crate::util::parse_iso_date;
 pub const PAGE_SIZE: i64 = 100;
 pub const KINDS: [&str; 7] = ["expense", "income", "transfer", "refund", "investment", "fee", "interest"];
 
-/// Transactions that still need a category (after "WHERE ...", with t and a joined).
-pub const TO_REVIEW: &str = " AND t.category_id IS NULL AND t.kind IN ('expense', 'refund', 'income') AND a.include_in_spending
+/// Transactions without a category (after "WHERE ...", with t and a joined).
+pub const UNCATEGORIZED: &str = " AND t.category_id IS NULL AND t.kind IN ('expense', 'refund', 'income') AND a.include_in_spending
                       AND NOT EXISTS (SELECT 1 FROM transaction_splits s WHERE s.transaction_id = t.id)";
+/// You said not to ask about it, or about its merchant.
+pub const IGNORED: &str = "(t.review_ignored OR EXISTS (SELECT 1 FROM review_ignored_payees i WHERE i.payee_normalized = t.payee_normalized))";
 
 #[derive(Clone, Debug, Default, serde::Deserialize)]
 pub struct Params {
@@ -24,6 +26,7 @@ pub struct Params {
     pub min: Option<String>,
     pub max: Option<String>,
     pub status: Option<String>,
+    /// An id, "none" (uncategorized) or "review" (uncategorized, without the ones you ignored).
     pub category: Option<String>,
     pub kind: Option<String>,
     /// "hide" leaves out buys, sells and money moved inside investment accounts.
@@ -76,7 +79,7 @@ impl Search {
     /// Filters are parsed leniently from the query string: bad values are ignored.
     pub fn new(p: &Params) -> Self {
         let category = p.category.clone().filter(|c| {
-            c == "none" || (c.len() <= 9 && !c.is_empty() && c.chars().all(|ch| ch.is_ascii_digit()) && !c.starts_with('0'))
+            c == "none" || c == "review" || (c.len() <= 9 && !c.is_empty() && c.chars().all(|ch| ch.is_ascii_digit()) && !c.starts_with('0'))
         });
         Search {
             q: p.q.as_deref().map(|q| q.trim().chars().take(100).collect::<String>()).filter(|q| !q.is_empty()),
@@ -134,7 +137,10 @@ impl Search {
                 b.push(" AND t.category_id IS NULL AND NOT EXISTS (SELECT 1 FROM transaction_splits s WHERE s.transaction_id = t.id)");
             }
             Some("none") => {
-                b.push(TO_REVIEW);
+                b.push(UNCATEGORIZED);
+            }
+            Some("review") => {
+                b.push(UNCATEGORIZED).push(" AND NOT ").push(IGNORED);
             }
             Some(c) => {
                 let id: i64 = c.parse().unwrap_or(0);

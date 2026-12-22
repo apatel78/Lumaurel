@@ -829,7 +829,8 @@ tr.is-pending td.num { font-style: italic; opacity: 0.8; }
 .review-name .s { font-size: 12px; color: var(--muted); }
 .review-name:hover .t { color: var(--accent); }
 .review-sum { font-weight: 600; white-space: nowrap; }
-.review-pick { display: flex; align-items: center; justify-content: flex-end; gap: 10px; flex: 0 0 430px; }
+.review-pick { display: flex; align-items: center; justify-content: flex-end; gap: 10px; flex: 0 0 510px; }
+.review-pick.ignored { flex: 0 0 auto; }
 .review-pick .check { display: flex; align-items: center; gap: 6px; font-size: 13px; white-space: nowrap; }
 .review-list { margin: 8px 0 4px 26px; }
 .review-list label { display: flex; align-items: baseline; gap: 10px; padding: 5px 0; font-size: 13px; }
@@ -841,7 +842,7 @@ tr.is-pending td.num { font-style: italic; opacity: 0.8; }
 .cat-row.has-limit .cat-main { align-items: flex-start; }
 .cat-row.has-limit .cat-main > .dot, .cat-row.has-limit .cat-main > .cat-icon { margin-top: 8px; }
 .limit-btn.small { position: absolute; right: -8px; top: 26px; padding: 4px 8px; line-height: 16px; }
-@media (max-width: 900px) {
+@media (max-width: 1180px) {
   .review-row { flex-wrap: wrap; }
   .review-pick { flex: 1 1 100%; flex-wrap: wrap; justify-content: flex-start; padding-left: 26px; }
   .review-pick .select { flex: 1 1 140px; min-width: 0; }

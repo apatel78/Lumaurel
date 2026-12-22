@@ -147,7 +147,7 @@ export function MonthCard({ o }: { o: Overview }) {
           const limit = c.limit_cents
           const width = limit ? Math.min(100, (c.spent_cents / limit) * 100) : (c.spent_cents / max) * 100
           const over = limit != null && c.spent_cents > limit
-          const href = c.category_id != null ? `#/spending/${c.category_id}?month=${monthParam}` : "#/transactions?category=none"
+          const href = c.category_id != null ? `#/spending/${c.category_id}?month=${monthParam}` : `#/transactions?category=none&show=all&counts=spending&from=${m.start}&to=${m.as_of}`
           return (
             <a className="meter" key={c.category_id ?? "none"} href={href}>
               <div className="top">

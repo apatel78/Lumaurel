@@ -42,7 +42,7 @@ fn change_reply(ctx: &Ctx, message: &str) -> Res {
     Ok(ctx.redirect_notice(&ctx.back_or("/transactions"), message))
 }
 
-fn error_reply(ctx: &Ctx, message: &str) -> Response {
+pub(super) fn error_reply(ctx: &Ctx, message: &str) -> Response {
     ctx.redirect_alert(&ctx.back_or("/transactions"), message)
 }
 

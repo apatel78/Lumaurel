@@ -766,6 +766,7 @@ pub(super) async fn carry_edits(db: &mut PgConnection, from: Uuid, to: Uuid) -> 
            category_locked = t.category_locked OR f.category_locked,
            kind = CASE WHEN f.kind_locked AND NOT t.kind_locked THEN f.kind ELSE t.kind END,
            kind_locked = t.kind_locked OR f.kind_locked,
+           review_ignored = t.review_ignored OR f.review_ignored,
            note = coalesce(t.note, f.note), display_name = coalesce(t.display_name, f.display_name), trip_id = coalesce(t.trip_id, f.trip_id),
            updated_at = now()
          FROM transactions f WHERE f.id = $1 AND t.id = $2",
@@ -793,7 +794,7 @@ pub(super) async fn carry_edits(db: &mut PgConnection, from: Uuid, to: Uuid) -> 
 async fn replace_edits(db: &mut PgConnection, from: Uuid, to: Uuid) -> sqlx::Result<()> {
     sqlx::query(
         "UPDATE transactions t SET category_id = f.category_id, category_once = f.category_once, category_locked = f.category_locked, also_category_ids = f.also_category_ids,
-           kind = f.kind, kind_locked = f.kind_locked, note = f.note, display_name = f.display_name, trip_id = f.trip_id, updated_at = now()
+           kind = f.kind, kind_locked = f.kind_locked, review_ignored = f.review_ignored, note = f.note, display_name = f.display_name, trip_id = f.trip_id, updated_at = now()
          FROM transactions f WHERE f.id = $1 AND t.id = $2",
     )
     .bind(from)
@@ -867,10 +868,15 @@ async fn pool_transactions(db: &mut PgConnection, dup: Uuid, kept: Uuid) -> sqlx
     .bind(&to)
     .execute(&mut *db)
     .await?;
+    sqlx::query("UPDATE transactions k SET review_ignored = true FROM UNNEST($1::uuid[], $2::uuid[]) AS v(d, k) JOIN transactions d ON d.id = v.d WHERE k.id = v.k AND d.review_ignored AND NOT k.review_ignored")
+        .bind(&from)
+        .bind(&to)
+        .execute(&mut *db)
+        .await?;
     let amount: HashMap<Uuid, i64> = theirs.iter().map(|r| (r.id, r.amount)).collect();
     let wanted: HashSet<Uuid> = theirs.iter().map(|r| r.id).filter(|id| !matched.contains_key(id)).collect();
     let copies: Vec<(Uuid, String, NaiveDate, i64, bool)> = sqlx::query_as(&format!(
-        "SELECT t.id, t.source_txn_id, t.posted_date, t.amount_cents, {EDITED} FROM transactions t WHERE t.account_id = $1 AND t.merged_from = $2 ORDER BY t.created_at, t.id"
+        "SELECT t.id, t.source_txn_id, t.posted_date, t.amount_cents, ({EDITED} OR t.review_ignored) FROM transactions t WHERE t.account_id = $1 AND t.merged_from = $2 ORDER BY t.created_at, t.id"
     ))
     .bind(kept)
     .bind(dup)
@@ -888,9 +894,9 @@ async fn pool_transactions(db: &mut PgConnection, dup: Uuid, kept: Uuid) -> sqlx
     if !add.is_empty() {
         let new: Vec<Uuid> = sqlx::query_scalar(
             "INSERT INTO transactions (account_id, source_txn_id, posted_date, transacted_date, amount_cents, description_raw, payee_raw, payee_normalized,
-                                       memo, pending, category_id, transfer_group_id, category_locked, category_once, kind, kind_locked, note, display_name, trip_id, also_category_ids, source, merged_from)
+                                       memo, pending, category_id, transfer_group_id, category_locked, category_once, kind, kind_locked, note, display_name, trip_id, also_category_ids, review_ignored, source, merged_from)
              SELECT $2, 'merged:' || d.id, d.posted_date, d.transacted_date, d.amount_cents, d.description_raw, d.payee_raw, d.payee_normalized,
-                    d.memo, d.pending, d.category_id, d.transfer_group_id, d.category_locked, d.category_once, d.kind, d.kind_locked, d.note, d.display_name, d.trip_id, d.also_category_ids, d.source, $1
+                    d.memo, d.pending, d.category_id, d.transfer_group_id, d.category_locked, d.category_once, d.kind, d.kind_locked, d.note, d.display_name, d.trip_id, d.also_category_ids, d.review_ignored, d.source, $1
              FROM transactions d WHERE d.account_id = $1 AND d.id = ANY($3)
              ON CONFLICT DO NOTHING RETURNING id",
         )

@@ -195,8 +195,8 @@ export function Transactions({ accounts, categories, uncategorized, query, versi
   const [adding, setAdding] = useState(false)
   const narrowed = !!(query.trim() || account || when.key || amount.key)
   // To review, on the full page: a merchant at a time, or one by one.
-  const [byMerchant, setByMerchant] = useState(true)
-  const merchants = !!full && show === "review" && byMerchant && !narrowed
+  const [mode, setMode] = useState<"merchant" | "one" | "ignored">("merchant")
+  const merchants = !!full && show === "review" && mode !== "one" && !narrowed
   // Buys and sells would bury your spending, so they stay under Trades unless you're looking for them.
   const picked = accounts.find((a) => a.id === account)
   // A closed account isn't in the list; everything in it shows.
@@ -215,7 +215,7 @@ export function Transactions({ accounts, categories, uncategorized, query, versi
   const params = useMemo(
     () => ({
       q: query.trim() || undefined,
-      category: show === "review" ? "none" : category || undefined,
+      category: show === "review" ? "review" : category || undefined,
       status: show === "pending" ? "pending" : undefined,
       account: account || undefined,
       kind: show === "trades" ? "investment" : undefined,
@@ -323,7 +323,7 @@ export function Transactions({ accounts, categories, uncategorized, query, versi
       <div className={selected.size ? "tx-head selecting" : "tx-head"}>
         <div>
           {full ? (
-            <h2>{meta ? `${meta.count.toLocaleString()} transaction${meta.count === 1 ? "" : "s"}` : "Transactions"}</h2>
+            <h2>{merchants && mode === "ignored" ? "Ignored" : meta ? `${meta.count.toLocaleString()} transaction${meta.count === 1 ? "" : "s"}` : "Transactions"}</h2>
           ) : (
             <FoldHead title="Transactions" shut={shut} onToggle={() => fold("ov-transactions")} />
           )}
@@ -357,6 +357,11 @@ export function Transactions({ accounts, categories, uncategorized, query, versi
                 {selected.size} selected
               </span>
               <CategorySelect cats={categories} value="" label="Set category for selected" placeholder="Set category…" onChange={async (c) => (await run(api.bulkCategory(ids, c))) && setCanUndo(true)} />
+              {show === "review" && (
+                <button className="btn-outline" title="Leave without a category and stop asking" onClick={() => run(api.ignoreReview(ids, false))}>
+                  Ignore
+                </button>
+              )}
               {newTrip == null ? (
                 <select
                   className="select"
@@ -443,14 +448,18 @@ export function Transactions({ accounts, categories, uncategorized, query, versi
       {full && show === "review" && !narrowed && (
         <div className="review-mode">
           <div className="seg" role="group" aria-label="Review">
-            <button aria-pressed={byMerchant} onClick={() => setByMerchant(true)}>
+            <button aria-pressed={mode === "merchant"} onClick={() => setMode("merchant")}>
               By merchant
             </button>
-            <button aria-pressed={!byMerchant} onClick={() => setByMerchant(false)}>
+            <button aria-pressed={mode === "one"} onClick={() => setMode("one")}>
               One by one
             </button>
+            <button aria-pressed={mode === "ignored"} onClick={() => setMode("ignored")}>
+              Ignored
+            </button>
           </div>
-          {byMerchant && <span className="muted">Pick a category for a merchant, then Save. Open one to leave some out</span>}
+          {mode === "merchant" && <span className="muted">Pick a category and Save, or Ignore to leave it uncategorized. Open one to leave some out</span>}
+          {mode === "ignored" && <span className="muted">Left uncategorized. They still count in your spending</span>}
         </div>
       )}
       {full && !merchants && meta && meta.count > 0 && (narrowed || category || show !== "all") && (
@@ -474,7 +483,11 @@ export function Transactions({ accounts, categories, uncategorized, query, versi
       )}
       {shut ? null : merchants ? (
         <ReviewByMerchant
+          key={mode}
           cats={categories}
+          onIgnore={(picked, always) => run(api.ignoreReview(picked, always))}
+          onNewOnes={(payee, on) => run(api.ignoreNewOnes(payee, on))}
+          onRestore={mode === "ignored" ? (payee) => run(api.restoreReview(payee)) : undefined}
           version={`${version}-${reload}`}
           onSave={async (picked, c, always) => {
             const ok = await run(api.bulkCategory(picked, c, always))

@@ -169,6 +169,8 @@ export interface ReviewGroup {
   last_date: string
   /** A recurring item these look like. Only offered, never applied by itself. */
   suggestion: { category_id: number; from: string } | null
+  /** Ignored for good: its new transactions aren't asked about either. */
+  new_ones_too?: boolean
   rows: Txn[]
 }
 
@@ -631,7 +633,10 @@ export const api = {
   /** always: true also saves a rule per merchant for new ones, false leaves the merchant's others alone; left out, it's remembered as usual. */
   bulkCategory: (ids: string[], categoryId: number, always?: boolean) =>
     post<Msg>("/transactions/bulk_category", pairs({ ids, category_id: categoryId, always: always === undefined ? undefined : always ? "1" : "0" })),
-  review: () => get<{ groups: ReviewGroup[] }>("/api/v1/review"),
+  review: (ignored = false) => get<{ groups: ReviewGroup[] }>(`/api/v1/review${ignored ? "?ignored=1" : ""}`),
+  ignoreReview: (ids: string[], always: boolean) => post<Msg>("/api/v1/review/ignore", pairs({ ids, always: always ? "1" : undefined })),
+  ignoreNewOnes: (payee: string, on: boolean) => post<Msg>("/api/v1/review/new_ones", [["payee", payee], ["on", on ? "1" : "0"]]),
+  restoreReview: (payee: string) => post<Msg>("/api/v1/review/restore", [["payee", payee]]),
   /** scope "merchant" renames every transaction from the same merchant. Empty name resets. */
   rename: (id: string, name: string, scope: "one" | "merchant") => post<Msg>(`/api/v1/transactions/${id}/rename`, pairs({ name, scope })),
 

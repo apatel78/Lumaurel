@@ -4,8 +4,18 @@ import { api, type Category, type ReviewGroup } from "../api"
 import { dateRange, money, signed, txnDate } from "../format"
 import { CategorySelect } from "./Transactions"
 
+interface Actions {
+  onSave: (ids: string[], category: number, always: boolean) => Promise<boolean>
+  /** Leave them without a category and stop asking; `always` covers the merchant's new ones too. */
+  onIgnore: (ids: string[], always: boolean) => Promise<boolean>
+  /** Set when these are the ignored ones: asks about them again. */
+  onRestore?: (payee: string) => Promise<boolean>
+  /** Whether an ignored merchant's new transactions are ignored too. */
+  onNewOnes?: (payee: string, on: boolean) => Promise<boolean>
+}
+
 /** One merchant's uncategorized transactions: pick a category for all of them, or untick the ones that don't belong. Nothing is saved until you press Save. */
-function Group({ g, cats, onSave }: { g: ReviewGroup; cats: Category[]; onSave: (ids: string[], category: number, always: boolean) => Promise<boolean> }) {
+function Group({ g, cats, onSave, onIgnore, onRestore, onNewOnes }: { g: ReviewGroup; cats: Category[] } & Actions) {
   const [cat, setCat] = useState<number | null>(g.suggestion?.category_id ?? null)
   const [always, setAlways] = useState(false)
   const [open, setOpen] = useState(false)
@@ -13,6 +23,11 @@ function Group({ g, cats, onSave }: { g: ReviewGroup; cats: Category[]; onSave: 
   const [saving, setSaving] = useState(false)
   const ids = g.rows.filter((r) => !skip.has(r.id)).map((r) => r.id)
   const all = ids.length === g.rows.length
+  const busy = async (p: Promise<boolean>) => {
+    setSaving(true)
+    await p
+    setSaving(false)
+  }
   return (
     <li className="review">
       <div className="review-row">
@@ -31,10 +46,22 @@ function Group({ g, cats, onSave }: { g: ReviewGroup; cats: Category[]; onSave: 
           </span>
         </button>
         <span className={`num review-sum ${g.total_cents > 0 ? "good" : ""}`}>{signed(g.total_cents, money)}</span>
+        {onRestore ? (
+          <div className="review-pick ignored">
+            {g.payee && onNewOnes && (
+              <label className="check" title="Ignore this merchant's new transactions too">
+                <input type="checkbox" checked={!!g.new_ones_too} disabled={saving} onChange={(e) => busy(onNewOnes(g.payee, e.target.checked))} /> Also new ones
+              </label>
+            )}
+            <button type="button" className="btn-outline" disabled={saving} onClick={() => busy(onRestore(g.payee))}>
+              Stop ignoring
+            </button>
+          </div>
+        ) : (
         <div className="review-pick">
           <CategorySelect cats={cats} value={cat} label={`Category for ${g.name}`} onChange={setCat} />
-          {cat != null && g.payee && (
-            <label className="check" title={all ? "Makes an Autocategorize rule for this merchant" : "A rule covers the whole merchant, so none can be left out"}>
+          {g.payee && (
+            <label className="check" title={all ? "Save makes an Autocategorize rule for this merchant; Ignore stops asking about it" : "This covers the whole merchant, so none can be left out"}>
               <input type="checkbox" checked={always && all} disabled={!all} onChange={(e) => setAlways(e.target.checked)} /> Also new ones
             </label>
           )}
@@ -42,22 +69,22 @@ function Group({ g, cats, onSave }: { g: ReviewGroup; cats: Category[]; onSave: 
             type="button"
             className="btn-accent"
             disabled={cat == null || !ids.length || saving}
-            onClick={async () => {
-              setSaving(true)
-              await onSave(ids, cat!, always && all)
-              setSaving(false)
-            }}
+            onClick={() => busy(onSave(ids, cat!, always && all))}
           >
             {all ? "Save" : `Save ${ids.length}`}
           </button>
+          <button type="button" className="btn-outline" title="Leave without a category and stop asking" disabled={!ids.length || saving} onClick={() => busy(onIgnore(ids, always && all))}>
+            {all ? "Ignore" : `Ignore ${ids.length}`}
+          </button>
         </div>
+        )}
       </div>
       {open && (
         <ul className="review-list">
           {g.rows.map((r) => (
             <li key={r.id}>
               <label>
-                <input
+                {!onRestore && <input
                   type="checkbox"
                   checked={!skip.has(r.id)}
                   onChange={() =>
@@ -67,7 +94,7 @@ function Group({ g, cats, onSave }: { g: ReviewGroup; cats: Category[]; onSave: 
                       return n
                     })
                   }
-                />
+                />}
                 <span className="muted review-date">{txnDate(r.date)}</span>
                 <span className="grow">
                   {r.text} <span className="muted">· {r.account}</span>
@@ -82,18 +109,19 @@ function Group({ g, cats, onSave }: { g: ReviewGroup; cats: Category[]; onSave: 
   )
 }
 
-export function ReviewByMerchant({ cats, version, onSave }: { cats: Category[]; version: string; onSave: (ids: string[], category: number, always: boolean) => Promise<boolean> }) {
-  const { d, trouble } = useLoad(() => api.review(), [version])
+export function ReviewByMerchant({ cats, version, ...actions }: { cats: Category[]; version: string } & Actions) {
+  const ignored = !!actions.onRestore
+  const { d, trouble } = useLoad(() => api.review(ignored), [version])
   if (!d) return trouble ?? <div className="empty">Loading…</div>
   const groups = d.groups
-  if (!groups.length) return <div className="empty">Nothing to review</div>
+  if (!groups.length) return <div className="empty">{ignored ? "Nothing ignored" : "Nothing to review"}</div>
   return (
     <>
     {trouble}
     <ul className="review-groups">
       {groups.map((g) => (
         // What's left of a merchant after saving some of it starts fresh.
-        <Group key={`${g.payee}-${g.count}`} g={g} cats={cats} onSave={onSave} />
+        <Group key={`${g.payee}-${g.count}`} g={g} cats={cats} {...actions} />
       ))}
     </ul>
     </>
