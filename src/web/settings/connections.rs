@@ -32,6 +32,10 @@ pub struct ConnView {
     pub history_end: Option<DateTime<Utc>>,
     /// Done, and more than it has could still be loaded.
     pub history_more: bool,
+    /// The oldest transaction this link has actually delivered.
+    pub oldest: Option<chrono::NaiveDate>,
+    /// Why history stops where it does, when the bank sent less than was asked for.
+    pub history_note: Option<String>,
     /// Its accounts, grouped by the institution they came from.
     pub institutions: Vec<InstAccounts>,
     pub account_count: usize,
@@ -103,6 +107,7 @@ struct ConnectionsPage {
     plaid_has_dups: bool,
     /// All Plaid links together: the least history any of them has, whether one is still downloading, and whether more can be asked for.
     plaid_history: Option<String>,
+    plaid_note: Option<String>,
     plaid_running: bool,
     plaid_more: bool,
     plaid_last: String,
@@ -123,6 +128,33 @@ impl ConnectionsPage {
     }
 }
 
+/// Plaid reaches back two years at most; SimpleFIN passes along about three months for most banks, so asking for
+/// more only spends requests.
+const PLAID_MAX_YEARS: i64 = 2;
+
+/// What a history download did: the oldest transaction that actually came back.
+fn history_text(running: bool, oldest: Option<chrono::NaiveDate>, today: chrono::NaiveDate) -> String {
+    if running {
+        return "Downloading history…".to_string();
+    }
+    match oldest {
+        Some(o) => format!("Oldest transaction received: {}", ui::short_date(o, today)),
+        None => "No transactions received".to_string(),
+    }
+}
+
+/// Set when what arrived stops well short of what was asked for.
+fn history_note(plaid: bool, asked: chrono::NaiveDate, oldest: Option<chrono::NaiveDate>) -> Option<String> {
+    let short = oldest.is_none_or(|o| o > asked + chrono::Duration::days(60));
+    short.then(|| {
+        if plaid {
+            "Your banks sent nothing older than this, so there is nothing more to load.".to_string()
+        } else {
+            "SimpleFIN only passes along about 3 months of history for most banks, so older transactions can't be loaded through it. Link the account through Plaid to get a full year or more.".to_string()
+        }
+    })
+}
+
 pub async fn connections_page(State(st): State<AppState>, ctx: Ctx) -> Res {
     let mut conn = st.db.acquire().await?;
     let rows: Vec<(Uuid, String, String, Option<DateTime<Utc>>, Value, Option<DateTime<Utc>>)> =
@@ -130,6 +162,13 @@ pub async fn connections_page(State(st): State<AppState>, ctx: Ctx) -> Res {
             .fetch_all(&mut *conn)
             .await?;
     let accounts = Account::all(&mut conn).await?;
+    let oldest_by_link: std::collections::HashMap<Uuid, chrono::NaiveDate> = sqlx::query_as::<_, (Uuid, chrono::NaiveDate)>(
+        "SELECT a.connection_id, min(t.posted_date) FROM transactions t JOIN accounts a ON a.id = t.account_id WHERE a.connection_id IS NOT NULL GROUP BY 1",
+    )
+    .fetch_all(&mut *conn)
+    .await?
+    .into_iter()
+    .collect();
     let mut views = vec![];
     let last_ok: Vec<(String, Option<DateTime<Utc>>)> = rows.iter().map(|r| (r.1.clone(), r.3)).collect();
     for (id, provider, label, last_success, messages, backoff) in rows {
@@ -171,11 +210,11 @@ pub async fn connections_page(State(st): State<AppState>, ctx: Ctx) -> Res {
             paused: backoff.filter(|b| *b > Utc::now()).map(|b| ui::time_label(Some(b), ctx.tz)),
             history_running: backfill.as_ref().is_some_and(|b| b.running()),
             history_end: backfill.as_ref().map(|b| b.next_end),
-            history_more: backfill.as_ref().is_some_and(|b| !b.running() && b.target_days < policy::BACKFILL_MAX_YEARS * 365),
-            history: backfill.map(|b| {
-                let back = ui::short_date(st.cfg.local_date(b.next_end), ctx.today);
-                if b.running() { format!("Downloading history, back to {back}") } else { format!("History loaded back to {back}") }
-            }),
+            // Only Plaid can be asked for more than the year already loaded, and only up to two years.
+            history_more: provider == "plaid" && backfill.as_ref().is_some_and(|b| !b.running() && b.target_days < PLAID_MAX_YEARS * 365),
+            oldest: oldest_by_link.get(&id).copied(),
+            history_note: backfill.as_ref().filter(|b| !b.running()).and_then(|b| history_note(provider == "plaid", st.cfg.local_date(b.next_end), oldest_by_link.get(&id).copied())),
+            history: backfill.map(|b| history_text(b.running(), oldest_by_link.get(&id).copied(), ctx.today)),
             institutions: by_inst,
             account_count: names,
             has_duplicates: mine.iter().any(|a| a.duplicate_of.is_some()),
@@ -241,10 +280,17 @@ pub async fn connections_page(State(st): State<AppState>, ctx: Ctx) -> Res {
         has_simplefin,
         plaid_accounts: plaid_links.iter().map(|c| c.account_count).sum(),
         plaid_has_dups: plaid_links.iter().any(|c| c.has_duplicates),
-        plaid_history: plaid_links.iter().filter_map(|c| c.history_end).max().map(|end| {
-            let back = ui::short_date(st.cfg.local_date(end), ctx.today);
-            if plaid_links.iter().any(|c| c.history_running) { format!("Downloading history, back to {back}") } else { format!("History loaded back to {back}") }
-        }),
+        plaid_history: plaid_links
+            .iter()
+            .filter_map(|c| c.history_end)
+            .max()
+            .map(|_| history_text(plaid_links.iter().any(|c| c.history_running), plaid_links.iter().filter_map(|c| c.oldest).min(), ctx.today)),
+        plaid_note: plaid_links
+            .iter()
+            .filter_map(|c| c.history_end)
+            .max()
+            .filter(|_| !plaid_links.iter().any(|c| c.history_running))
+            .and_then(|end| history_note(true, st.cfg.local_date(end), plaid_links.iter().filter_map(|c| c.oldest).min())),
         plaid_running: plaid_links.iter().any(|c| c.history_running),
         plaid_more: plaid_links.iter().any(|c| c.history_more),
         plaid_last: ui::time_label(plaid_last, ctx.tz),
@@ -296,8 +342,10 @@ pub struct BackfillForm {
 /// Fetches older history now (uses the daily request budget). With `years`, asks for that
 /// much (up to ten) instead of the default year.
 pub async fn backfill(State(st): State<AppState>, ctx: Ctx, Path(id): Path<Uuid>, Form(f): Form<BackfillForm>) -> Res {
-    if let Some(years) = f.years.as_deref().and_then(|y| y.parse::<i64>().ok()) {
-        let years = years.clamp(1, policy::BACKFILL_MAX_YEARS);
+    // Asking for more years only makes sense through Plaid (two at most); SimpleFIN has nothing older to give.
+    let is_plaid: bool = sqlx::query_scalar("SELECT provider = 'plaid' FROM connections WHERE id = $1").bind(id).fetch_optional(&st.db).await?.unwrap_or(false);
+    if let Some(years) = f.years.as_deref().and_then(|y| y.parse::<i64>().ok()).filter(|_| is_plaid) {
+        let years = years.clamp(1, PLAID_MAX_YEARS);
         let mut conn = st.db.acquire().await?;
         let ids: Vec<Uuid> = if f.scope.as_deref() == Some("plaid") {
             sqlx::query_scalar("SELECT id FROM connections WHERE provider = 'plaid'").fetch_all(&mut *conn).await?
@@ -399,5 +447,30 @@ mod tests {
         assert_eq!(run_day(d("2026-12-13"), today), "Dec 13");
         assert_eq!(run_day(d("2026-11-21"), today), "Nov 21");
         assert_eq!(run_day(d("2025-07-20"), today), "Jul 20, 2025");
+    }
+}
+
+#[cfg(test)]
+mod history_tests {
+    use super::*;
+    fn d(y: i32, m: u32, day: u32) -> chrono::NaiveDate {
+        chrono::NaiveDate::from_ymd_opt(y, m, day).unwrap()
+    }
+    #[test]
+    fn says_what_was_received_not_just_what_was_asked() {
+        let today = d(2026, 12, 21);
+        assert_eq!(history_text(false, Some(d(2026, 9, 21)), today), "Oldest transaction received: Sep 21");
+        assert_eq!(history_text(false, Some(d(2025, 10, 6)), today), "Oldest transaction received: Oct 6, 2025");
+        assert_eq!(history_text(false, None, today), "No transactions received");
+        assert!(history_text(true, Some(d(2026, 9, 21)), today).starts_with("Downloading history"));
+    }
+    #[test]
+    fn a_note_appears_only_when_the_bank_sent_much_less() {
+        let asked = d(2025, 9, 28);
+        assert!(history_note(false, asked, Some(d(2026, 9, 21))).unwrap().contains("Plaid"));
+        assert!(history_note(true, asked, Some(d(2026, 9, 21))).unwrap().contains("nothing older"));
+        assert!(history_note(false, asked, None).is_some());
+        // Within two months of what was asked: it got what it could.
+        assert!(history_note(false, asked, Some(d(2025, 10, 6))).is_none());
     }
 }

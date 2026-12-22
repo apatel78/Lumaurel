@@ -460,7 +460,28 @@ pub async fn account(State(st): State<AppState>, ctx: Ctx, Path(id): Path<Uuid>,
     .bind(id)
     .fetch_all(&mut *conn)
     .await?;
-    let history: Vec<(NaiveDate, i64)> = rows.into_iter().map(|(d, c)| (d, display_balance(&a.account_type, c))).collect();
+    // Syncs only know today's balance, so the days before the first sync are worked out from the transactions
+    // (up to a year back): each day's balance is the first known one with the later transactions taken back off.
+    let mut raw = rows;
+    let mut estimated_until: Option<NaiveDate> = None;
+    if let Some(&(first_day, first_balance)) = raw.first() {
+        let floor = ctx.today - Duration::days(365);
+        let daily: Vec<(NaiveDate, i64)> = sqlx::query_as(
+            "SELECT posted_date, sum(amount_cents)::bigint FROM transactions
+             WHERE account_id = $1 AND NOT pending AND posted_date <= $2 AND posted_date >= $3 GROUP BY 1 ORDER BY 1 DESC",
+        )
+        .bind(id)
+        .bind(first_day)
+        .bind(floor)
+        .fetch_all(&mut *conn)
+        .await?;
+        let earlier = rebuild_balances(first_day, first_balance, &daily);
+        if !earlier.is_empty() {
+            estimated_until = Some(first_day);
+            raw.splice(0..0, earlier);
+        }
+    }
+    let history: Vec<(NaiveDate, i64)> = raw.into_iter().map(|(d, c)| (d, display_balance(&a.account_type, c))).collect();
     let (txn_count, oldest): (i64, Option<NaiveDate>) =
         sqlx::query_as("SELECT count(*), min(posted_date) FROM transactions WHERE account_id = $1").bind(id).fetch_one(&mut *conn).await?;
     // The month shown: the cards and the list below follow it, the chart doesn't.
@@ -479,6 +500,8 @@ pub async fn account(State(st): State<AppState>, ctx: Ctx, Path(id): Path<Uuid>,
         (Some((sd, s)), Some((ed, e))) if sd != ed && *ed >= month => Some(e - s),
         _ => None,
     };
+    // The balance card: what it was at the end of the month shown (today's, for the month under way).
+    let balance_then = history.iter().rev().find(|(d, _)| *d <= month_last).map(|(d, c)| json!({ "date": d, "cents": c }));
     let loan = if a.account_type == "loan" { Some(loan_json(&mut conn, id, ctx.today).await?) } else { None };
     let apy = if a.account_type == "hysa" { crate::apy::for_id(&mut conn, id, &a.name(), ctx.today).await? } else { None };
     let holdings = if a.investment() { report::holdings(&mut conn, &[id], ctx.today - Duration::days(30)).await? } else { vec![] };
@@ -497,6 +520,8 @@ pub async fn account(State(st): State<AppState>, ctx: Ctx, Path(id): Path<Uuid>,
         "month": month_json(month, ctx.today),
         "month_count": month_count,
         "month_change_cents": change,
+        "month_balance": balance_then,
+        "estimated_until": estimated_until,
         "types": types_json(),
         "today": ctx.today,
     }))
@@ -544,4 +569,53 @@ pub async fn settings(State(st): State<AppState>, ctx: Ctx) -> Res {
         "dev_auth_bypass": st.cfg.dev_auth_bypass,
     }))
     .into_response())
+}
+
+/// Balances for the days before `first_day` (whose balance is `first_balance`), one per day back to the oldest
+/// transaction, worked out by taking the transactions off. `daily` is each day's net amount, newest first.
+/// Returned oldest first, as stored (not display) balances.
+fn rebuild_balances(first_day: NaiveDate, first_balance: i64, daily: &[(NaiveDate, i64)]) -> Vec<(NaiveDate, i64)> {
+    let Some(&(oldest, _)) = daily.last() else { return vec![] };
+    // End-of-day balance for each day from the day before the first one down to the day before the oldest transaction.
+    let mut out = vec![];
+    let mut taken_off = 0;
+    let mut i = 0;
+    let mut day = first_day;
+    // A day's balance has everything after that day taken off; the first day's own transactions are already in it.
+    while day >= oldest - Duration::days(1) {
+        while i < daily.len() && daily[i].0 > day {
+            taken_off += daily[i].1;
+            i += 1;
+        }
+        if day < first_day {
+            out.push((day, first_balance - taken_off));
+        }
+        day -= Duration::days(1);
+    }
+    out.reverse();
+    out
+}
+
+#[cfg(test)]
+mod rebuild_tests {
+    use super::*;
+    fn d(day: u32) -> NaiveDate {
+        NaiveDate::from_ymd_opt(2026, 12, day).unwrap()
+    }
+    #[test]
+    fn earlier_days_come_from_taking_transactions_off() {
+        // Balance $1,000 on the 10th. On the 10th itself +$50 came in; on the 7th -$200; on the 3rd +$300.
+        let daily = [(d(10), 5_000), (d(7), -20_000), (d(3), 30_000)];
+        let r = rebuild_balances(d(10), 100_000, &daily);
+        let at = |day: u32| r.iter().find(|(x, _)| *x == d(day)).map(|(_, c)| *c);
+        assert_eq!(at(9), Some(95_000)); // before the 10th's +$50
+        assert_eq!(at(7), Some(95_000)); // the 7th's -$200 is in its end-of-day balance
+        assert_eq!(at(6), Some(115_000)); // before it
+        assert_eq!(at(3), Some(115_000));
+        assert_eq!(at(2), Some(85_000)); // before the +$300: the opening balance
+        assert_eq!(at(1), None);
+        assert_eq!(r.first().map(|(x, _)| *x), Some(d(2)));
+        assert_eq!(r.len(), 8); // the 2nd to the 9th, one a day
+        assert!(rebuild_balances(d(10), 100_000, &[]).is_empty());
+    }
 }

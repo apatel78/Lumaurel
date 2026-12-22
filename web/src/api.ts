@@ -456,6 +456,8 @@ export interface AccountPage {
   month: { key: string; label: string; current: boolean; start: string }
   month_count: number
   month_change_cents: Cents | null
+  month_balance: { date: string; cents: Cents } | null
+  estimated_until: string | null
   loan?: LoanTerms | null
   apy?: Apy | null
   holdings?: InvestHolding[]

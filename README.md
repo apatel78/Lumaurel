@@ -64,6 +64,13 @@ your accounts under Connections. To link accounts you need a SimpleFIN Bridge
 account, plus a Plaid account if any of your institutions need it. One user
 stays well inside Lambda's free tier, but set an AWS budget alert anyway.
 
+**History: SimpleFIN is poor for backfilling, Plaid is good.** SimpleFIN only passes
+along what each bank gives it, which for most banks is about the last 3 months, so
+asking it for a year (or more) brings back little. Plaid usually returns up to two
+years. If you want a year or more of transactions, link those institutions through
+Plaid; SimpleFIN is fine for the daily sync afterwards. Connections shows the oldest
+transaction each link actually delivered, so you can see what you really got.
+
 **Tests:**
 
 ```bash

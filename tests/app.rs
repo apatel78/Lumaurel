@@ -2559,18 +2559,28 @@ async fn connections_group_plaid_links_and_transactions_name_their_institution(d
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn finished_history_can_be_extended_up_to_ten_years(db: PgPool) {
+async fn finished_plaid_history_can_be_extended_to_two_years_and_simplefin_gets_no_such_option(db: PgPool) {
     let a = signed_in_with_bank(db).await;
-    let id: Uuid = sqlx::query_scalar("INSERT INTO connections (provider, label, secret_encrypted) VALUES ('plaid', 'Test bank', 'x') RETURNING id").fetch_one(&a.state.db).await.unwrap();
     let now = chrono::Utc::now();
     let saved = serde_json::json!({ "status": "done", "nextEnd": now - chrono::Duration::days(400), "emptyStreak": 0, "windowsFetched": 5, "txnsSeen": 9, "startedAt": now - chrono::Duration::days(1), "finishedAt": now });
+    let simple: Uuid = sqlx::query_scalar("INSERT INTO connections (provider, label, secret_encrypted) VALUES ('simplefin', 'Test SimpleFIN', 'x') RETURNING id").fetch_one(&a.state.db).await.unwrap();
+    sqlx::query("INSERT INTO app_settings (key, value) VALUES ($1, $2)").bind(format!("backfill:{simple}")).bind(&saved).execute(&a.state.db).await.unwrap();
+    let page = a.get("/settings/connections").await.body;
+    assert!(!page.contains("Load 2 years") && !page.contains(r#"name="years""#), "SimpleFIN has nothing older to give, so no option");
+    assert!(page.contains("Oldest transaction received") || page.contains("No transactions received"));
+    // Asking for years anyway changes nothing for SimpleFIN.
+    a.post_form(&format!("/settings/connections/{simple}/backfill"), &[("years", "10".into())]).await;
+    let target: i64 = a.scalar(&format!("SELECT coalesce((value->>'targetDays')::bigint, 0) FROM app_settings WHERE key = 'backfill:{simple}'")).await;
+    assert_ne!(target, 3650);
+
+    let id: Uuid = sqlx::query_scalar("INSERT INTO connections (provider, label, secret_encrypted) VALUES ('plaid', 'Test bank', 'x') RETURNING id").fetch_one(&a.state.db).await.unwrap();
     sqlx::query("INSERT INTO app_settings (key, value) VALUES ($1, $2)").bind(format!("backfill:{id}")).bind(&saved).execute(&a.state.db).await.unwrap();
     let page = a.get("/settings/connections").await.body;
-    assert!(page.contains(r#"name="years""#) && page.contains("10 years"), "an option to go further back");
-
+    assert!(page.contains("Load 2 years"), "Plaid can go to two years");
+    // Even a bigger ask is capped at two years.
     a.post_form(&format!("/settings/connections/{id}/backfill"), &[("years", "10".into())]).await;
     let target: i64 = a.scalar(&format!("SELECT (value->>'targetDays')::bigint FROM app_settings WHERE key = 'backfill:{id}'")).await;
-    assert_eq!(target, 3650);
+    assert_eq!(target, 730);
     let status: String = a.scalar(&format!("SELECT value->>'status' FROM app_settings WHERE key = 'backfill:{id}'")).await;
     assert_eq!(status, "running");
 }
@@ -2827,6 +2837,9 @@ async fn an_account_page_follows_the_month_you_pick(db: PgPool) {
     assert_eq!(before["month_count"], 3);
     assert_eq!(before["month_change_cents"], 30_000);
     assert_eq!(before["month"]["current"], false);
+    // Before the first balance it's worked out from the transactions: the month before last has the opening balance.
+    assert_eq!(before["month_balance"]["cents"], 130_000);
+    assert!(now["estimated_until"].is_string() || now["estimated_until"].is_null());
     // A month with no balances has no change; a future month falls back to this one.
     let old = a.get_api(&format!("/api/v1/accounts/{acct}?month=2001-01")).await;
     assert_eq!((old["month_count"].as_i64(), old["month_change_cents"].is_null()), (Some(0), true));

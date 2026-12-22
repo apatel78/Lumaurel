@@ -20,10 +20,11 @@
         <p class="muted">{{ h }}</p>
         {% if c.history_running %}<form method="post" action="/settings/connections/{{ c.id }}/backfill" class="inline"><button class="btn small" data-busy="Downloading…">Download now</button></form>{% endif %}
         {% if c.history_more %}<form method="post" action="/settings/connections/{{ c.id }}/backfill" class="more-history">
-          <select name="years" aria-label="How far back to download history"><option value="2">Backfill 2 years</option><option value="3">Backfill 3 years</option><option value="5">Backfill 5 years</option><option value="10">Backfill 10 years</option></select>
-          <button class="btn small primary" data-busy="Downloading…">Load</button>
+          <input type="hidden" name="years" value="2">
+          <button class="btn small primary" data-busy="Downloading…">Load 2 years</button>
         </form>{% endif %}
       </div>
+      {% if let Some(n) = c.history_note %}<p class="muted" style="font-size:13px;margin:0 0 6px">{{ n }}</p>{% endif %}
     {% endif %}
     {% if !c.institutions.is_empty() %}
       <details class="conn-accounts">
@@ -53,10 +54,11 @@
         {% if plaid_running %}<form method="post" action="/settings/connections/{{ plaid_links[0].id }}/backfill" class="inline"><button class="btn small" data-busy="Downloading…">Download now</button></form>{% endif %}
         {% if plaid_more %}<form method="post" action="/settings/connections/{{ plaid_links[0].id }}/backfill" class="more-history">
           <input type="hidden" name="scope" value="plaid">
-          <select name="years" aria-label="How far back to download history"><option value="2">Backfill 2 years</option><option value="3">Backfill 3 years</option><option value="5">Backfill 5 years</option><option value="10">Backfill 10 years</option></select>
-          <button class="btn small primary" data-busy="Downloading…">Load</button>
+          <input type="hidden" name="years" value="2">
+          <button class="btn small primary" data-busy="Downloading…">Load 2 years</button>
         </form>{% endif %}
       </div>
+      {% if let Some(n) = plaid_note %}<p class="muted" style="font-size:13px;margin:0 0 6px">{{ n }}</p>{% endif %}
     {% endif %}
     <details class="conn-accounts">
       <summary>{{ crate::ui::plural(plaid_accounts as i64, "account") }} at {{ crate::ui::plural(plaid_links.len() as i64, "institution") }}</summary>

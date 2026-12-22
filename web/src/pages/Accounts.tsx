@@ -648,6 +648,8 @@ export function AccountPage({ id, o, version, run }: PageProps & { id: string })
   const todayKey = d.today.slice(0, 7)
   const monthName = monthTitle(d.month.key, todayKey)
   const owed = a.group === "credit" || a.group === "loans"
+  // The balance at the end of the month shown (today's for the month under way).
+  const shownBalance = d.month.current ? a.balance_cents : d.month_balance?.cents ?? null
   const shown = inRange(d.history, range, custom, d.today)
   return (
     <>
@@ -660,7 +662,7 @@ export function AccountPage({ id, o, version, run }: PageProps & { id: string })
         <MonthSwitch monthKey={d.month.key} label={d.month.label} current={d.month.current} onChange={(k) => setMonth(k && k >= todayKey ? undefined : k)} />
       </PageHead>
       <div className="kpis">
-        <Stat label={a.group === "credit" || a.group === "loans" ? "Owed" : "Balance"} value={a.balance_cents == null ? "—" : money(a.balance_cents)} sub={a.balance_date ? `updated ${longDate(a.balance_date)}` : "no balance yet"} />
+        <Stat label={a.group === "credit" || a.group === "loans" ? "Owed" : "Balance"} value={shownBalance == null ? "—" : money(shownBalance)} sub={d.month.current ? (a.balance_date ? `updated ${longDate(a.balance_date)}` : "no balance yet") : shownBalance == null ? `No balance for ${monthName}` : `End of ${monthName}`} />
         <Stat label="Change" value={change == null ? "—" : signed(change, dollars)} tone={change == null || change === 0 ? undefined : change > 0 !== owed ? "good" : "bad"} sub={change == null ? `No balances in ${monthName}` : d.month.current ? `So far in ${monthName}` : `In ${monthName}`} />
         <Stat label="Transactions" value={d.month_count.toLocaleString()} sub={d.month.current ? `So far in ${monthName}` : `In ${monthName}`} />
         <Stat label="Source" value={a.is_manual ? "Manual" : "Synced"} sub={a.is_manual ? "You enter balances" : `Last sync ${d.last_sync_label}${a.stale ? " · no new data in 3+ days" : ""}`} />
@@ -699,7 +701,10 @@ export function AccountPage({ id, o, version, run }: PageProps & { id: string })
           {d.history.length <= 1 ? (
             <div className="empty">Not enough history yet. {a.is_manual ? "It grows as you add balances" : "It fills in as daily syncs run"}</div>
           ) : shown.length > 1 ? (
-            <AreaChart points={shown} label={`${a.name} balance history`} />
+            <>
+              <AreaChart points={shown} label={`${a.name} balance history`} />
+              {d.estimated_until && <p className="hint">Before {txnDate(d.estimated_until)} the balances are worked out from the transactions{a.group === "investments" || a.group === "hsa" ? ", so they leave out gains and losses" : ""}.</p>}
+            </>
           ) : (
             <div className="empty">Not enough balances in this range. Try a wider one.</div>
           )}
