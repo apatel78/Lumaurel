@@ -130,12 +130,14 @@ pub struct Account {
     pub duplicate_of: Option<Uuid>,
     /// "simplefin", "plaid", or None for manual accounts.
     pub provider: Option<String>,
+    /// You closed it: out of the lists and today's totals, still in its history.
+    pub closed_on: Option<NaiveDate>,
 }
 
 const ACCOUNT_SELECT: &str = "SELECT a.id, a.connection_id, a.institution, a.source_name, a.display_name, a.account_type,
     a.is_manual, a.hidden, a.include_in_spending,
     greatest(a.last_new_data_at, (SELECT max(d.last_new_data_at) FROM accounts d WHERE d.duplicate_of = a.id)) AS last_new_data_at, l.balance_cents, l.as_of_date AS balance_date,
-    a.duplicate_of, c.provider
+    a.duplicate_of, c.provider, a.closed_on
   FROM accounts a
   LEFT JOIN connections c ON c.id = a.connection_id
   LEFT JOIN LATERAL (SELECT balance_cents, as_of_date FROM balance_snapshots b WHERE b.account_id = a.id
@@ -187,13 +189,14 @@ impl Account {
         !self.is_manual && (old || self.last_new_data_at.is_none_or(|t| now - t > Duration::days(STALE_DAYS)))
     }
 
-    /// All accounts (with their newest balance), in display order.
+    /// All accounts (with their newest balance), in display order. Not one still waiting for its first import to be confirmed.
     pub async fn all(db: &mut PgConnection) -> sqlx::Result<Vec<Account>> {
-        sqlx::query_as(&format!("{ACCOUNT_SELECT} ORDER BY a.display_order, a.created_at")).fetch_all(db).await
+        sqlx::query_as(&format!("{ACCOUNT_SELECT} WHERE NOT a.pending_import ORDER BY a.display_order, a.created_at")).fetch_all(db).await
     }
 
+    /// The accounts you have now: not hidden, not closed.
     pub async fn visible(db: &mut PgConnection) -> sqlx::Result<Vec<Account>> {
-        Ok(Self::all(db).await?.into_iter().filter(|a| !a.hidden).collect())
+        Ok(Self::all(db).await?.into_iter().filter(|a| !a.hidden && a.closed_on.is_none()).collect())
     }
 
     pub async fn find(db: &mut PgConnection, id: Uuid) -> sqlx::Result<Option<Account>> {
@@ -276,12 +279,15 @@ pub struct TxnRow {
     pub alias: Option<String>,
     pub trip_id: Option<i64>,
     pub trip_name: Option<String>,
+    /// You typed it in here (no bank or file sent it), so you can change or delete it.
+    pub by_hand: bool,
 }
 
 pub const TXN_ROW_SELECT: &str = "SELECT t.id, t.account_id, coalesce(a.display_name, a.source_name) AS account_name, a.institution AS account_institution, a.account_type, t.posted_date,
     t.amount_cents, t.description_raw, t.payee_normalized, t.pending, t.category_id, t.category_locked, t.kind, t.note,
     (SELECT count(*) FROM transaction_splits s WHERE s.transaction_id = t.id) AS split_count,
-    t.display_name, al.display_name AS alias, t.trip_id, tr.name AS trip_name
+    t.display_name, al.display_name AS alias, t.trip_id, tr.name AS trip_name,
+    t.source_txn_id LIKE 'by-hand:%' AS by_hand
   FROM transactions t JOIN accounts a ON a.id = t.account_id
   LEFT JOIN payee_aliases al ON al.payee_normalized = t.payee_normalized
   LEFT JOIN trips tr ON tr.id = t.trip_id";

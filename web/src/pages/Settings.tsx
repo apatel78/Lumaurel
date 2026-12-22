@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react"
+import { useLoad } from "../components/load"
 import { AppearancePicker, CategoryMark } from "../components/CategoryMark"
 import { api, tabCache, type CategoryFull, type SettingsInfo } from "../api"
-import { Failed, Loading, PageHead } from "../components/Bits"
+import { PageHead } from "../components/Bits"
 import { Grip, SortableList, type Handle } from "../components/Sortable"
 import { confirmDialog } from "../confirm"
 import { askForPasskey } from "../demo"
@@ -13,16 +14,13 @@ import type { PageProps } from "./types"
 const SHUT_WHILE_LOCKED = ["/settings/connections", "/settings/import", "/settings/export", "/settings/security"]
 
 export function SettingsPage({ version }: PageProps) {
-  const [d, setD] = useState<SettingsInfo | null>(null)
-  const [error, setError] = useState<string | null>(null)
+  const { d, trouble, waiting } = useLoad<SettingsInfo>(() => api.settings(), [version])
   // Locked into demo mode: the settings that reach banks, files or sign-in stay shut.
   const [locked, setLocked] = useState(false)
   useEffect(() => {
-    api.settings().then(setD, (e: Error) => setError(e.message))
     api.demoLock().then((l) => setLocked(l.locked), () => {})
   }, [version])
-  if (error) return <Failed error={error} />
-  if (!d) return <Loading />
+  if (!d) return waiting
   const items: [string, string, string][] = [
     ["#/settings/general", "General", "Display and other app-wide options"],
     ["#/settings/categories", "Categories", "Categorize spending and income"],
@@ -35,6 +33,7 @@ export function SettingsPage({ version }: PageProps) {
   return (
     <>
       <PageHead title="Settings" />
+      {trouble}
       {d.dev_auth_bypass && (
         <div className="demo-banner warn-banner">
           Sign-in is turned off for local development (DEV_AUTH_BYPASS). This build refuses to start that way in production.
@@ -240,17 +239,14 @@ function CategoryRow({ c, run, grip }: { c: CategoryFull; run: PageProps["run"];
 }
 
 export function CategoriesPage({ version, run }: PageProps) {
-  const [cats, setCats] = useState<CategoryFull[] | null>(null)
-  const [error, setError] = useState<string | null>(null)
+  const { d, trouble, waiting } = useLoad(() => api.categories(), [version])
   const [f, setF] = useState({ name: "", kind: "expense", color: "#338ced", icon: "" })
-  useEffect(() => {
-    api.categories().then((r) => setCats(r.categories), (e: Error) => setError(e.message))
-  }, [version])
-  if (error) return <Failed error={error} />
-  if (!cats) return <Loading />
+  if (!d) return waiting
+  const cats: CategoryFull[] = d.categories
   return (
     <div className="cat-page">
       <PageHead title="Categories" back={{ href: "#/settings", label: "settings" }} />
+      {trouble}
       <FoldCard id="cg-new" title="New category">
         <form
           className="inline-form"

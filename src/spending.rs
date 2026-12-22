@@ -121,8 +121,9 @@ pub async fn monthly_totals(db: &mut PgConnection, end_month: NaiveDate, n: i32,
 
 /// Where the money in one category went: totals by merchant.
 pub async fn merchants(db: &mut PgConnection, category_id: i64, month: NaiveDate) -> sqlx::Result<Vec<Merchant>> {
-    let rows: Vec<(String, i64, i64)> = sqlx::query_as(&format!(
-        "SELECT payee_normalized, (-sum(amount_cents))::bigint, count(DISTINCT transaction_id) FROM ({LINES}) l
+    let rows: Vec<(String, i64, i64, Option<String>)> = sqlx::query_as(&format!(
+        "SELECT payee_normalized, (-sum(amount_cents))::bigint, count(DISTINCT transaction_id),
+                (SELECT display_name FROM payee_aliases al WHERE al.payee_normalized = l.payee_normalized) FROM ({LINES}) l
          WHERE category_id = $3 GROUP BY payee_normalized ORDER BY -sum(amount_cents) DESC LIMIT 50"
     ))
     .bind(month)
@@ -132,7 +133,7 @@ pub async fn merchants(db: &mut PgConnection, category_id: i64, month: NaiveDate
     .await?;
     Ok(rows
         .into_iter()
-        .map(|(payee, spent_cents, count)| Merchant { name: payees::display(&payee), payee, spent_cents, count })
+        .map(|(payee, spent_cents, count, name)| Merchant { name: name.unwrap_or_else(|| payees::display(&payee)), payee, spent_cents, count })
         .collect())
 }
 

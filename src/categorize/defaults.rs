@@ -50,6 +50,28 @@ pub static SECURITY: LazyLock<Regex> = LazyLock::new(|| re(r"\b(ETF|INDEX|FUND|S
 pub static DIVIDEND: LazyLock<Regex> = LazyLock::new(|| re(r"\b(DIVIDEND|DIV REINV|QUAL DIV|CASH DIV)\b"));
 /// Paying a card off, as the card's own statement words it.
 pub static CARD_PAYMENT: LazyLock<Regex> = LazyLock::new(|| re(r"\b(PAYMENT|PYMT|AUTOPAY)\b"));
+/// Money back into a bank account. (Migration 0030 has the same words, here and below.)
+static REFUND: LazyLock<Regex> =
+    LazyLock::new(|| re(r"\b(REFUND|REFUNDED|REVERSAL|REVERSED|CHARGEBACK|(PURCHASE|MERCHANDISE|DEBIT CARD|CARD|POS) (RETURN|CREDIT))\b"));
+static NOT_REFUND: LazyLock<Regex> = LazyLock::new(|| re(r"\b(TAX|IRS|TREAS|PAYROLL|SALARY)\b"));
+/// Moved over from another account of yours. "Transfer from Acme LLC" could be pay, so it has to name an account.
+static OWN_TRANSFER: LazyLock<Regex> = LazyLock::new(|| {
+    re(r"\b(TRANSFER FROM ([^,;]* )?(CHECKING|CHK|SAVINGS|SAV|BROKERAGE|MONEY MARKET|ACCT|ACCOUNT|SHARE|[X.*#]*[0-9]+)|(ONLINE|INTERNAL|INTERNET|ACCOUNT|ACCT|FUNDS|MOBILE) (BANKING )?(TRANSFER|XFER)|TRANSFER (IN|CREDIT)|XFER)\b")
+});
+static FROM_SOMEONE: LazyLock<Regex> =
+    LazyLock::new(|| re(r"\b(ZELLE|VENMO|CASH ?APP|PAYPAL|WIRE|PAYROLL|SALARY|DIR(ECT)? DEP(OSIT)?|INVOICE)\b"));
+
+/// What money into a bank account is when it isn't income, from its (upper-case) wording.
+pub fn not_income(text: &str) -> Option<&'static str> {
+    if REFUND.is_match(text) && !NOT_REFUND.is_match(text) {
+        Some("refund")
+    } else if OWN_TRANSFER.is_match(text) && !FROM_SOMEONE.is_match(text) {
+        Some("transfer")
+    } else {
+        None
+    }
+}
+
 pub static TRANSFER_WORDS: LazyLock<Regex> = LazyLock::new(|| {
     re(r"\b(TRANSFER|XFER|PAYMENT|AUTOPAY|AUTO PAY|ACH|ZELLE|ONLINE PMT|EPAY|E-PAYMENT|MOBILE PMT|THANK YOU|DEPOSIT FROM|WITHDRAWAL TO)\b")
 });

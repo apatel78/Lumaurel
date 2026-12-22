@@ -1,7 +1,8 @@
 import { RowPanel } from "../components/TxnPanel"
-import { useEffect, useState } from "react"
-import { api, type Category, type Trip, type TripDetail, type TripInput, type TripSuggestion, type Txn } from "../api"
-import { categoryColor, dateRange, dollars, inCurrency, money, signed, toInput, txnDate } from "../format"
+import { useState } from "react"
+import { useLoad } from "../components/load"
+import { api, type Category, type TripDetail, type TripInput, type TripSuggestion, type Txn } from "../api"
+import { categoryColor, changed, dateRange, dollars, inCurrency, money, signed, toInput, txnDate } from "../format"
 import { CategoryPill } from "../components/Transactions"
 import { confirmDialog } from "../confirm"
 import { PendingTag, useReturnFocus } from "../components/Bits"
@@ -9,6 +10,7 @@ import { FoldCard } from "../components/Fold"
 import type { PageProps } from "./types"
 
 function CategoryBar({ parts, cats }: { parts: { category_id: number | null; spent_cents: number }[]; cats: Category[] }) {
+  parts = parts.filter((p) => p.spent_cents > 0)
   const total = parts.reduce((s, p) => s + p.spent_cents, 0)
   if (!total) return null
   return (
@@ -30,13 +32,16 @@ function TripForm({ initial, onSave, onCancel, submit }: { initial?: Partial<Tri
   const [budget, setBudget] = useState(toInput(initial?.budget_cents))
   const [currency, setCurrency] = useState(initial?.currency ?? "")
   const [rate, setRate] = useState(initial?.fx_rate ? String(initial.fx_rate) : "")
+  // What the trip has now: saving sends only what you changed (empty clears it).
+  const [saved] = useState({ name, start_date: start, end_date: end, note, budget, currency, fx_rate: currency ? rate : "" })
   return (
     <form
       className="form-grid"
       onKeyDown={(e) => e.key === "Escape" && onCancel?.()}
       onSubmit={async (e) => {
         e.preventDefault()
-        const ok = await onSave({ name, start_date: start || undefined, end_date: end || undefined, note: note || undefined, budget: budget || undefined, currency: currency || undefined, fx_rate: currency ? rate : undefined })
+        const f = { name, start_date: start, end_date: end, note, budget, currency, fx_rate: currency ? rate : "" }
+        const ok = await onSave(initial?.id == null ? f : changed(f, saved))
         if (ok && !initial) {
           setName("")
           setStart("")
@@ -93,17 +98,12 @@ function TripForm({ initial, onSave, onCancel, submit }: { initial?: Partial<Tri
 }
 
 export function TripsPage({ o, version, run }: PageProps) {
-  const [trips, setTrips] = useState<Trip[] | null>(null)
-  const [ideas, setIdeas] = useState<TripSuggestion[]>([])
+  const { d, trouble } = useLoad(() => api.trips(), [version])
+  const trips = d?.trips
+  const ideas = d?.suggestions ?? []
   const [adding, setAdding] = useState(false)
   // The suggestion being turned into a trip.
   const [from, setFrom] = useState<TripSuggestion | null>(null)
-  useEffect(() => {
-    api.trips().then((t) => {
-      setTrips(t.trips)
-      setIdeas(t.suggestions ?? [])
-    })
-  }, [version])
   return (
     <>
       <header className="head">
@@ -123,6 +123,7 @@ export function TripsPage({ o, version, run }: PageProps) {
           </button>
         </div>
       </header>
+      {trouble}
       {adding && (
         <section className="card">
           <h2>New trip</h2>
@@ -191,7 +192,7 @@ export function TripsPage({ o, version, run }: PageProps) {
   )
 }
 
-function TxnTable({ rows, cats, action, selectable, selected, onToggle, onOpen }: { rows: Txn[]; cats: Category[]; action?: (t: Txn) => React.ReactNode; selectable?: boolean; selected?: Set<string>; onToggle?: (id: string) => void; onOpen: (id: string) => void }) {
+function TxnTable({ rows, cats, inTrip, action, selectable, selected, onToggle, onOpen }: { rows: Txn[]; cats: Category[]; inTrip?: boolean; action?: (t: Txn) => React.ReactNode; selectable?: boolean; selected?: Set<string>; onToggle?: (id: string) => void; onOpen: (id: string) => void }) {
   return (
     <table className="tx tx-mini tx-trip">
       <tbody>
@@ -217,7 +218,10 @@ function TxnTable({ rows, cats, action, selectable, selected, onToggle, onOpen }
                 </button>
                 <PendingTag pending={t.pending} />
               </div>
-              <div className="raw">{t.account}</div>
+              <div className="raw">
+                {t.account}
+                {inTrip && (t.kind === "transfer" || t.kind === "investment") && " · Not counted, it's a transfer"}
+              </div>
             </td>
             <td style={{ width: 170 }}>
               <CategoryPill t={t} cats={cats} />
@@ -238,17 +242,13 @@ function TxnTable({ rows, cats, action, selectable, selected, onToggle, onOpen }
 }
 
 export function TripPage({ id, o, version, run }: PageProps & { id: number }) {
-  const [d, setD] = useState<TripDetail | null>(null)
-  const [error, setError] = useState<string | null>(null)
   const [editing, setEditing] = useState(false)
   const [picked, setPicked] = useState<Set<string>>(new Set())
   const [tick, setTick] = useState(0)
   const [deleted, setDeleted] = useState(false)
   const [openId, setOpenId] = useState<string | null>(null)
-  useEffect(() => {
-    // After a delete, the refresh would ask for a trip that's gone.
-    if (!deleted) api.trip(id).then(setD, (e: Error) => setError(e.message))
-  }, [id, version, tick, deleted])
+  // After a delete, the refresh would ask for a trip that's gone.
+  const { d, trouble, waiting } = useLoad<TripDetail>(() => (deleted ? new Promise(() => {}) : api.trip(id)), [id, version, tick, deleted])
   const act = async (p: Promise<{ message: string }>) => {
     const ok = await run(p)
     if (ok) {
@@ -257,12 +257,10 @@ export function TripPage({ id, o, version, run }: PageProps & { id: number }) {
     }
     return ok
   }
-  if (error) return <div className="card empty bad">Couldn't load this trip: {error}</div>
-  if (!d) return <div className="skeleton" style={{ height: 300 }} />
+  if (!d) return waiting
   const t = d.trip
-  const byCat = new Map<number | null, number>()
-  for (const r of d.rows) if (r.amount_cents < 0) byCat.set(r.category_id, (byCat.get(r.category_id) ?? 0) - r.amount_cents)
-  const parts = [...byCat.entries()].map(([category_id, spent_cents]) => ({ category_id, spent_cents })).sort((a, b) => b.spent_cents - a.spent_cents)
+  // Money back can leave a category below zero; there's nothing to draw for it.
+  const parts = d.by_category.filter((p) => p.spent_cents > 0)
   const days = t.start_date && t.end_date ? Math.round((+new Date(t.end_date) - +new Date(t.start_date)) / 864e5) + 1 : null
 
   return (
@@ -292,6 +290,7 @@ export function TripPage({ id, o, version, run }: PageProps & { id: number }) {
           </button>
         </div>
       </header>
+      {trouble}
       {editing && (
         <section className="card">
           <TripForm
@@ -318,7 +317,7 @@ export function TripPage({ id, o, version, run }: PageProps & { id: number }) {
         <div className="kpi">
           <span className="label">Per day</span>
           <span className="value num">{days ? dollars(t.total_cents / days) : "—"}</span>
-          <span className="sub">{days ? `${days} days` : "Add dates to see this"}</span>
+          <span className="sub">{days ? `${days} day${days === 1 ? "" : "s"}` : "Add dates to see this"}</span>
         </div>
         {t.budget_cents != null && (
           <div className="kpi">
@@ -348,6 +347,7 @@ export function TripPage({ id, o, version, run }: PageProps & { id: number }) {
       <FoldCard id="tr-transactions" className="tx-card" title={`${d.rows.length} transaction${d.rows.length === 1 ? "" : "s"} in this trip`}>
         {d.rows.length ? (
           <TxnTable
+            inTrip
             onOpen={setOpenId}
             rows={d.rows}
             cats={o.categories}

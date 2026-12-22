@@ -1,8 +1,9 @@
-import { useEffect, useState, type ReactNode } from "react"
+import { useEffect, useRef, useState, type ReactNode } from "react"
+import { useLoad } from "../components/load"
 import { api, type AccountFull, type AccountPage as One, type AccountsPage as Data, type LoanTerms, type Apy } from "../api"
-import { dollars, monthTitle, longDate, money, parseDate, signed, toInput, txnDate, within } from "../format"
+import { changed, dollars, monthTitle, longDate, money, parseDate, signed, toInput, txnDate, within } from "../format"
 import { AreaChart } from "../components/Charts"
-import { Chips, Failed, Loading, MonthSwitch, PageHead, PendingTag, Stat, useReturnFocus } from "../components/Bits"
+import { Chips, MonthSwitch, PageHead, PendingTag, Stat, useReturnFocus } from "../components/Bits"
 import { CategoryPill } from "../components/Transactions"
 import { RowPanel } from "../components/TxnPanel"
 import { Holdings, payoffLine } from "./Investments"
@@ -96,7 +97,7 @@ const rateOf = (a: AccountFull) => {
   return { rate: typed, rate0: typed, auto: a.apy ? String(a.apy.percent) : undefined }
 }
 
-type Draft = { id: string; name: string; source_name: string; institution: string | null; account_type: string; hidden: boolean; wasHidden?: boolean; rate: string; rate0: string; auto?: string }
+type Draft = { id: string; saved: { name: string; account_type: string; hidden: boolean }; name: string; source_name: string; institution: string | null; account_type: string; hidden: boolean; wasHidden?: boolean; rate: string; rate0: string; auto?: string }
 
 /** Edit mode: rename, change type (which moves the account to that type's group), reorder and hide, then save once. */
 function EditAccounts({ d, run, onDone }: { d: Data; run: PageProps["run"]; onDone: () => void }) {
@@ -108,8 +109,8 @@ function EditAccounts({ d, run, onDone }: { d: Data; run: PageProps["run"]; onDo
   const groups = [...known, ...d.types.map((t) => t.group).filter((g, i, all) => !known.includes(g) && all.indexOf(g) === i)].map((key) => ({ key, label: labels[key] ?? key }))
   const [rows, setRows] = useState<Draft[]>(() =>
     [
-      ...d.groups.flatMap((g) => g.accounts.map((a) => ({ id: a.id, name: a.name, source_name: a.source_name, institution: a.institution, account_type: a.account_type, hidden: false, ...rateOf(a) }))),
-      ...d.hidden.map((a) => ({ id: a.id, name: a.name, source_name: a.source_name, institution: a.institution, account_type: a.account_type, hidden: true, wasHidden: true, ...rateOf(a) })),
+      ...d.groups.flatMap((g) => g.accounts.map((a) => ({ id: a.id, saved: { name: a.name, account_type: a.account_type, hidden: a.hidden }, name: a.name, source_name: a.source_name, institution: a.institution, account_type: a.account_type, hidden: false, ...rateOf(a) }))),
+      ...d.hidden.map((a) => ({ id: a.id, saved: { name: a.name, account_type: a.account_type, hidden: a.hidden }, name: a.name, source_name: a.source_name, institution: a.institution, account_type: a.account_type, hidden: true, wasHidden: true, ...rateOf(a) })),
     ],
   )
   const [saving, setSaving] = useState(false)
@@ -138,7 +139,7 @@ function EditAccounts({ d, run, onDone }: { d: Data; run: PageProps["run"]; onDo
   const reorder = (g: string, next: Draft[]) => setRows((rs) => [...rs.filter((r) => groupOf[r.account_type] !== g), ...next])
   const save = async () => {
     setSaving(true)
-    const ordered = groups.flatMap((g) => inGroup(g.key)).map((r) => ({ id: r.id, name: r.name, account_type: r.account_type, hidden: r.hidden }))
+    const ordered = groups.flatMap((g) => inGroup(g.key)).map(({ id, name, account_type, hidden, saved }) => ({ id, ...changed({ name, account_type, hidden }, saved) }))
     const ok = await run(api.arrangeAccounts(ordered))
     if (ok) {
       for (const r of rows.filter((r) => r.rate.trim() !== r.rate0.trim() && ["hysa", "loan"].includes(r.account_type))) {
@@ -292,12 +293,12 @@ function Row({ a, action, grip }: { a: AccountFull; action?: ReactNode; grip?: H
       {grip && <Grip {...grip} />}
       <a className="grow acct-link" href={`#/accounts/${a.id}`}>
         <div className="t">
-          {a.name} {a.is_manual && <span className="pending-tag">Manual</span>} {a.stale && <span className="pending-tag warn-tag">{staleNote(a)}</span>}
+          {a.name} {a.is_manual && <span className="pending-tag">Manual</span>} {a.stale && !a.closed_on && <span className="pending-tag warn-tag">{staleNote(a)}</span>}
         </div>
         <div className="s">
           {a.institution || "—"} · {a.type_label}
           {a.apy && ` · ${a.apy.percent.toFixed(2)}% ${a.account_type === "loan" ? "interest" : "APY"}${a.apy.source === "estimated" ? " (est.)" : ""}`}
-          {a.balance_date && ` · Updated ${within(longDate(a.balance_date))}`}
+          {a.closed_on ? ` · Closed ${within(longDate(a.closed_on))}` : a.balance_date && ` · Updated ${within(longDate(a.balance_date))}`}
         </div>
       </a>
       <div className="num amt">{a.balance_cents == null ? "—" : money(a.balance_cents)}</div>
@@ -307,11 +308,11 @@ function Row({ a, action, grip }: { a: AccountFull; action?: ReactNode; grip?: H
 }
 
 export function AccountsPage({ version, run }: PageProps) {
-  const [d, setD] = useState<Data | null>(null)
-  const [error, setError] = useState<string | null>(null)
+  const { d, setD, trouble, waiting } = useLoad<Data>(() => api.accounts(), [version])
   // "Add account" on the Get started card lands with the form already open.
   const [adding, setAdding] = useState(() => location.hash.includes("add=1"))
   const [showHidden, setShowHidden] = useState(false)
+  const [showClosed, setShowClosed] = useState(false)
   const [editing, setEditing] = useState(false)
   const { isShut, toggle } = useCollapsed()
   // Drag an account to another place in its group and the new order is saved straight away.
@@ -319,15 +320,11 @@ export function AccountsPage({ version, run }: PageProps) {
     if (!d) return
     const groups = d.groups.map((g) => (g.key === groupKey ? { ...g, accounts } : g))
     setD({ ...d, groups })
-    run(api.arrangeAccounts(groups.flatMap((g) => g.accounts).map((x) => ({ id: x.id, name: x.name, account_type: x.account_type, hidden: false }))))
+    run(api.arrangeAccounts(groups.flatMap((g) => g.accounts).map((x) => ({ id: x.id }))))
   }
   const [pair, setPair] = useState({ keep: "", duplicate: "" })
   const [linking, setLinking] = useState(false)
-  useEffect(() => {
-    api.accounts().then(setD, (e: Error) => setError(e.message))
-  }, [version])
-  if (error) return <Failed error={error} />
-  if (!d) return <Loading />
+  if (!d) return waiting
   const total = (keys: string[]) => d.groups.filter((g) => keys.includes(g.key)).reduce((s, g) => s + g.total_cents, 0)
   const assets = total(["cash", "investments", "hsa", "other"])
   const owed = total(["credit", "loans"])
@@ -352,6 +349,7 @@ export function AccountsPage({ version, run }: PageProps) {
           Add manual account
         </button>
       </PageHead>
+      {trouble}
       {adding && <AddAccount types={d.types} today={d.today} run={run} onDone={() => setAdding(false)} />}
       <div className="kpis">
         <Stat label="Net worth" value={dollars(assets - owed)} />
@@ -429,17 +427,40 @@ export function AccountsPage({ version, run }: PageProps) {
                     </select>
                   </label>
                   <button className="btn-accent" disabled={!pair.keep || !pair.duplicate}>
-                    Link them
+                    Combine them
                   </button>
                 </form>
               )}
-              {d.duplicates.length === 0 && !linking && <div className="empty">None yet. If the same account shows up twice, use Link two accounts.</div>}
+              {d.duplicates.length === 0 && !linking && <div className="empty">None yet. If the same account shows up twice, use Combine two accounts.</div>}
               <ul className="rec-list">
                 {d.duplicates.map((x) => (
                   <DuplicatePair key={x.id} x={x} run={run} />
                 ))}
               </ul>
             </>
+          )}
+        </section>
+      )}
+      {!editing && !!d.closed?.length && (
+        <section className="card">
+          <button className="link-btn" onClick={() => setShowClosed((s) => !s)}>
+            {showClosed ? "Hide" : "Show"} {d.closed.length} closed account{d.closed.length === 1 ? "" : "s"}
+          </button>
+          {showClosed && (
+            <ul className="rec-list">
+              <li className="hint">Closed accounts leave today's totals. Their transactions and past balances still count where they happened</li>
+              {d.closed.map((a) => (
+                <Row
+                  key={a.id}
+                  a={a}
+                  action={
+                    <button type="button" className="btn-ghost" aria-label={`Reopen ${a.name}`} onClick={() => run(api.closeAccount(a.id, ""))}>
+                      Reopen
+                    </button>
+                  }
+                />
+              ))}
+            </ul>
           )}
         </section>
       )}
@@ -595,30 +616,202 @@ function inRange(history: [string, number][], range: RangeKey, custom: { from: s
   return history.filter(([day]) => day >= from && day <= to)
 }
 
+/** Name, type and what counts. What you've typed stays while the page refreshes, and only what you changed is saved. */
+function SettingsCard({ d, run }: { d: One; run: PageProps["run"] }) {
+  const a = d.account
+  const [edits, setEdits] = useState<{ display_name?: string; account_type?: string; hidden?: boolean; include_in_spending?: boolean }>({})
+  const [bal, setBal] = useState({ balance: "", date: d.today })
+  const [closing, setClosing] = useState<string | null>(null)
+  // Once saved, show what the server has as soon as it arrives.
+  const saved = useRef(false)
+  useEffect(() => {
+    if (saved.current) setEdits({})
+    saved.current = false
+  }, [d])
+  const f = { display_name: a.name, account_type: a.account_type, hidden: a.hidden, include_in_spending: a.include_in_spending, ...edits }
+  const line = { borderTop: "1px solid var(--line-soft)", paddingTop: 14 }
+  return (
+    <FoldCard id="ac-settings" title="Settings" style={{ flex: "1 1 320px" }}>
+      <form
+        className="form-grid one"
+        onSubmit={async (e) => {
+          e.preventDefault()
+          saved.current = true
+          if (!(await run(api.updateAccount(a.id, changed(f, { display_name: a.name, account_type: a.account_type, hidden: a.hidden, include_in_spending: a.include_in_spending }))))) saved.current = false
+        }}
+      >
+        <label>
+          Name
+          <input className="input" maxLength={80} value={f.display_name} placeholder={a.source_name} onChange={(e) => setEdits({ ...edits, display_name: e.target.value })} />
+        </label>
+        <label>
+          Type
+          <select className="select" value={f.account_type} onChange={(e) => setEdits({ ...edits, account_type: e.target.value })}>
+            {d.types.map((t) => (
+              <option key={t.key} value={t.key}>
+                {t.label}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="check">
+          <input type="checkbox" checked={f.include_in_spending} onChange={(e) => setEdits({ ...edits, include_in_spending: e.target.checked })} />
+          Count its purchases as spending
+        </label>
+        {a.duplicate_of ? (
+          <p className="hint">This is a second copy of another account (it arrives through two sources), so it stays hidden and isn't counted. Change that on the Accounts page.</p>
+        ) : (
+          <label className="check">
+            <input type="checkbox" checked={f.hidden} onChange={(e) => setEdits({ ...edits, hidden: e.target.checked })} />
+            Hide it (leaves totals and lists)
+          </label>
+        )}
+        <div className="btn-row">
+          <button className="btn-accent">Save</button>
+        </div>
+      </form>
+      {a.is_manual && !a.closed_on && (
+        <form
+          className="form-grid one"
+          style={line}
+          onSubmit={async (e) => {
+            e.preventDefault()
+            if (await run(api.recordBalance(a.id, bal.balance, bal.date))) setBal({ ...bal, balance: "" })
+          }}
+        >
+          <label>
+            New balance
+            <span className="input-group">
+              <input className="input" required inputMode="decimal" placeholder="12500" value={bal.balance} onChange={(e) => setBal({ ...bal, balance: e.target.value })} />
+              <input className="input" type="date" required max={d.today} value={bal.date} aria-label="Updated" onChange={(e) => setBal({ ...bal, date: e.target.value })} />
+            </span>
+          </label>
+          <div className="btn-row">
+            <button className="btn-outline">Record balance</button>
+          </div>
+        </form>
+      )}
+      {closing != null && (
+        <form
+          className="form-grid one"
+          style={line}
+          onKeyDown={(e) => e.key === "Escape" && setClosing(null)}
+          onSubmit={async (e) => {
+            e.preventDefault()
+            if (await run(api.closeAccount(a.id, closing))) setClosing(null)
+          }}
+        >
+          <label>
+            Closed on
+            <input className="input" type="date" autoFocus required max={d.today} value={closing} onChange={(e) => setClosing(e.target.value)} />
+          </label>
+          <p className="hint">It leaves your lists and today's totals. Its transactions and its part of your net worth history stay.</p>
+          <div className="btn-row">
+            <button className="btn-accent">Close account</button>
+            <button type="button" className="btn-ghost" onClick={() => setClosing(null)}>
+              Cancel
+            </button>
+          </div>
+        </form>
+      )}
+      {closing == null && (!a.duplicate_of || a.is_manual) && (
+        <div className="btn-row">
+          {!a.duplicate_of &&
+            (a.closed_on ? (
+              <button type="button" className="btn-outline" onClick={() => run(api.closeAccount(a.id, ""))}>
+                Reopen account
+              </button>
+            ) : (
+              <button type="button" className="btn-ghost" onClick={() => setClosing(d.today)}>
+                Close account…
+              </button>
+            ))}
+          {a.is_manual && (
+            <button
+              type="button"
+              className="btn-ghost bad"
+              onClick={async () => {
+                const history = d.txn_count ? ` Its ${d.txn_count.toLocaleString()} transaction${d.txn_count === 1 ? "" : "s"} and balance history go with it` : " Its balance history goes with it"
+                if (await confirmDialog(`Delete ${a.name} for good?${history}`, { confirm: "Delete" })) if (await run(api.deleteAccount(a.id))) location.hash = "#/accounts"
+              }}
+            >
+              Delete account
+            </button>
+          )}
+        </div>
+      )}
+    </FoldCard>
+  )
+}
+
+const SHOWN_BALANCES = 12
+
+/** Every balance you've recorded, to put right a typo or a wrong day. */
+function PastBalances({ d, run }: { d: One; run: PageProps["run"] }) {
+  const [edit, setEdit] = useState<{ was: string; date: string; balance: string } | null>(null)
+  const [all, setAll] = useState(false)
+  const rows = d.balances ?? []
+  const id = d.account.id
+  return (
+    <FoldCard id="ac-balances" title="Past balances">
+      <ul className="rec-list">
+        {(all ? rows : rows.slice(0, SHOWN_BALANCES)).map(([day, cents]) =>
+          edit?.was === day ? (
+            <li key={day} className="rec">
+              <form
+                className="inline-form"
+                onKeyDown={(e) => e.key === "Escape" && setEdit(null)}
+                onSubmit={async (e) => {
+                  e.preventDefault()
+                  if (await run(api.recordBalance(id, edit.balance, edit.date, edit.was))) setEdit(null)
+                }}
+              >
+                <input className="input" type="date" required max={d.today} aria-label="Date" value={edit.date} onChange={(e) => setEdit({ ...edit, date: e.target.value })} />
+                <input className="input" autoFocus required inputMode="decimal" aria-label="Balance" value={edit.balance} onChange={(e) => setEdit({ ...edit, balance: e.target.value })} />
+                <button className="btn-accent">Save</button>
+                <button type="button" className="btn-ghost" onClick={() => setEdit(null)}>
+                  Cancel
+                </button>
+              </form>
+            </li>
+          ) : (
+            <li key={day} className="rec">
+              <div className="grow">{longDate(day)}</div>
+              <div className="num amt">{money(cents)}</div>
+              <div className="btn-row">
+                <button className="btn-outline" aria-label={`Edit the balance on ${longDate(day)}`} onClick={() => setEdit({ was: day, date: day, balance: (cents / 100).toFixed(2) })}>
+                  Edit
+                </button>
+                <button
+                  className="btn-ghost bad"
+                  aria-label={`Delete the balance on ${longDate(day)}`}
+                  onClick={async () => (await confirmDialog(`Delete the ${money(cents)} balance on ${longDate(day)}?`, { confirm: "Delete" })) && run(api.deleteBalance(id, day))}
+                >
+                  Delete
+                </button>
+              </div>
+            </li>
+          ),
+        )}
+      </ul>
+      {rows.length > SHOWN_BALANCES && (
+        <button className="link-btn small" onClick={() => setAll(!all)}>
+          {all ? "Show fewer" : `Show all ${rows.length}`}
+        </button>
+      )}
+    </FoldCard>
+  )
+}
+
 export function AccountPage({ id, o, version, run }: PageProps & { id: string }) {
-  const [d, setD] = useState<One | null>(null)
-  const [error, setError] = useState<string | null>(null)
-  const [f, setF] = useState<{ display_name: string; account_type: string; hidden: boolean; include_in_spending: boolean } | null>(null)
-  const [bal, setBal] = useState({ balance: "", date: "" })
   const [openId, setOpenId] = useState<string | null>(null)
   const { isShut, toggle } = useCollapsed()
   const [range, setRange] = useState<RangeKey>(() => (RANGES.some(([k]) => k === localStorage.getItem(RANGE_KEY)) ? (localStorage.getItem(RANGE_KEY) as RangeKey) : "1y"))
   const [custom, setCustom] = useState({ from: "", to: "" })
   // The month the Change card, the Transactions card and the list at the bottom show; undefined is this month.
   const [month, setMonth] = useState<string | undefined>(undefined)
-  useEffect(() => setMonth(undefined), [id])
-  useEffect(() => {
-    api.account(id, month).then(
-      (x) => {
-        setD(x)
-        setF({ display_name: x.account.name, account_type: x.account.account_type, hidden: x.account.hidden, include_in_spending: x.account.include_in_spending })
-        setBal({ balance: "", date: x.today })
-      },
-      (e: Error) => setError(e.message),
-    )
-  }, [id, version, month])
-  if (error) return <Failed error={error} />
-  if (!d || !f) return <Loading />
+  const { d, trouble, waiting } = useLoad<One>(() => api.account(id, month), [id, version, month])
+  if (!d) return waiting
   const a = d.account
   // What the month moved the balance by (what's owed, for a card or loan).
   const change = d.month_change_cents
@@ -630,17 +823,18 @@ export function AccountPage({ id, o, version, run }: PageProps & { id: string })
   const shown = inRange(d.history, range, custom, d.today)
   return (
     <>
-      <PageHead title={a.name} sub={`${a.institution || "Manual"} · ${a.type_label}`} back={{ href: "#/accounts", label: "Accounts" }}>
+      <PageHead title={a.name} sub={`${a.institution || "Manual"} · ${a.type_label}${a.closed_on ? ` · Closed ${within(longDate(a.closed_on))}` : ""}`} back={{ href: "#/accounts", label: "Accounts" }}>
         {a.is_manual && (
           <a className="btn-accent" href={`/settings/import?account=${a.id}`}>
             Import CSV
           </a>
         )}
-        <MonthSwitch monthKey={d.month.key} label={d.month.label} current={d.month.current} onChange={(k) => setMonth(k && k >= todayKey ? undefined : k)} />
+        <MonthSwitch monthKey={month ?? d.month.key} label={d.month.label} current={!month || d.month.current} onChange={(k) => setMonth(k && k >= todayKey ? undefined : k)} />
       </PageHead>
+      {trouble}
       <div className="kpis">
         <Stat label={a.group === "credit" || a.group === "loans" ? "Owed" : "Balance"} value={shownBalance == null ? "—" : money(shownBalance)} sub={d.month.current ? (a.balance_date ? `Updated ${within(longDate(a.balance_date))}` : "No balance yet") : shownBalance == null ? `No balance for ${monthName}` : `End of ${monthName}`} />
-        <Stat label="Change" value={change == null ? "—" : signed(change, dollars)} tone={change == null || change === 0 ? undefined : change > 0 !== owed ? "good" : "bad"} sub={change == null ? `No balances in ${monthName}` : d.month.current ? `So far in ${monthName}` : `In ${monthName}`} />
+        <Stat label="Change" value={change == null ? "—" : signed(change, dollars)} tone={change == null || change === 0 ? undefined : change > 0 !== owed ? "good" : "bad"} sub={change == null ? "Not enough balances to tell" : d.month.current ? `So far in ${monthName}` : `In ${monthName}`} />
         <Stat label="Transactions" value={d.month_count.toLocaleString()} sub={d.month.current ? `So far in ${monthName}` : `In ${monthName}`} />
         <Stat label="Source" value={a.is_manual ? "Manual" : "Synced"} sub={a.is_manual ? "You enter balances" : a.stale ? staleNote(a) : d.last_sync_label} />
       </div>
@@ -682,81 +876,9 @@ export function AccountPage({ id, o, version, run }: PageProps & { id: string })
             <div className="empty">Not enough balances in this range. Try a wider one.</div>
           )}
         </Card>
-        <FoldCard id="ac-settings" title="Settings" style={{ flex: "1 1 320px" }}>
-          <form
-            className="form-grid one"
-            onSubmit={async (e) => {
-              e.preventDefault()
-              await run(api.updateAccount(a.id, f))
-            }}
-          >
-            <label>
-              Name
-              <input className="input" maxLength={80} value={f.display_name} placeholder={a.source_name} onChange={(e) => setF({ ...f, display_name: e.target.value })} />
-            </label>
-            <label>
-              Type
-              <select className="select" value={f.account_type} onChange={(e) => setF({ ...f, account_type: e.target.value })}>
-                {d.types.map((t) => (
-                  <option key={t.key} value={t.key}>
-                    {t.label}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label className="check">
-              <input type="checkbox" checked={f.include_in_spending} onChange={(e) => setF({ ...f, include_in_spending: e.target.checked })} />
-              Count its purchases as spending
-            </label>
-            {a.duplicate_of ? (
-              <p className="hint">This is a second copy of another account (it arrives through two sources), so it stays hidden and isn't counted. Change that on the Accounts page.</p>
-            ) : (
-              <label className="check">
-                <input type="checkbox" checked={f.hidden} onChange={(e) => setF({ ...f, hidden: e.target.checked })} />
-                Hide it (leaves totals and lists)
-              </label>
-            )}
-            <div className="btn-row">
-              <button className="btn-accent">Save</button>
-            </div>
-          </form>
-          {a.is_manual && (
-            <form
-              className="form-grid one"
-              style={{ borderTop: "1px solid var(--line-soft)", paddingTop: 14 }}
-              onSubmit={async (e) => {
-                e.preventDefault()
-                if (await run(api.recordBalance(a.id, bal.balance, bal.date))) setBal({ ...bal, balance: "" })
-              }}
-            >
-              <label>
-                New balance
-                <span className="input-group">
-                  <input className="input" required inputMode="decimal" placeholder="12500" value={bal.balance} onChange={(e) => setBal({ ...bal, balance: e.target.value })} />
-                  <input className="input" type="date" required max={d.today} value={bal.date} aria-label="Updated" onChange={(e) => setBal({ ...bal, date: e.target.value })} />
-                </span>
-              </label>
-              <div className="btn-row">
-                <button className="btn-outline">Record balance</button>
-              </div>
-            </form>
-          )}
-          {a.is_manual && (
-            <div className="btn-row">
-              <button
-                type="button"
-                className="btn-ghost bad"
-                onClick={async () => {
-                  const history = d.txn_count ? ` Its ${d.txn_count.toLocaleString()} transaction${d.txn_count === 1 ? "" : "s"} and balance history go with it` : " Its balance history goes with it"
-                  if (await confirmDialog(`Delete ${a.name} for good?${history}`, { confirm: "Delete" })) if (await run(api.deleteAccount(a.id))) location.hash = "#/accounts"
-                }}
-              >
-                Delete account
-              </button>
-            </div>
-          )}
-        </FoldCard>
+        <SettingsCard d={d} run={run} />
       </div>
+      {a.is_manual && !!d.balances?.length && <PastBalances d={d} run={run} />}
       {a.account_type === "hysa" && <ApyCard key={`${a.id}-${d.apy?.percent}-${d.apy?.source}`} id={a.id} apy={d.apy ?? null} run={run} />}
       {d.loan && <LoanTermsCard key={`${a.id}-${d.loan.rate_bps}-${d.loan.payment_cents}`} id={a.id} balance={a.balance_cents} terms={d.loan} run={run} />}
       {!!d.holdings?.length && <Holdings d={{ holdings: d.holdings }} period={false} scope="account" onCost={(securityId, cost) => run(api.saveCost(a.id, securityId, cost))} />}

@@ -300,7 +300,7 @@ pub fn steady_payment(payments: &[(NaiveDate, i64)], today: NaiveDate) -> Option
 pub async fn track_loan_payments(conn: &mut PgConnection, today: NaiveDate) -> sqlx::Result<()> {
     let loans: Vec<(Uuid, String)> = sqlx::query_as(
         "SELECT a.id, COALESCE(a.display_name, a.source_name) FROM accounts a
-         WHERE a.account_type = 'loan' AND NOT a.hidden AND a.duplicate_of IS NULL
+         WHERE a.account_type = 'loan' AND NOT a.hidden AND a.closed_on IS NULL AND a.duplicate_of IS NULL
            AND NOT EXISTS (SELECT 1 FROM recurring r WHERE r.loan_account_id = a.id)",
     )
     .fetch_all(&mut *conn)
@@ -380,7 +380,7 @@ pub async fn track_servicer_payments(conn: &mut PgConnection, today: NaiveDate) 
 pub async fn track_known_rates(conn: &mut PgConnection, today: NaiveDate) -> sqlx::Result<()> {
     let rows: Vec<(Uuid, String, Option<i32>)> = sqlx::query_as(
         "SELECT a.id, COALESCE(a.display_name, a.source_name), a.interest_rate_bps FROM accounts a
-         WHERE a.account_type = 'hysa' AND NOT a.hidden AND a.duplicate_of IS NULL
+         WHERE a.account_type = 'hysa' AND NOT a.hidden AND a.closed_on IS NULL AND a.duplicate_of IS NULL
            AND NOT EXISTS (SELECT 1 FROM recurring r WHERE r.interest_account_id = a.id)",
     )
     .fetch_all(&mut *conn)

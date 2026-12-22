@@ -7,6 +7,7 @@ pub mod api_v1;
 pub mod organize;
 pub mod review;
 pub mod auth;
+pub mod by_hand;
 pub mod core;
 pub mod coverage;
 pub mod home;
@@ -82,6 +83,8 @@ fn owner_routes() -> Router<AppState> {
         .route("/accounts", get(to_app("accounts")).post(accounts::create))
         .route("/accounts/{id}", get(to_app_id("accounts")).post(accounts::update))
         .route("/accounts/{id}/balances", post(accounts::balances))
+        .route("/accounts/{id}/balances/delete", post(accounts::delete_balance))
+        .route("/accounts/{id}/close", post(accounts::close))
         .route("/accounts/{id}/show", post(accounts::show))
         .route("/accounts/{id}/delete", post(accounts::delete))
         .route("/accounts/{id}/loan", post(accounts::loan_terms))
@@ -99,6 +102,7 @@ fn owner_routes() -> Router<AppState> {
         .route("/transactions/{id}/category", post(transactions::set_category))
         .route("/transactions/{id}/category/clear", post(transactions::clear_category))
         .route("/transactions/{id}/splits", post(transactions::save_splits))
+        .route("/transactions/{id}/splits/remove", post(transactions::remove_split))
         .route("/transactions/{id}/note", post(transactions::note))
         .route("/spending", get(to_app("spending")))
         .route("/spending/limits", post(spending::set_limit))
@@ -146,7 +150,9 @@ fn owner_routes() -> Router<AppState> {
         .route("/settings/export/{kind}", get(settings::export_download))
         // JSON for the React app in web/ (served from /app/).
         .route("/api/v1/overview", get(api_v1::overview))
-        .route("/api/v1/transactions", get(api_v1::transactions))
+        .route("/api/v1/transactions", get(api_v1::transactions).post(by_hand::create))
+        .route("/api/v1/transactions/{id}", post(by_hand::update))
+        .route("/api/v1/transactions/{id}/delete", post(by_hand::delete))
         .route("/api/v1/transactions/{id}/splits", get(transactions::splits))
         .route("/api/v1/transactions/{id}/rename", post(organize::rename))
         .route("/api/v1/trips", get(organize::trips).post(organize::create_trip))
@@ -166,6 +172,7 @@ fn owner_routes() -> Router<AppState> {
         .route("/api/v1/spending", get(api_pages::spending))
         .route("/api/v1/spending/{id}", get(api_pages::spending_category))
         .route("/api/v1/income", get(api_pages::income))
+        .route("/api/v1/income/year", get(api_pages::income_year))
         .route("/api/v1/income/{id}", get(api_pages::income_category))
         .route("/api/v1/investments", get(api_pages::investments))
         .route("/api/v1/hsa", get(api_pages::hsa))

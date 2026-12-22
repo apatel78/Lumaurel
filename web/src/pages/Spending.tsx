@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react"
+import { useLoad } from "../components/load"
 import { CategoryMark, categoryLabel } from "../components/CategoryMark"
 import { api, type Category, type SpendingCategoryPage, type SpendingPage as Data } from "../api"
 import { categoryColor, dollars, money, signed, toInput, txnDate } from "../format"
-import { Failed, Loading, MonthBars, PendingTag, MonthSwitch, PageHead, Stat, useReturnFocus } from "../components/Bits"
+import { MonthBars, PendingTag, MonthSwitch, PageHead, Stat, useReturnFocus } from "../components/Bits"
 import { CategoryPill } from "../components/Transactions"
 import { RowPanel } from "../components/TxnPanel"
 import { Card, FoldCard } from "../components/Fold"
@@ -10,7 +11,7 @@ import type { PageProps } from "./types"
 
 /** ?month= in the hash, so reloads and back/forward keep it. */
 export function useHashMonth(): [string | undefined, (m: string | undefined) => void] {
-  const read = () => new URLSearchParams(location.hash.split("?")[1] ?? "").get("month") ?? undefined
+  const read = () => new URLSearchParams(location.hash.split("?")[1] ?? "").get("month")?.match(/^\d{4}-\d\d$/)?.[0]
   const [m, setM] = useState(read)
   // Tapping the tab again goes back to this month.
   useEffect(() => {
@@ -23,7 +24,9 @@ export function useHashMonth(): [string | undefined, (m: string | undefined) => 
     const params = new URLSearchParams(query)
     if (next) params.set("month", next)
     else params.delete("month")
-    history.replaceState(null, "", params.size ? `${path}?${params}` : path)
+    history.replaceState(history.state, "", params.size ? `${path}?${params}` : path)
+    // The back arrow from the next page returns to the month you were on.
+    window.lumaurelTrail?.record()
     setM(next)
   }
   return [m, set]
@@ -59,14 +62,9 @@ function LimitEditor({ category, month, limit, run, onDone }: { category: Catego
 
 export function SpendingPage({ o, version, run }: PageProps) {
   const [month, setMonth] = useHashMonth()
-  const [d, setD] = useState<Data | null>(null)
-  const [error, setError] = useState<string | null>(null)
+  const { d, trouble, waiting } = useLoad<Data>(() => api.spending(month), [month, version])
   const [editing, setEditing] = useState<number | null>(null)
-  useEffect(() => {
-    api.spending(month).then(setD, (e: Error) => setError(e.message))
-  }, [month, version])
-  if (error) return <Failed error={error} />
-  if (!d) return <Loading />
+  if (!d) return waiting
   const cats = new Map(o.categories.map((c) => [c.id, c]))
   const rows = [...d.rows].sort((a, b) => b.spent_cents - a.spent_cents)
   const used = new Set(rows.map((r) => r.category_id))
@@ -79,8 +77,9 @@ export function SpendingPage({ o, version, run }: PageProps) {
   return (
     <>
       <PageHead title="Spending">
-        <MonthSwitch monthKey={d.month.key} label={d.month.label} current={d.month.current} onChange={(k) => setMonth(k && k >= o.today.slice(0, 7) ? undefined : k)} />
+        <MonthSwitch monthKey={month ?? d.month.key} label={d.month.label} current={!month || d.month.current} onChange={(k) => setMonth(k && k >= o.today.slice(0, 7) ? undefined : k)} />
       </PageHead>
+      {trouble}
       <div className="kpis">
         <Stat label={d.month.current ? "Spent so far" : "Spent"} value={dollars(d.total_cents)} sub={`${d.month.label}`} />
         <Stat
@@ -125,7 +124,7 @@ export function SpendingPage({ o, version, run }: PageProps) {
                   <span className={`num amt ${over ? "bad" : ""}`}>{money(r.spent_cents)}</span>
                 </a>
                 <div className="bar wide-bar">
-                  <div style={{ width: `${(r.spent_cents / (r.limit_cents ?? max)) * 100 > 100 ? 100 : (r.spent_cents / (r.limit_cents ?? max)) * 100}%`, background: over ? "var(--bad)" : categoryColor(c) }} />
+                  <div style={{ width: `${Math.min(100, Math.max(0, (r.spent_cents / (r.limit_cents || max)) * 100))}%`, background: over ? "var(--bad)" : categoryColor(c) }} />
                   {r.limit_cents != null && pace != null && <span className="pace" style={{ left: `${pace * 100}%` }} title="Where you'd be at an even pace" />}
                 </div>
                 {c &&
@@ -241,16 +240,10 @@ function BudgetForm({ start, removable, onSave, onCancel }: { start: string; rem
 export function CategoryDetail({ id, o, version, run, kind }: PageProps & { id: number; kind: "expense" | "income" }) {
   const income = kind === "income"
   const [month, setMonth] = useHashMonth()
-  const [d, setD] = useState<SpendingCategoryPage | null>(null)
-  const [error, setError] = useState<string | null>(null)
   const [editing, setEditing] = useState(false)
   const [openId, setOpenId] = useState<string | null>(null)
-  useEffect(() => {
-    const load = income ? api.incomeCategory : api.spendingCategory
-    load(id, month).then(setD, (e: Error) => setError(e.message))
-  }, [id, month, version, income])
-  if (error) return <Failed error={error} />
-  if (!d) return <Loading />
+  const { d, trouble, waiting } = useLoad<SpendingCategoryPage>(() => (income ? api.incomeCategory : api.spendingCategory)(id, month), [id, month, version, income])
+  if (!d) return waiting
   const c = d.category
   const color = categoryColor(c)
   // Months before the first one with anything in it are missing history, not zeros.
@@ -265,8 +258,9 @@ export function CategoryDetail({ id, o, version, run, kind }: PageProps & { id: 
   return (
     <>
       <PageHead title={categoryLabel(c)} back={back}>
-        <MonthSwitch monthKey={d.month.key} label={d.month.label} current={d.month.current} onChange={(k) => setMonth(k && k >= o.today.slice(0, 7) ? undefined : k)} />
+        <MonthSwitch monthKey={month ?? d.month.key} label={d.month.label} current={!month || d.month.current} onChange={(k) => setMonth(k && k >= o.today.slice(0, 7) ? undefined : k)} />
       </PageHead>
+      {trouble}
       <div className="kpis">
         <Stat label={income ? "Received" : "Spent"} value={dollars(d.spent_cents)} sub={d.month.label} />
         <Stat label="Monthly average" value={dollars(avg)} sub={counted.length ? `Previous ${counted.length} month${counted.length === 1 ? "" : "s"}` : "No earlier months"} />

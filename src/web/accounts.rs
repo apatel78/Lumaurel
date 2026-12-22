@@ -95,7 +95,7 @@ pub async fn create(State(st): State<AppState>, ctx: Ctx, Form(f): Form<NewAccou
     } else if institution.is_empty() {
         Some("Institution is required")
     } else if !ACCOUNT_TYPES.contains(&t.as_str()) {
-        Some("Unknown account type")
+        Some("Pick what kind of account it is")
     } else if cents.is_none() {
         Some("Enter the balance as dollars, like 12500 or 830.25")
     } else if date.is_none() {
@@ -126,14 +126,15 @@ pub struct AccountSettings {
 pub async fn update(State(st): State<AppState>, ctx: Ctx, Path(id): Path<Uuid>, Form(f): Form<AccountSettings>) -> Res {
     let mut conn = st.db.acquire().await?;
     let a = Account::find(&mut conn, id).await?.or_404()?;
-    let name: String = f.display_name.unwrap_or_default().trim().chars().take(80).collect();
+    let name: String = f.display_name.unwrap_or_else(|| a.display_name.clone().unwrap_or_default()).trim().chars().take(80).collect();
     let t = f.account_type.filter(|t| !t.is_empty()).unwrap_or_else(|| a.account_type.clone());
     let to = format!("/accounts/{id}");
     if !ACCOUNT_TYPES.contains(&t.as_str()) {
-        return Ok(ctx.redirect_alert(&to, "Unknown account type"));
+        return Ok(ctx.redirect_alert(&to, "Pick what kind of account it is"));
     }
     let display = if name.is_empty() || name == a.source_name { None } else { Some(name) };
-    let hidden = f.hidden.as_deref() == Some("1");
+    // Left out: not changed (an account page opened a while ago sends only what you changed on it).
+    let hidden = f.hidden.as_deref().map_or(a.hidden, |v| v == "1");
     if a.duplicate_of.is_some() && !hidden {
         return Ok(ctx.redirect_alert(&to, "This is a second copy of another account, so it stays hidden to avoid counting it twice. Use \"Count this copy instead\" or \"Not a duplicate\" on the Accounts page"));
     }
@@ -146,7 +147,7 @@ pub async fn update(State(st): State<AppState>, ctx: Ctx, Path(id): Path<Uuid>, 
     .bind(display)
     .bind(&t)
     .bind(hidden)
-    .bind(f.include_in_spending.as_deref() == Some("1"))
+    .bind(f.include_in_spending.as_deref().map_or(a.include_in_spending, |v| v == "1"))
     .execute(&mut *conn)
     .await?;
     Ok(ctx.redirect_notice(&to, "Saved"))
@@ -155,16 +156,17 @@ pub async fn update(State(st): State<AppState>, ctx: Ctx, Path(id): Path<Uuid>, 
 #[derive(Deserialize)]
 pub struct Arranged {
     id: Uuid,
-    name: String,
-    account_type: String,
+    /// These three are sent only when you changed them. Dragging sends just the order, so a page opened a while ago
+    /// can't put an old name or type back, or bring back an account you've hidden since.
+    name: Option<String>,
+    account_type: Option<String>,
     /// Hide it: it leaves the lists and every total.
-    #[serde(default)]
-    hidden: bool,
+    hidden: Option<bool>,
 }
 
 #[derive(Deserialize)]
 pub struct Arrangement {
-    /// Every visible account, in the order to show them; each with its name and type.
+    /// Every visible account, in the order to show them.
     accounts: Vec<Arranged>,
 }
 
@@ -180,21 +182,23 @@ pub async fn arrange(State(st): State<AppState>, ctx: Ctx, axum::Json(b): axum::
         if !seen.insert(a.id) {
             return Ok(ctx.redirect_alert("/accounts", "An account was listed twice"));
         }
-        if !ACCOUNT_TYPES.contains(&a.account_type.as_str()) {
-            return Ok(ctx.redirect_alert("/accounts", "Unknown account type"));
+        if a.account_type.as_ref().is_some_and(|t| !ACCOUNT_TYPES.contains(&t.as_str())) {
+            return Ok(ctx.redirect_alert("/accounts", "Pick what kind of account it is"));
         }
     }
     let mut tx = st.db.begin().await?;
     for (i, a) in b.accounts.iter().enumerate() {
-        let name: String = a.name.trim().chars().take(80).collect();
-        keep_shown_balance(&mut tx, a.id, &a.account_type).await?;
+        let name: Option<String> = a.name.as_ref().map(|n| n.trim().chars().take(80).collect());
+        if let Some(t) = &a.account_type {
+            keep_shown_balance(&mut tx, a.id, t).await?;
+        }
         // A blank name, or the institution's own name, means "use the institution's name".
         let n = sqlx::query(
-            "UPDATE accounts SET display_name = CASE WHEN $2 = '' OR $2 = source_name THEN NULL ELSE $2 END,
+            "UPDATE accounts SET display_name = CASE WHEN $2::text IS NULL THEN display_name WHEN $2 = '' OR $2 = source_name THEN NULL ELSE $2 END,
                  -- A type that isn't day-to-day spending turned into one that is (or back) takes that type's default.
-                 include_in_spending = CASE WHEN (account_type = ANY($6)) <> ($3 = ANY($6)) THEN NOT ($3 = ANY($6)) ELSE include_in_spending END,
-                 type_locked = type_locked OR $3 <> account_type, account_type = $3, display_order = $4,
-                 hidden = $5 OR duplicate_of IS NOT NULL
+                 include_in_spending = CASE WHEN (account_type = ANY($6)) <> (coalesce($3, account_type) = ANY($6)) THEN NOT ($3 = ANY($6)) ELSE include_in_spending END,
+                 type_locked = type_locked OR coalesce($3, account_type) <> account_type, account_type = coalesce($3, account_type), display_order = $4,
+                 hidden = coalesce($5, hidden) OR duplicate_of IS NOT NULL
              WHERE id = $1",
         )
         .bind(a.id)
@@ -274,12 +278,14 @@ pub async fn not_a_duplicate(State(st): State<AppState>, ctx: Ctx, Path(id): Pat
 pub struct BalanceForm {
     balance: Option<String>,
     date: Option<String>,
+    was: Option<String>,
 }
 
 /// Records a balance for a manual account on a date, replacing that day's. Typed as shown (amount owed for loans).
+/// `was` is the day of one being changed: it moves to the new date.
 pub async fn balances(State(st): State<AppState>, ctx: Ctx, Path(id): Path<Uuid>, Form(f): Form<BalanceForm>) -> Res {
-    let mut conn = st.db.acquire().await?;
-    let a = Account::find(&mut conn, id).await?.or_404()?;
+    let mut tx = st.db.begin().await?;
+    let a = Account::find(&mut tx, id).await?.or_404()?;
     let to = format!("/accounts/{id}");
     if !a.is_manual {
         return Ok(ctx.redirect_alert(&to, "Balances can only be entered for manual accounts"));
@@ -291,8 +297,50 @@ pub async fn balances(State(st): State<AppState>, ctx: Ctx, Path(id): Path<Uuid>
     if date > ctx.today {
         return Ok(ctx.redirect_alert(&to, "A balance can't be dated in the future"));
     }
-    record_balance(&mut conn, id, &a.account_type, cents, date).await?;
+    if let Some(was) = f.was.as_deref().and_then(parse_iso_date).filter(|w| *w != date) {
+        let taken: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM balance_snapshots WHERE account_id = $1 AND as_of_date = $2)").bind(id).bind(date).fetch_one(&mut *tx).await?;
+        if taken {
+            return Ok(ctx.redirect_alert(&to, "There's already a balance on that day. Change that one instead"));
+        }
+        sqlx::query("DELETE FROM balance_snapshots WHERE account_id = $1 AND as_of_date = $2").bind(id).bind(was).execute(&mut *tx).await?;
+    }
+    record_balance(&mut tx, id, &a.account_type, cents, date).await?;
+    tx.commit().await?;
     Ok(ctx.redirect_notice(&to, "Balance saved"))
+}
+
+/// POST /accounts/{id}/balances/delete: takes one recorded balance (by its date) off a manual account.
+pub async fn delete_balance(State(st): State<AppState>, ctx: Ctx, Path(id): Path<Uuid>, Form(f): Form<BalanceForm>) -> Res {
+    let to = format!("/accounts/{id}");
+    let Some(date) = f.date.as_deref().and_then(parse_iso_date) else { return Ok(ctx.redirect_alert(&to, "Pick a date")) };
+    let n = sqlx::query("DELETE FROM balance_snapshots b USING accounts a WHERE b.account_id = $1 AND b.as_of_date = $2 AND a.id = b.account_id AND a.is_manual")
+        .bind(id)
+        .bind(date)
+        .execute(&st.db)
+        .await?
+        .rows_affected();
+    Ok(if n == 0 { ctx.redirect_alert(&to, "That balance is already gone") } else { ctx.redirect_notice(&to, "Balance deleted") })
+}
+
+#[derive(Deserialize)]
+pub struct CloseForm {
+    /// Empty: it isn't closed after all.
+    closed_on: Option<String>,
+}
+
+/// POST /accounts/{id}/close: the day you closed an account. It leaves the lists and today's totals, and keeps its history.
+pub async fn close(State(st): State<AppState>, ctx: Ctx, Path(id): Path<Uuid>, Form(f): Form<CloseForm>) -> Res {
+    let to = format!("/accounts/{id}");
+    let raw = f.closed_on.unwrap_or_default();
+    let day = parse_iso_date(raw.trim());
+    if !raw.trim().is_empty() && day.is_none() {
+        return Ok(ctx.redirect_alert(&to, "Pick a date"));
+    }
+    if day.is_some_and(|d| d > ctx.today) {
+        return Ok(ctx.redirect_alert(&to, "Pick the day it closed, today or earlier"));
+    }
+    sqlx::query_scalar::<_, Uuid>("UPDATE accounts SET closed_on = $2 WHERE id = $1 RETURNING id").bind(id).bind(day).fetch_optional(&st.db).await?.or_404()?;
+    Ok(ctx.redirect_notice(&to, if day.is_some() { "Closed. Its history stays, and it no longer counts in today's totals" } else { "Open again" }))
 }
 
 #[derive(Deserialize)]

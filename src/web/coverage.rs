@@ -259,14 +259,14 @@ pub async fn load_watched(db: &mut sqlx::PgConnection) -> sqlx::Result<Vec<Watch
     Ok(rows.iter().map(|(id, name)| Watched::new(*id, name)).collect())
 }
 
-const FACTS_SQL: &str = "SELECT a.id, a.institution, coalesce(nullif(a.display_name, ''), a.source_name) AS name, coalesce(a.display_name, '') = '' AS unnamed, a.coverage_skipped AS skipped, a.account_type, a.hidden,
+const FACTS_SQL: &str = "SELECT a.id, a.institution, coalesce(nullif(a.display_name, ''), a.source_name) AS name, coalesce(a.display_name, '') = '' AS unnamed, a.coverage_skipped AS skipped, a.account_type, (a.hidden OR a.closed_on IS NOT NULL) AS hidden,
     CASE WHEN a.is_manual THEN 'manual / CSV' ELSE coalesce(c.provider, 'disconnected') END AS source,
     c.last_success_at,
     b.balance_cents, b.as_of_date AS balance_date,
     coalesce(t.n, 0) AS txn_count, t.first_txn, t.last_txn,
     coalesce(h.n, 0) AS holdings,
     coalesce(a.extra ? 'liability', false) AS has_loan_terms
-  FROM accounts a
+  FROM (SELECT * FROM accounts WHERE NOT pending_import) a
   LEFT JOIN connections c ON c.id = a.connection_id
   LEFT JOIN LATERAL (SELECT balance_cents, as_of_date FROM balance_snapshots WHERE account_id = a.id ORDER BY as_of_date DESC LIMIT 1) b ON true
   LEFT JOIN LATERAL (SELECT count(*) AS n, min(posted_date) AS first_txn, max(posted_date) AS last_txn FROM transactions WHERE account_id = a.id) t ON true

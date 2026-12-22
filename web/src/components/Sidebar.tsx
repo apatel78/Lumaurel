@@ -1,6 +1,6 @@
 import { within } from "../format"
 import type { Account } from "../api"
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { getTheme, setTheme, type Theme } from "../theme"
 import { IBank, IEye, IIncome, IList, IOverview, IPie, IPlane, IRepeat, ISettings, ISync, ITrend, IMoon, ISun, Logo } from "./Icons"
 
@@ -38,12 +38,32 @@ export function Sidebar({ page, accounts, uncategorized, lastSync, syncing, onSy
   const stale = accounts.filter((a) => a.stale)
   const institutions = new Set(accounts.map((a) => a.institution ?? a.name)).size
   const [more, setMore] = useState(false)
+  const menu = useRef<HTMLDivElement>(null)
+  const moreButton = useRef<HTMLButtonElement>(null)
   useEffect(() => setMore(false), [page])
   useEffect(() => {
     if (!more) return
-    const esc = (e: KeyboardEvent) => e.key === "Escape" && setMore(false)
-    window.addEventListener("keydown", esc)
-    return () => window.removeEventListener("keydown", esc)
+    const box = menu.current!
+    // Top to bottom as it's drawn: the other pages, demo mode and sync, then the bar itself.
+    const inOrder = () => {
+      const all = [...box.querySelectorAll<HTMLElement>("a, button:not(:disabled), input")]
+      const rank = (e: HTMLElement) => (e.classList.contains("extra") ? 0 : e.closest(".sync") ? 1 : 2)
+      return all.sort((a, b) => rank(a) - rank(b))
+    }
+    inOrder()[0]?.focus()
+    const key = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setMore(false)
+        moreButton.current?.focus()
+      }
+      if (e.key !== "Tab") return
+      const list = inOrder()
+      const i = list.indexOf(document.activeElement as HTMLElement)
+      e.preventDefault()
+      list[(i + (e.shiftKey ? (i < 0 ? 0 : -1) : 1) + list.length) % list.length].focus()
+    }
+    window.addEventListener("keydown", key)
+    return () => window.removeEventListener("keydown", key)
   }, [more])
   const inMore = NAV.some((n) => !PHONE.includes(n.page) && (n.page === page || n.also?.includes(page)))
   return (
@@ -65,7 +85,7 @@ export function Sidebar({ page, accounts, uncategorized, lastSync, syncing, onSy
         </button>
       </div>
       {more && <div className="more-scrim" onClick={() => setMore(false)} />}
-      <div className="side-menu">
+      <div className="side-menu" ref={menu}>
       <nav className="nav" aria-label="Main">
         {NAV.map(({ href, page: p, also, label, icon: Icon, badge }) => (
           <a key={href} href={base + href} className={PHONE.includes(p) ? "nv" : "nv extra"} onClick={() => setMore(false)} aria-current={p === page || also?.includes(page) ? "page" : undefined}>
@@ -74,7 +94,7 @@ export function Sidebar({ page, accounts, uncategorized, lastSync, syncing, onSy
             {badge && uncategorized > 0 && <span className="badge">{uncategorized}</span>}
           </a>
         ))}
-        <button type="button" className={inMore ? "nv more-btn here" : "nv more-btn"} aria-expanded={more} onClick={() => setMore((m) => !m)}>
+        <button ref={moreButton} type="button" className={inMore ? "nv more-btn here" : "nv more-btn"} aria-expanded={more} onClick={() => setMore((m) => !m)}>
           <span className="dots" aria-hidden="true">⋯</span>
           <span className="grow">More</span>
           {stale.length > 0 && <span className="dot warn-dot" />}

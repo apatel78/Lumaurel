@@ -211,15 +211,52 @@ pub async fn category_totals(db: &mut PgConnection, category_id: i64, end_month:
     Ok((0..n).map(|i| add_months(start, i)).map(|m| (m, by.get(&month_key(m)).copied().unwrap_or(0))).collect())
 }
 
-/// Who paid into one income category in a month: (payee, cents, deposits), largest first.
-pub async fn category_payers(db: &mut PgConnection, category_id: i64, month: NaiveDate) -> sqlx::Result<Vec<(String, i64, i64)>> {
+/// Who paid into one income category in a month: (payee, your name for them, cents, deposits), largest first.
+pub async fn category_payers(db: &mut PgConnection, category_id: i64, month: NaiveDate) -> sqlx::Result<Vec<(String, Option<String>, i64, i64)>> {
     sqlx::query_as(&format!(
-        "SELECT t.payee_normalized, sum(coalesce(s.amount_cents, t.amount_cents))::bigint, count(DISTINCT t.id) {INCOME_LINES} AND c.id = $3
-         GROUP BY 1 ORDER BY 2 DESC LIMIT 50"
+        "SELECT t.payee_normalized, (SELECT display_name FROM payee_aliases al WHERE al.payee_normalized = t.payee_normalized),
+                sum(coalesce(s.amount_cents, t.amount_cents))::bigint, count(DISTINCT t.id) {INCOME_LINES} AND c.id = $3
+         GROUP BY 1 ORDER BY 3 DESC LIMIT 50"
     ))
     .bind(month)
     .bind(month_end(month))
     .bind(category_id)
+    .fetch_all(db)
+    .await
+}
+
+/// The calendar years with any income, newest first.
+pub async fn years(db: &mut PgConnection) -> sqlx::Result<Vec<i32>> {
+    sqlx::query_scalar(&format!("SELECT DISTINCT extract(year FROM t.posted_date)::int {INCOME_LINES} ORDER BY 1 DESC"))
+        .bind(NaiveDate::from_ymd_opt(1900, 1, 1))
+        .bind(NaiveDate::from_ymd_opt(2200, 1, 1))
+        .fetch_all(db)
+        .await
+}
+
+/// What one payer paid into one category (None: not categorized) over a stretch of time.
+#[derive(sqlx::FromRow)]
+pub struct PayerTotal {
+    pub payee: String,
+    /// Your name for them: the one on the Income page, or the merchant's.
+    pub name: Option<String>,
+    pub category_id: Option<i64>,
+    pub cents: i64,
+    pub count: i64,
+}
+
+/// Everyone who paid you between two days, largest first.
+pub async fn by_payer(db: &mut PgConnection, from: NaiveDate, to: NaiveDate) -> sqlx::Result<Vec<PayerTotal>> {
+    sqlx::query_as(&format!(
+        "SELECT payee, coalesce((SELECT display_name FROM payee_aliases al WHERE al.payee_normalized = payee),
+                  (SELECT i.name FROM income_sources i WHERE i.payee_normalized = payee AND i.status = 'confirmed'), single) AS name,
+                category_id, cents, count
+         FROM (SELECT t.payee_normalized AS payee, min(t.display_name) AS single, c.id AS category_id, sum(coalesce(s.amount_cents, t.amount_cents))::bigint AS cents,
+                      count(DISTINCT t.id) AS count {INCOME_LINES} GROUP BY 1, 3) l
+         ORDER BY cents DESC, payee"
+    ))
+    .bind(from)
+    .bind(to)
     .fetch_all(db)
     .await
 }

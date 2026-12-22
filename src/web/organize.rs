@@ -65,30 +65,43 @@ fn ids_of(pairs: &[(String, String)]) -> Vec<Uuid> {
 
 // ---- Trips -----------------------------------------------------------------
 
+/// What each trip cost, by category: (trip, category, cents), largest first. The list and the trip's own page both use
+/// this. A split counts line by line, refunds come off, and money moved between your own accounts (a card payment) or
+/// into investments isn't a cost. Hidden accounts are left out.
+async fn trip_spending(db: &mut sqlx::PgConnection, trip: Option<i64>) -> sqlx::Result<Vec<(i64, Option<i64>, i64)>> {
+    sqlx::query_as(
+        "SELECT t.trip_id, c.id, (-sum(coalesce(s.amount_cents, t.amount_cents)))::bigint
+         FROM transactions t JOIN accounts a ON a.id = t.account_id
+         LEFT JOIN transaction_splits s ON s.transaction_id = t.id
+         LEFT JOIN categories c ON c.id = coalesce(s.category_id, t.category_id)
+         WHERE t.trip_id IS NOT NULL AND ($1::bigint IS NULL OR t.trip_id = $1) AND NOT a.hidden AND coalesce(c.kind, '') <> 'transfer'
+           AND (s.transaction_id IS NOT NULL OR t.kind NOT IN ('transfer', 'investment'))
+         GROUP BY 1, 2 ORDER BY 1, 3 DESC, 2",
+    )
+    .bind(trip)
+    .fetch_all(db)
+    .await
+}
+
 /// GET /api/v1/trips — every trip with its totals and top categories.
 pub async fn trips(State(st): State<AppState>, ctx: Ctx) -> Res {
     let mut conn = st.db.acquire().await?;
-    let rows: Vec<(i64, String, Option<NaiveDate>, Option<NaiveDate>, Option<String>, i64, i64, Option<NaiveDate>, Option<NaiveDate>)> = sqlx::query_as(
-        "SELECT tr.id, tr.name, tr.start_date, tr.end_date, tr.note, count(t.id), coalesce(-sum(t.amount_cents), 0)::bigint,
-                min(t.posted_date), max(t.posted_date)
+    let rows: Vec<(i64, String, Option<NaiveDate>, Option<NaiveDate>, Option<String>, i64, Option<NaiveDate>, Option<NaiveDate>)> = sqlx::query_as(
+        "SELECT tr.id, tr.name, tr.start_date, tr.end_date, tr.note, count(t.id), min(t.posted_date), max(t.posted_date)
          FROM trips tr LEFT JOIN (SELECT t.* FROM transactions t JOIN accounts a ON a.id = t.account_id WHERE NOT a.hidden) t ON t.trip_id = tr.id
          GROUP BY tr.id ORDER BY coalesce(tr.start_date, min(t.posted_date)) DESC NULLS LAST, tr.id DESC",
     )
     .fetch_all(&mut *conn)
     .await?;
-    let cats: Vec<(i64, Option<i64>, i64)> = sqlx::query_as(
-        "SELECT t.trip_id, t.category_id, (-sum(t.amount_cents))::bigint FROM transactions t JOIN accounts a ON a.id = t.account_id
-         WHERE t.trip_id IS NOT NULL AND NOT a.hidden GROUP BY 1, 2 HAVING sum(t.amount_cents) < 0 ORDER BY 1, 3 DESC",
-    )
-    .fetch_all(&mut *conn)
-    .await?;
+    let cats = trip_spending(&mut conn, None).await?;
     let list: Vec<Value> = rows
         .into_iter()
         .map(|r| {
             let by_category: Vec<Value> =
                 cats.iter().filter(|c| c.0 == r.0).map(|c| json!({ "category_id": c.1, "spent_cents": c.2 })).collect();
-            json!({ "id": r.0, "name": r.1, "start_date": r.2, "end_date": r.3, "note": r.4, "count": r.5, "total_cents": r.6,
-                    "first_date": r.7, "last_date": r.8, "by_category": by_category })
+            json!({ "id": r.0, "name": r.1, "start_date": r.2, "end_date": r.3, "note": r.4, "count": r.5,
+                    "total_cents": cats.iter().filter(|c| c.0 == r.0).map(|c| c.2).sum::<i64>(),
+                    "first_date": r.6, "last_date": r.7, "by_category": by_category })
         })
         .collect();
     let suggestions = crate::trips::suggestions(&mut conn, ctx.today).await?;
@@ -104,7 +117,7 @@ pub async fn trip(State(st): State<AppState>, ctx: Ctx, Path(id): Path<i64>) -> 
     let mut conn = st.db.acquire().await?;
     let t: (i64, String, Option<NaiveDate>, Option<NaiveDate>, Option<String>) =
         sqlx::query_as("SELECT id, name, start_date, end_date, note FROM trips WHERE id = $1").bind(id).fetch_optional(&mut *conn).await?.or_404()?;
-    let rows: Vec<TxnRow> = sqlx::query_as(&format!("{TXN_ROW_SELECT} WHERE t.trip_id = $1 ORDER BY t.posted_date, t.created_at"))
+    let rows: Vec<TxnRow> = sqlx::query_as(&format!("{TXN_ROW_SELECT} WHERE t.trip_id = $1 AND NOT a.hidden ORDER BY t.posted_date, t.created_at"))
         .bind(id)
         .fetch_all(&mut *conn)
         .await?;
@@ -148,9 +161,11 @@ pub async fn trip(State(st): State<AppState>, ctx: Ctx, Path(id): Path<i64>) -> 
     };
     let extra: (Option<i64>, Option<String>, Option<f64>) =
         sqlx::query_as("SELECT budget_cents, currency, fx_rate FROM trips WHERE id = $1").bind(id).fetch_one(&mut *conn).await?;
-    let total: i64 = -rows.iter().map(|r| r.amount_cents).sum::<i64>();
+    let spent = trip_spending(&mut conn, Some(id)).await?;
+    let total: i64 = spent.iter().map(|c| c.2).sum();
     Ok(Json(json!({
         "trip": { "id": t.0, "name": t.1, "start_date": t.2, "end_date": t.3, "note": t.4, "total_cents": total, "count": rows.len(), "budget_cents": extra.0, "currency": extra.1, "fx_rate": extra.2 },
+        "by_category": spent.iter().map(|c| json!({ "category_id": c.1, "spent_cents": c.2 })).collect::<Vec<_>>(),
         "rows": rows.iter().map(txn_json).collect::<Vec<_>>(),
         "candidates": candidates.iter().map(txn_json).collect::<Vec<_>>(),
         "bookings": bookings.iter().map(txn_json).collect::<Vec<_>>(),
@@ -225,8 +240,33 @@ pub async fn create_trip(State(st): State<AppState>, Form(p): Pairs) -> Res {
     Ok(Json(json!({ "ok": true, "id": id, "message": format!("Created {}{extra}", f.name) })).into_response())
 }
 
+/// Fills in what a form left out with what's saved. Pages send only what you changed, so one opened a while ago can't
+/// put back old values you've since changed somewhere else.
+fn keep_saved(p: &mut Vec<(String, String)>, saved: Vec<(&str, String)>) {
+    for (k, v) in saved {
+        if !p.iter().any(|(have, _)| have == k) {
+            p.push((k.into(), v));
+        }
+    }
+}
+
 /// POST /api/v1/trips/{id}
-pub async fn update_trip(State(st): State<AppState>, Path(id): Path<i64>, Form(p): Pairs) -> Res {
+pub async fn update_trip(State(st): State<AppState>, Path(id): Path<i64>, Form(mut p): Pairs) -> Res {
+    type Saved = (String, Option<NaiveDate>, Option<NaiveDate>, Option<String>, Option<i64>, Option<String>, Option<f64>);
+    let t: Saved = sqlx::query_as("SELECT name, start_date, end_date, note, budget_cents, currency, fx_rate FROM trips WHERE id = $1").bind(id).fetch_optional(&st.db).await?.or_404()?;
+    let day = |d: Option<NaiveDate>| d.map(|d| d.to_string()).unwrap_or_default();
+    keep_saved(
+        &mut p,
+        vec![
+            ("name", t.0),
+            ("start_date", day(t.1)),
+            ("end_date", day(t.2)),
+            ("note", t.3.unwrap_or_default()),
+            ("budget", t.4.map(money::to_decimal).unwrap_or_default()),
+            ("currency", t.5.unwrap_or_default()),
+            ("fx_rate", t.6.map(|r| r.to_string()).unwrap_or_default()),
+        ],
+    );
     let f = match trip_fields(&p) {
         Ok(f) => f,
         Err(e) => return invalid(e),
@@ -374,7 +414,7 @@ pub async fn recurring_list(State(st): State<AppState>, ctx: Ctx) -> Res {
     let hysa: Vec<(Uuid, String, String, Option<i64>)> = sqlx::query_as(
         "SELECT a.id, COALESCE(a.display_name, a.source_name), a.institution,
                 (SELECT balance_cents FROM balance_snapshots b WHERE b.account_id = a.id ORDER BY as_of_date DESC LIMIT 1)
-         FROM accounts a WHERE a.account_type NOT IN ('loan', 'credit_card') AND NOT a.hidden AND a.duplicate_of IS NULL ORDER BY (a.account_type <> 'hysa'), a.display_order, a.created_at",
+         FROM accounts a WHERE a.account_type NOT IN ('loan', 'credit_card') AND NOT a.hidden AND a.closed_on IS NULL AND a.duplicate_of IS NULL ORDER BY (a.account_type <> 'hysa'), a.display_order, a.created_at",
     )
     .fetch_all(&mut *conn)
     .await?;
@@ -386,7 +426,7 @@ pub async fn recurring_list(State(st): State<AppState>, ctx: Ctx) -> Res {
                 (SELECT (x.row_data->>'amount_cents')::bigint FROM archived_transactions x
                  WHERE x.account_id = a.id AND x.reason = 'loan_junk' AND (x.row_data->>'amount_cents')::bigint > 0 AND x.row_data->>'description_raw' ~ '^[0-9]{1,2}/[0-9]{1,2}/[0-9]{4}$'
                  ORDER BY x.archived_at DESC, x.id DESC LIMIT 1)
-         FROM accounts a WHERE a.account_type = 'loan' AND NOT a.hidden AND a.duplicate_of IS NULL ORDER BY a.display_order, a.created_at",
+         FROM accounts a WHERE a.account_type = 'loan' AND NOT a.hidden AND a.closed_on IS NULL AND a.duplicate_of IS NULL ORDER BY a.display_order, a.created_at",
     )
     .fetch_all(&mut *conn)
     .await?;
@@ -590,6 +630,20 @@ async fn name_merchant(db: &sqlx::PgPool, payee: &str, name: &str) -> sqlx::Resu
 pub async fn update_recurring(State(st): State<AppState>, ctx: Ctx, Path(id): Path<i64>, Form(mut p): Pairs) -> Res {
     // Interest is worked out from the account, so there's no amount to type (or to get wrong).
     // Only its name, APY (on the account) and category change; it stays monthly on its own date.
+    type Saved = (String, i64, String, NaiveDate, Option<i64>, bool);
+    let saved: Saved = sqlx::query_as("SELECT name, amount_cents, cadence, next_date, category_id, active FROM recurring WHERE id = $1").bind(id).fetch_optional(&st.db).await?.or_404()?;
+    keep_saved(
+        &mut p,
+        vec![
+            ("name", saved.0),
+            ("amount", money::to_decimal(saved.1.abs())),
+            ("direction", if saved.1 > 0 { "in" } else { "out" }.into()),
+            ("cadence", saved.2),
+            ("next_date", saved.3.to_string()),
+            ("category_id", saved.4.map(|c| c.to_string()).unwrap_or_default()),
+            ("active", if saved.5 { "1" } else { "0" }.into()),
+        ],
+    );
     let interest: Option<(NaiveDate,)> = sqlx::query_as("SELECT next_date FROM recurring WHERE id = $1 AND interest_account_id IS NOT NULL").bind(id).fetch_optional(&st.db).await?;
     if let Some((next,)) = interest {
         p.retain(|(k, _)| !["amount", "direction", "cadence", "next_date"].contains(&k.as_str()));
@@ -759,12 +813,12 @@ pub async fn rules(State(st): State<AppState>) -> Res {
 /// POST /api/v1/rules/{id}/toggle — on/off without re-entering the rule.
 pub async fn toggle_rule(State(st): State<AppState>, Path(id): Path<i64>) -> Res {
     let mut tx = st.db.begin().await?;
-    let on: bool = sqlx::query_scalar("UPDATE category_rules SET enabled = NOT enabled WHERE id = $1 RETURNING enabled")
+    let (on, category): (bool, i64) = sqlx::query_as("UPDATE category_rules SET enabled = NOT enabled WHERE id = $1 RETURNING enabled, set_category_id")
         .bind(id)
         .fetch_optional(&mut *tx)
         .await?
         .or_404()?;
-    let changed = classifier::classify_range(&mut tx, None, None).await?.changed;
+    let changed = classifier::classify_after_rule(&mut tx, Some(category)).await?.changed;
     tx.commit().await?;
     ok(format!("Rule {}. {} recategorized", if on { "on" } else { "off" }, pluralize(changed as i64, "transaction")))
 }

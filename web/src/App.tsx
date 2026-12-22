@@ -1,18 +1,20 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 import { api, tabCache, type Overview } from "./api"
 import { InvestmentsCard, Kpis, MonthCard, NetWorthCard, GetStarted, UpcomingCard } from "./components/Cards"
+import { Failed } from "./components/Bits"
 import { INext, IPrev, ISearch } from "./components/Icons"
 import { Sidebar } from "./components/Sidebar"
 import { Transactions } from "./components/Transactions"
 import { addMonths, isDemo, monthKey, setDemo } from "./format"
 import { lockDemoIfAsked, mayLeaveDemo, syncLockedDemo } from "./demo"
+import { keepFocus } from "./focus"
 import { toastMs, useSync } from "./syncStatus"
 import { RecurringPage } from "./pages/Recurring"
 import { RulesPage } from "./pages/Rules"
 import { TripPage, TripsPage } from "./pages/Trips"
 import type { PageProps } from "./pages/types"
 import { AccountPage, AccountsPage } from "./pages/Accounts"
-import { IncomePage } from "./pages/Income"
+import { IncomePage, IncomeYearPage } from "./pages/Income"
 import { HsaPage, InvestmentsPage, LoansPage } from "./pages/Investments"
 import { CategoriesPage, GeneralPage, SettingsPage } from "./pages/Settings"
 import { CategoryDetail, SpendingPage } from "./pages/Spending"
@@ -20,31 +22,39 @@ import { CategoryDetail, SpendingPage } from "./pages/Spending"
 /** #/trips/3?x=1 → ["trips", "3"] */
 const routeOf = () => location.hash.replace(/^#\/?/, "").split("?")[0].split("/").filter(Boolean)
 
-function useRoute() {
-  const [route, setRoute] = useState(routeOf)
+/** What a #/transactions?… address searches for: null when it doesn't say (typing on another page goes there too). */
+const searchOf = () => {
+  const params = location.hash.split("?")[1]
+  return routeOf()[0] === "transactions" && params ? (new URLSearchParams(params).get("q") ?? "") : null
+}
+
+export default function App() {
+  // visit: one more each time the address changes, by a link or Back (not when a page notes its own filters in it).
+  const [{ route, visit }, setRoute] = useState(() => ({ route: routeOf(), visit: 0 }))
+  const [month, setMonth] = useState<string | undefined>(() => new URLSearchParams(location.search).get("month")?.match(/^\d{4}-\d\d$/)?.[0])
+  // The current month's overview from earlier in this tab, so pages draw at once and refresh after.
+  const [data, setData] = useState<Overview | null>(() => (month ? null : tabCache.get<Overview>("overview")))
+  const [error, setError] = useState<string | null>(null)
+  const [version, setVersion] = useState(0)
+  const [query, setQuery] = useState(() => searchOf() ?? "")
+  const [debounced, setDebounced] = useState(query)
+  const [toast, setToast] = useState<string | null>(null)
+  const [demo, setDemoState] = useState(isDemo)
+  const search = useRef<HTMLInputElement>(null)
+
   useEffect(() => {
     const on = () => {
-      setRoute(routeOf())
+      setRoute((r) => ({ route: routeOf(), visit: r.visit + 1 }))
+      const q = searchOf()
+      if (q != null) {
+        setQuery(q)
+        setDebounced(q)
+      }
       window.scrollTo(0, 0)
     }
     window.addEventListener("hashchange", on)
     return () => window.removeEventListener("hashchange", on)
   }, [])
-  return route
-}
-
-export default function App() {
-  const route = useRoute()
-  const [month, setMonth] = useState<string | undefined>(() => new URLSearchParams(location.search).get("month") ?? undefined)
-  // The current month's overview from earlier in this tab, so pages draw at once and refresh after.
-  const [data, setData] = useState<Overview | null>(() => (month ? null : tabCache.get<Overview>("overview")))
-  const [error, setError] = useState<string | null>(null)
-  const [version, setVersion] = useState(0)
-  const [query, setQuery] = useState("")
-  const [debounced, setDebounced] = useState("")
-  const [toast, setToast] = useState<string | null>(null)
-  const [demo, setDemoState] = useState(isDemo)
-  const search = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
     let live = true
@@ -70,7 +80,7 @@ export default function App() {
     const url = new URL(location.href)
     if (month) url.searchParams.set("month", month)
     else url.searchParams.delete("month")
-    history.replaceState(null, "", url)
+    history.replaceState(history.state, "", url)
   }, [month])
 
   useEffect(() => {
@@ -132,6 +142,8 @@ export default function App() {
     const t = setTimeout(() => setToast(null), toastMs(toast))
     return () => clearTimeout(t)
   }, [toast])
+
+  useEffect(keepFocus, [])
 
   // A toast is a popover, so it shows above the transaction panel.
   const toastBox = useRef<HTMLDivElement>(null)
@@ -195,9 +207,10 @@ export default function App() {
   }
 
   const page = route[0] ?? ""
-  const props: PageProps = { o: data, version, run, query: debounced, onChanged: refresh }
-  const current = monthKey(data.month.start)
   const thisMonth = monthKey(data.today)
+  const props: PageProps = { o: data, version, run, query: debounced, onChanged: refresh }
+  // The month asked for, which may still be on its way: quick clicks count from there.
+  const current = month ?? thisMonth
   const searchBox = (
     <label className="search">
       <ISearch />
@@ -226,19 +239,21 @@ export default function App() {
           </div>
           <div className="head-right">{searchBox}</div>
         </header>
-        <Transactions full key={location.hash} accounts={data.accounts} categories={data.categories} uncategorized={data.uncategorized} query={debounced} version={version} onChanged={refresh} />
+        <Transactions full key={visit} today={data.today} accounts={data.accounts} categories={data.categories} uncategorized={data.uncategorized} query={debounced} version={version} onChanged={refresh} />
       </>
     )
   } else if (page === "trips" && route[1]) {
-    body = <TripPage id={Number(route[1])} {...props} />
+    body = <TripPage key={route[1]} id={Number(route[1])} {...props} />
   } else if (page === "trips") {
     body = <TripsPage {...props} />
   } else if (page === "spending" && route[1]) {
-    body = <CategoryDetail key="expense" kind="expense" id={Number(route[1])} {...props} />
+    body = <CategoryDetail key={`expense${route[1]}`} kind="expense" id={Number(route[1])} {...props} />
   } else if (page === "spending") {
     body = <SpendingPage {...props} />
+  } else if (page === "income" && route[1] === "year") {
+    body = <IncomeYearPage {...props} />
   } else if (page === "income" && route[1]) {
-    body = <CategoryDetail key="income" kind="income" id={Number(route[1])} {...props} />
+    body = <CategoryDetail key={`income${route[1]}`} kind="income" id={Number(route[1])} {...props} />
   } else if (page === "income") {
     body = <IncomePage {...props} />
   } else if (page === "investments") {
@@ -248,7 +263,7 @@ export default function App() {
   } else if (page === "loans") {
     body = <LoansPage {...props} />
   } else if (page === "accounts" && route[1]) {
-    body = <AccountPage id={route[1]} {...props} />
+    body = <AccountPage key={route[1]} id={route[1]} {...props} />
   } else if (page === "accounts") {
     body = <AccountsPage {...props} />
   } else if (page === "settings" && route[1] === "general") {
@@ -296,6 +311,15 @@ export default function App() {
             )}
           </div>
         </header>
+        {error && (
+          <Failed
+            error={error}
+            retry={() => {
+              setError(null)
+              refresh()
+            }}
+          />
+        )}
         {/* While searching, the results come straight under the search box. */}
         {!query.trim() && data.accounts.length === 0 && <GetStarted onDemo={toggleDemo} />}
         {!query.trim() && data.accounts.length > 0 && (

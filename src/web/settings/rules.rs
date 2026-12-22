@@ -95,6 +95,11 @@ fn validate_rule(f: &RuleForm) -> Result<ValidRule, String> {
     })
 }
 
+/// The category a rule gives, before it's changed.
+async fn rule_category(db: &mut sqlx::PgConnection, id: Option<i64>) -> sqlx::Result<Option<i64>> {
+    sqlx::query_scalar("SELECT set_category_id FROM category_rules WHERE id = $1").bind(id).fetch_optional(db).await
+}
+
 async fn save_rule(st: &AppState, ctx: &Ctx, id: Option<i64>, form: RuleForm) -> Res {
     let v = match validate_rule(&form) {
         Ok(v) => v,
@@ -107,6 +112,7 @@ async fn save_rule(st: &AppState, ctx: &Ctx, id: Option<i64>, form: RuleForm) ->
     }
     // Anything a re-sort would change anyway isn't this rule's doing.
     let already = classifier::classify_range(&mut tx, None, None).await?.changed;
+    let released = rule_category(&mut tx, id).await?;
     let q = match id {
         Some(_) => "UPDATE category_rules SET field = $2, match = $3, pattern = $4, set_category_id = $5, account_id = $6, amount_min_cents = $7,
                      amount_max_cents = $8, priority = $9, enabled = $10 WHERE id = $1",
@@ -130,7 +136,7 @@ async fn save_rule(st: &AppState, ctx: &Ctx, id: Option<i64>, form: RuleForm) ->
     if n == 0 {
         return Err(AppError::NotFound);
     }
-    let stats = classifier::classify_range(&mut tx, None, None).await?;
+    let stats = classifier::classify_after_rule(&mut tx, released).await?;
     let changed = stats.changed;
     if form.preview.is_some() {
         // A few of the rows it would move, and where to.
@@ -167,8 +173,9 @@ pub async fn update_rule(State(st): State<AppState>, ctx: Ctx, Path(id): Path<i6
 
 pub async fn delete_rule(State(st): State<AppState>, ctx: Ctx, Path(id): Path<i64>) -> Res {
     let mut tx = st.db.begin().await?;
+    let released = rule_category(&mut tx, Some(id)).await?;
     sqlx::query("DELETE FROM category_rules WHERE id = $1").bind(id).execute(&mut *tx).await?;
-    let changed = classifier::classify_range(&mut tx, None, None).await?.changed;
+    let changed = classifier::classify_after_rule(&mut tx, released).await?.changed;
     tx.commit().await?;
     rules_reply(&ctx, format!("Rule deleted. {} recategorized", pluralize(changed as i64, "transaction")))
 }

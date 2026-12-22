@@ -3,6 +3,9 @@ import { money, parseDate, tickLabels } from "../format"
 
 type Point = [string, number]
 
+/** A day as a number, so points sit where their dates are however far apart they come. */
+const dayOf = (iso: string) => Math.round(+parseDate(iso) / 864e5)
+
 /** Small trend line for a KPI tile. */
 export function Sparkline({ points, width = 84, height = 28 }: { points: Point[]; width?: number; height?: number }) {
   const d = useMemo(() => {
@@ -13,7 +16,9 @@ export function Sparkline({ points, width = 84, height = 28 }: { points: Point[]
     const min = Math.min(...vals)
     const max = Math.max(...vals)
     const span = max - min || 1
-    return pts.map((p, i) => `${i ? "L" : "M"}${((i / (pts.length - 1)) * (width - 4) + 2).toFixed(1)},${(height - 3 - ((p[1] - min) / span) * (height - 6)).toFixed(1)}`).join("")
+    const from = dayOf(pts[0][0])
+    const days = dayOf(pts[pts.length - 1][0]) - from || 1
+    return pts.map((p, i) => `${i ? "L" : "M"}${(((dayOf(p[0]) - from) / days) * (width - 4) + 2).toFixed(1)},${(height - 3 - ((p[1] - min) / span) * (height - 6)).toFixed(1)}`).join("")
   }, [points, width, height])
   return (
     <svg width={width} height={height} viewBox={`0 0 ${width} ${height}`} aria-hidden="true">
@@ -55,21 +60,23 @@ export function AreaChart({ points, label }: { points: Point[]; label: string })
     const ticks = niceTicks(Math.min(...vals), Math.max(...vals))
     const lo = ticks[0]
     const hi = ticks[ticks.length - 1]
-    const x = (i: number) => PAD.l + (i / (points.length - 1)) * (W - PAD.l - PAD.r)
+    const from = dayOf(points[0][0])
+    const days = dayOf(points[points.length - 1][0]) - from || 1
+    const at = (day: number) => PAD.l + ((day - from) / days) * (W - PAD.l - PAD.r)
+    const x = (i: number) => at(dayOf(points[i][0]))
     const y = (v: number) => PAD.t + (1 - (v - lo) / (hi - lo || 1)) * (H - PAD.t - PAD.b)
     const line = points.map((p, i) => `${i ? "L" : "M"}${x(i).toFixed(1)},${y(p[1]).toFixed(1)}`).join("")
     const area = `${line}L${x(points.length - 1).toFixed(1)},${H - PAD.b}L${PAD.l},${H - PAD.b}Z`
     // Month (or week, for short ranges) labels where the period starts.
-    const days = points.length
-    const marks: { i: number; text: string }[] = []
-    points.forEach((p, i) => {
-      const d = parseDate(p[0])
+    const marks: { day: number; text: string }[] = []
+    const d = parseDate(points[0][0])
+    for (let day = from; day <= from + days; day++, d.setDate(d.getDate() + 1)) {
       if (days > 70 ? d.getDate() === 1 : d.getDay() === 1) {
-        marks.push({ i, text: days > 70 ? d.toLocaleDateString("en-US", { month: "short" }) : d.toLocaleDateString("en-US", { month: "short", day: "numeric" }) })
+        marks.push({ day, text: days > 70 ? d.toLocaleDateString("en-US", { month: "short" }) : d.toLocaleDateString("en-US", { month: "short", day: "numeric" }) })
       }
-    })
+    }
     const every = Math.ceil(marks.length / Math.max(3, Math.min(12, Math.floor(W / 55))))
-    return { ticks, labels: tickLabels(ticks), x, y, line, area, marks: marks.filter((_, k) => k % every === 0) }
+    return { ticks, labels: tickLabels(ticks), at, x, y, line, area, marks: marks.filter((_, k) => k % every === 0) }
   }, [points, W])
 
   if (!g) return <div className="empty">Not enough history yet</div>
@@ -80,8 +87,9 @@ export function AreaChart({ points, label }: { points: Point[]; label: string })
   const onMove = (e: React.PointerEvent<SVGSVGElement>) => {
     const r = e.currentTarget.getBoundingClientRect()
     const px = ((e.clientX - r.left) / r.width) * W
-    const i = Math.round(((px - PAD.l) / (W - PAD.l - PAD.r)) * (points.length - 1))
-    setHover(Math.max(0, Math.min(points.length - 1, i)))
+    let near = 0
+    for (let i = 1; i < points.length; i++) if (Math.abs(g.x(i) - px) < Math.abs(g.x(near) - px)) near = i
+    setHover(near)
   }
 
   return (
@@ -124,7 +132,7 @@ export function AreaChart({ points, label }: { points: Point[]; label: string })
       <path d={g.line} fill="none" style={{ stroke: "var(--chart-line)" }} strokeWidth="2" strokeLinejoin="round" strokeLinecap="round" />
       <g fontSize="12" style={{ fill: "var(--muted)" }} textAnchor="middle">
         {g.marks.map((m) => (
-          <text key={m.i} x={g.x(m.i)} y={H - 8}>
+          <text key={m.day} x={g.at(m.day)} y={H - 8}>
             {m.text}
           </text>
         ))}

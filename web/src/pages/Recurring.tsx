@@ -1,7 +1,8 @@
-import { useEffect, useState } from "react"
+import { useState } from "react"
+import { useLoad } from "../components/load"
 import { CategoryMark } from "../components/CategoryMark"
 import { api, type Category, type HysaRow, type RecurringItem, type RecurringPage as Data, type Suggestion } from "../api"
-import { CADENCE_LABEL, dollars, longDate, money, signed, toInput, within } from "../format"
+import { CADENCE_LABEL, changed, dollars, longDate, money, signed, toInput, within } from "../format"
 import { Chips, useReturnFocus } from "../components/Bits"
 import { confirmDialog } from "../confirm"
 import { FoldCard } from "../components/Fold"
@@ -323,19 +324,17 @@ const UNIT: Record<View, string> = { charge: "", month: "/mo", year: "/yr" }
 const perYear = (i: RecurringItem) => Math.abs(i.amount_cents) * (YEAR_TIMES[i.cadence] ?? 12)
 
 export function RecurringPage({ o, version, run }: PageProps) {
-  const [data, setData] = useState<Data | null>(null)
+  const { d: data, trouble, waiting } = useLoad<Data>(() => api.recurring(), [version])
   const [editing, setEditing] = useState<number | "new" | "interest" | null>(null)
   const [splitting, setSplitting] = useState<number | null>(null)
   const [tracking, setTracking] = useState<Suggestion | null>(null)
   const [sort, setSort] = useState<Sort>(savedSort)
   const [view, setView] = useState<View>(savedView)
-  useEffect(() => {
-    api.recurring().then(setData)
-  }, [version])
-  if (!data) return <div className="skeleton" style={{ height: 300 }} />
+  if (!data) return waiting
   const cats = o.categories.filter((c) => c.kind !== "transfer" && !c.archived)
-  const save = (id: number | null) => async (d: Draft) => {
-    const ok = await run(api.saveRecurring(id, { ...d, active: d.active }))
+  // An edit sends only what you changed.
+  const save = (id: number | null, was?: RecurringItem) => async (d: Draft) => {
+    const ok = await run(api.saveRecurring(id, was ? changed({ ...d, followsActual: undefined }, draftOf(was)) : { ...d }))
     if (ok) {
       setEditing(null)
       setTracking(null)
@@ -381,7 +380,7 @@ export function RecurringPage({ o, version, run }: PageProps) {
           submit="Save"
           onSave={async (d) => {
             const before = i.interest!.apy?.source === "yours" ? String(i.interest!.apy.percent) : ""
-            const ok = await run(api.saveRecurring(i.id, { ...d, active: d.active }))
+            const ok = await run(api.saveRecurring(i.id, changed({ ...d, apy: undefined }, draftOf(i))))
             if (ok && (d.apy ?? "") !== before) await run(api.saveApy(i.interest!.id, d.apy ?? ""))
             if (ok) setEditing(null)
             return ok
@@ -391,7 +390,7 @@ export function RecurringPage({ o, version, run }: PageProps) {
       </li>
     ) : editing === i.id ? (
       <li key={i.id} className="rec-edit">
-        <RecurringForm draft={{ ...draftOf(i), followsActual: i.loan }} cats={cats} cadences={data.cadences} submit="Save" onSave={save(i.id)} onCancel={() => setEditing(null)} />
+        <RecurringForm draft={{ ...draftOf(i), followsActual: i.loan }} cats={cats} cadences={data.cadences} submit="Save" onSave={save(i.id, i)} onCancel={() => setEditing(null)} />
         {i.splittable && (
           <div className="split-section">
             {splitting === i.id ? (
@@ -423,7 +422,7 @@ export function RecurringPage({ o, version, run }: PageProps) {
           <button className="btn-outline" onClick={() => setEditing(i.id)}>
             Edit
           </button>
-          <button className="btn-ghost" onClick={() => run(api.saveRecurring(i.id, { ...draftOf(i), active: !i.active }))}>
+          <button className="btn-ghost" onClick={() => run(api.saveRecurring(i.id, { active: !i.active }))}>
             {i.active ? "Pause" : "Resume"}
           </button>
           <button className="btn-ghost bad" aria-label={`Delete ${i.name}`} onClick={async () => (await confirmDialog(`Stop tracking ${i.name}?`, { confirm: "Stop tracking" })) && run(api.deleteRecurring(i.id))}>
@@ -450,6 +449,7 @@ export function RecurringPage({ o, version, run }: PageProps) {
           </button>
         </div>
       </header>
+      {trouble}
       {editing === "interest" && (
         <section className="card">
           <h2>Track interest</h2>

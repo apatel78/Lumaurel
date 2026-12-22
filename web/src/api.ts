@@ -48,6 +48,8 @@ export interface Txn {
   alias: string | null
   trip_id: number | null
   trip_name: string | null
+  /** You typed it in yourself, so it can be changed or deleted. */
+  by_hand?: boolean
   category_locked: boolean
   note: string | null
 }
@@ -195,8 +197,17 @@ async function json<T>(path: string, body: unknown): Promise<T> {
   return out as T
 }
 
+/** fetch, saying what went wrong in words when there's no answer at all. */
+async function ask(path: string, init: RequestInit): Promise<Response> {
+  try {
+    return await fetch(path, init)
+  } catch {
+    throw new Error(navigator.onLine === false ? "You're offline" : "The app didn't answer. Check your connection")
+  }
+}
+
 async function get<T>(path: string): Promise<T> {
-  const res = await fetch(path, { headers: { Accept: "application/json" }, credentials: "same-origin" })
+  const res = await ask(path, { headers: { Accept: "application/json" }, credentials: "same-origin" })
   if (res.status === 401) {
     window.location.href = "/login"
     throw new Error("Signed out")
@@ -219,7 +230,7 @@ function post<T>(path: string, form: [string, string][], keepalive = false): Pro
 }
 
 async function send<T>(path: string, form: [string, string][], keepalive = false): Promise<T> {
-  const res = await fetch(path, {
+  const res = await ask(path, {
     method: "POST",
     headers: { Accept: "application/json", "Content-Type": "application/x-www-form-urlencoded" },
     credentials: "same-origin",
@@ -252,8 +263,9 @@ export interface RuleChange {
   category: string | null
 }
 
+/** Left out: not changed (when saving an existing trip). */
 export type TripInput = {
-  name: string
+  name?: string
   start_date?: string
   end_date?: string
   note?: string
@@ -264,6 +276,8 @@ export type TripInput = {
 
 export interface TripDetail {
   trip: { id: number; name: string; start_date: string | null; end_date: string | null; note: string | null; total_cents: Cents; count: number; budget_cents?: Cents | null; currency?: string | null; fx_rate?: number | null }
+  /** What it cost by category, refunds taken off; adds up to the total. */
+  by_category: { category_id: number | null; spent_cents: Cents }[]
   bookings?: Txn[]
   rows: Txn[]
   candidates: Txn[]
@@ -402,6 +416,20 @@ export interface IncomePage {
   sources: IncomeSource[]
 }
 
+/** A calendar year's income, for taxes. */
+export interface IncomeYear {
+  year: number
+  years: number[]
+  /** Set for the year under way: how far it goes. */
+  through: string | null
+  /** The first transaction in any checking or savings account. */
+  bank_history_from?: string | null
+  total_cents: Cents
+  months: Series
+  /** One per payer and category. */
+  lines: { payee: string; name: string; category_id: number | null; total_cents: Cents; count: number }[]
+}
+
 export interface Perf {
   start: string
   finish: string
@@ -476,11 +504,14 @@ export interface AccountFull extends Account {
   source: string
   /** Set when this is a second copy of another account; it's hidden and not counted. */
   duplicate_of: string | null
+  /** The day you closed it: out of the lists and today's totals, its history kept. */
+  closed_on?: string | null
 }
 
 export interface AccountsPage {
   groups: { key: string; label: string; total_cents: Cents; accounts: AccountFull[] }[]
   hidden: AccountFull[]
+  closed?: AccountFull[]
   duplicates: (AccountFull & { kept: AccountFull })[]
   types: { key: string; label: string; group: string; group_label: string }[]
   last_sync_label: string
@@ -506,6 +537,8 @@ export interface AccountPage {
   holdings?: InvestHolding[]
   account: AccountFull
   history: Series
+  /** The balances on record for an account kept by hand, newest first. */
+  balances?: Series
   txn_count: number
   oldest: string | null
   recent: Txn[]
@@ -533,6 +566,12 @@ type Msg = { message: string }
 /** What the server's form endpoints answer when asked for JSON. */
 export type Done = { ok: true; message: string; location?: string }
 type Form = Record<string, string | string[] | number | boolean | null | undefined>
+declare global {
+  interface Window {
+    /** The pages you came through (static/theme.js), for the back arrows. */
+    lumaurelTrail?: { record: () => void }
+  }
+}
 const pairs = (f: Form): [string, string][] =>
   Object.entries(f).flatMap(([k, v]): [string, string][] =>
     v == null ? [] : Array.isArray(v) ? v.map((x) => [k, x] as [string, string]) : [[k, typeof v === "boolean" ? (v ? "1" : "0") : String(v)]],
@@ -545,12 +584,18 @@ export const api = {
     const q = new URLSearchParams(Object.entries(params).filter((e): e is [string, string] => !!e[1]))
     return get<TxnPage>(`/api/v1/transactions?${q}`)
   },
+  /** account_id "cash": your Cash account, made if there isn't one. balance: move that account's balance too. */
+  addTransaction: (f: { account_id: string; name: string; amount: string; direction: "in" | "out"; date: string; category_id: number | null; note?: string; balance: boolean }) => post<Msg>("/api/v1/transactions", pairs(f)),
+  editTransaction: (id: string, f: { name: string; amount: string; direction: "in" | "out"; date: string }) => post<Msg>(`/api/v1/transactions/${id}`, pairs(f)),
+  deleteTransaction: (id: string) => post<Msg>(`/api/v1/transactions/${id}/delete`, []),
   // keepalive: leaving the page mid-sync doesn't cut the sync off.
   sync: () => post<{ status: string; message: string }>("/sync", [], true),
   /** always: also make a rule so future transactions from this payee get the category. */
   setCategory: (id: string, categoryId: number, always = false) =>
     post<Msg>(`/transactions/${id}/category`, pairs({ category_id: categoryId, always: always ? "1" : undefined })),
   /** Let rules decide again; also removes a split. */
+  /** One category again: the one it had before it was split. */
+  removeSplit: (id: string) => post<Msg>(`/transactions/${id}/splits/remove`, []),
   clearCategory: (id: string) => post<Msg>(`/transactions/${id}/category/clear`, []),
   splits: (id: string) => get<Splits>(`/api/v1/transactions/${id}/splits`),
   /** Lines are positive dollars ("12.50"); they must add up to the transaction exactly. */
@@ -562,7 +607,8 @@ export const api = {
         [`lines[${i}][amount]`, l.amount],
       ]),
     ),
-  setNote: (id: string, note: string) => post<Msg>(`/transactions/${id}/note`, pairs({ note })),
+  // keepalive: a note is also saved as its panel closes, maybe on the way to another page.
+  setNote: (id: string, note: string) => post<Msg>(`/transactions/${id}/note`, pairs({ note }), true),
   /** always: true also saves a rule per merchant for new ones, false leaves the merchant's others alone; left out, it's remembered as usual. */
   bulkCategory: (ids: string[], categoryId: number, always?: boolean) =>
     post<Msg>("/transactions/bulk_category", pairs({ ids, category_id: categoryId, always: always === undefined ? undefined : always ? "1" : "0" })),
@@ -601,6 +647,7 @@ export const api = {
   setLimit: (categoryId: number, month: string, limit: string) => post<Done>("/spending/limits", pairs({ category_id: categoryId, month, limit })),
 
   income: (month?: string) => get<IncomePage>(`/api/v1/income${month ? `?month=${month}` : ""}`),
+  incomeYear: (year?: string) => get<IncomeYear>(`/api/v1/income/year${year ? `?year=${year}` : ""}`),
   confirmIncome: (id: number, categoryId: number | null) => post<Done>(`/income/sources/${id}/confirm`, pairs({ category_id: categoryId })),
   removePayer: (id: number) => post<Done>(`/income/sources/${id}/remove`, []),
   addPayer: (f: { payee: string; name: string; category_id: number | null }) => post<Done>("/income/sources/add", pairs(f)),
@@ -613,15 +660,19 @@ export const api = {
   accounts: () => get<AccountsPage>("/api/v1/accounts"),
   account: (id: string, month?: string) => get<AccountPage>(`/api/v1/accounts/${id}${month ? `?month=${month}` : ""}`),
   createAccount: (f: { name: string; institution: string; account_type: string; balance: string; date: string }) => post<Done>("/accounts", pairs(f)),
-  updateAccount: (id: string, f: { display_name: string; account_type: string; hidden: boolean; include_in_spending: boolean }) =>
-    post<Done>(`/accounts/${id}`, pairs({ ...f, hidden: f.hidden ? "1" : undefined, include_in_spending: f.include_in_spending ? "1" : undefined })),
-  recordBalance: (id: string, balance: string, date: string) => post<Done>(`/accounts/${id}/balances`, pairs({ balance, date })),
+  /** Only what changed; the rest stays as it's saved. */
+  updateAccount: (id: string, f: { display_name?: string; account_type?: string; hidden?: boolean; include_in_spending?: boolean }) => post<Done>(`/accounts/${id}`, pairs(f)),
+  /** was: the day of a balance being changed, which moves to `date`. */
+  recordBalance: (id: string, balance: string, date: string, was?: string) => post<Done>(`/accounts/${id}/balances`, pairs({ balance, date, was })),
+  deleteBalance: (id: string, date: string) => post<Done>(`/accounts/${id}/balances/delete`, pairs({ date })),
+  /** Empty: open again. */
+  closeAccount: (id: string, closed_on: string) => post<Done>(`/accounts/${id}/close`, pairs({ closed_on })),
   useThisCopy: (id: string) => post<Done>(`/accounts/${id}/duplicate/swap`, []),
   showAccount: (id: string) => post<Done>(`/accounts/${id}/show`, []),
   notADuplicate: (id: string) => post<Done>(`/accounts/${id}/duplicate/separate`, []),
-  /** Saves names, types and order for every listed account at once (Accounts → Edit). */
-  arrangeAccounts: async (accounts: { id: string; name: string; account_type: string; hidden: boolean }[]): Promise<Done> => {
-    const res = await fetch("/api/v1/accounts/arrange", {
+  /** The order of every listed account, with the names, types and hiding that changed (nothing else is touched). */
+  arrangeAccounts: async (accounts: { id: string; name?: string; account_type?: string; hidden?: boolean }[]): Promise<Done> => {
+    const res = await ask("/api/v1/accounts/arrange", {
       method: "POST",
       headers: { Accept: "application/json", "Content-Type": "application/json" },
       credentials: "same-origin",

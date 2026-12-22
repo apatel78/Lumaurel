@@ -27,7 +27,6 @@ pub struct Group {
     pub perf: Perf,
     pub per_account: HashMap<Uuid, Perf>,
     pub chart: Series,
-    pub flows: Series,
 }
 
 #[derive(Clone, Debug)]
@@ -133,6 +132,7 @@ pub async fn performance(db: &mut PgConnection, ids: &[Uuid], period: &Period, t
     let start = performance::period_start(&period.key, finish, first, previous, period.from);
     // An account first seen during the period (just linked, or a new manual one) had no value
     // at the start; its first balance is money arriving, not market gain.
+    let mut openings: Series = vec![];
     for (id, s) in &series_by {
         if let Some(&(d, v)) = s.first()
             && d > start
@@ -141,26 +141,32 @@ pub async fn performance(db: &mut PgConnection, ids: &[Uuid], period: &Period, t
             let f = flows_by.entry(*id).or_default();
             // Deposits up to that day are already in that first balance.
             f.retain(|(fd, _)| *fd > d);
-            f.push((d, v));
-            f.sort_by_key(|(d, _)| *d);
+            openings.push((d, v));
         }
     }
-    let mut flows: Series = flows_by.values().flatten().copied().collect();
+    let mut later: Series = flows_by.values().flatten().copied().collect();
+    let mut flows: Series = later.iter().chain(&openings).copied().collect();
     flows.sort_by_key(|(d, _)| *d);
-    let perf = performance::modified_dietz(
+    later.sort_by_key(|(d, _)| *d);
+    let mut perf = performance::modified_dietz(
         start,
         finish,
         performance::value_on(&series, start).unwrap_or(0),
         performance::value_on(&series, finish).unwrap_or(0),
         &flows,
     );
+    if !openings.is_empty() {
+        perf.return_rate = performance::linked_return(start, finish, &series, &later, &openings);
+    }
     let empty: Series = vec![];
     let per_account = ids
         .iter()
         .map(|id| {
             let s = series_by.get(id).unwrap_or(&empty);
             let f = flows_by.get(id).unwrap_or(&empty);
-            (*id, performance::modified_dietz(start, finish, performance::value_on(s, start).unwrap_or(0), performance::value_on(s, finish).unwrap_or(0), f))
+            // One that began partway through is measured from its first day.
+            let from = s.first().map_or(start, |(d, _)| *d).clamp(start, finish);
+            (*id, performance::modified_dietz(from, finish, performance::value_on(s, from).unwrap_or(0), performance::value_on(s, finish).unwrap_or(0), f))
         })
         .collect();
     let mut chart: Series = series.iter().filter(|(d, _)| *d >= start && *d <= finish).copied().collect();
@@ -169,7 +175,7 @@ pub async fn performance(db: &mut PgConnection, ids: &[Uuid], period: &Period, t
         && chart.first().is_none_or(|(d, _)| *d != start) {
             chart.insert(0, (start, sv));
         }
-    Ok(Group { perf, per_account, chart, flows })
+    Ok(Group { perf, per_account, chart })
 }
 
 /// Each account's positions on its latest day ("cur"), with the cost a source gave when one did. $1 is the accounts.

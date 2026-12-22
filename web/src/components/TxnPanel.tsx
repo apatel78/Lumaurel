@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react"
 import { api, type Category, type Trip, type Txn } from "../api"
+import { EditByHand } from "./AddTransaction"
 import { PendingTag } from "./Bits"
 import { txnDate, money, signed, looksLikeCardPayment } from "../format"
 import { SplitEditor } from "./SplitEditor"
@@ -21,6 +22,20 @@ export function TxnPanel({ t, categories, trips, onClose, run }: Props) {
   const [note, setNote] = useState(t.note ?? "")
   const [parts, setParts] = useState<string[]>([])
   useEffect(() => setNote(t.note ?? ""), [t.id, t.note])
+  // However the panel goes away (✕, Escape, a click beside it, Back), what you typed is saved.
+  const typed = useRef({ id: t.id, note, saved: t.note ?? "", run })
+  typed.current = { id: t.id, note, saved: t.note ?? "", run }
+  useEffect(() => {
+    const save = () => {
+      const n = typed.current
+      if (n.note.trim() !== n.saved.trim()) n.run(api.setNote(n.id, n.note))
+    }
+    window.addEventListener("pagehide", save)
+    return () => {
+      window.removeEventListener("pagehide", save)
+      save()
+    }
+  }, [])
   useEffect(() => {
     let live = true
     setParts([])
@@ -116,7 +131,7 @@ export function TxnPanel({ t, categories, trips, onClose, run }: Props) {
         </div>
         <div className={`panel-amount num ${t.amount_cents > 0 ? "good" : ""}`}>{signed(t.amount_cents, money)}</div>
         <div className="raw" style={{ marginBottom: 16 }}>
-          Bank text: {t.description}
+          {t.by_hand ? "Added by you" : `Bank text: ${t.description}`}
         </div>
         {t.kind !== "transfer" && looksLikeCardPayment(t.description) && (
           <div className="hint" role="status">
@@ -148,11 +163,11 @@ export function TxnPanel({ t, categories, trips, onClose, run }: Props) {
               </button>
             )}
           </div>
-          {(renamed || aliased) && (
+          {((renamed && !t.by_hand) || aliased) && (
             <div className="hint">
-              {renamed ? "You renamed this one. " : `Every ${merchant} transaction shows as “${t.alias}”. `}
-              <button type="button" className="link-btn" onClick={() => run(api.rename(t.id, "", renamed ? "one" : "merchant"))}>
-                Use the bank's name
+              {renamed && !t.by_hand ? "You renamed this one. " : `Every ${merchant} transaction shows as “${t.alias}”. `}
+              <button type="button" className="link-btn" onClick={() => run(api.rename(t.id, "", renamed && !t.by_hand ? "one" : "merchant"))}>
+                {t.by_hand ? "Use the name you typed" : "Use the bank's name"}
               </button>
             </div>
           )}
@@ -245,6 +260,7 @@ export function TxnPanel({ t, categories, trips, onClose, run }: Props) {
             </div>
           )}
         </form>
+        {t.by_hand && <EditByHand t={t} run={run} onDeleted={onClose} />}
     </dialog>
   )
 }

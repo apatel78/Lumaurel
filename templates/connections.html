@@ -159,6 +159,36 @@
 </details>
 {% endif %}
 
+<details class="card collapsible guide" id="guide"{% if connections.is_empty() && plaid_links.is_empty() %} open{% endif %}>
+  <summary><h2>How to connect a bank</h2></summary>
+  <p>Banks don't talk to apps like this one directly, so a service in between signs in to your bank and passes your accounts along. Lumaurel works with two, and you can use both. Either way it's read-only: nothing here can move money, and your bank password is never typed into or kept by Lumaurel.</p>
+  <h3>SimpleFIN: the simple start</h3>
+  <p class="muted">You pay them $1.50 a month or $15 a year (plus tax) for up to 25 institutions. Good for daily updates, but it usually brings only the last few months.</p>
+  <ol>
+    <li>Make an account on <a href="https://beta-bridge.simplefin.org" rel="noreferrer" target="_blank">SimpleFIN's website</a> and connect your banks there.</li>
+    <li>There, open My Account → Apps → New Connection and create a setup token. It's a long code that works once.</li>
+    <li>Copy all of it, paste it below under SimpleFIN, and press the button.</li>
+  </ol>
+  <h3>Plaid: more history and investments</h3>
+  <p class="muted">Usually brings up to two years, and better details for holdings. It needs your own Plaid developer account, and whoever set up this app has to add its keys first. What it costs depends on your Plaid plan.</p>
+  <ol>
+    <li>Press Connect with Plaid below and pick your bank.</li>
+    <li>Sign in on your bank's own page and choose which accounts to share.</li>
+  </ol>
+  <h3>What happens next</h3>
+  <ul>
+    <li>The first download can take a few minutes. After that it updates by itself every day, and Sync now asks right away.</li>
+    <li>Your accounts show up on the Accounts page. Check that each one has the right type there.</li>
+    <li>The same account coming from both services is combined and counted once.</li>
+  </ul>
+  <h3>If something doesn't work</h3>
+  <ul>
+    <li>A code that isn't accepted has usually been used already or was cut off when copying. Create a new one and paste it again.</li>
+    <li>If a bank stops updating, sign in to it again on SimpleFIN's website, or press Reconnect here if it came through Plaid.</li>
+    <li>A bank neither service has can still be added: <a href="/app/#/accounts?add=1">add the account by hand</a> and <a href="/settings/import">import its CSV files</a>.</li>
+  </ul>
+</details>
+
 <section class="card">
   <h2>{% if has_simplefin %}Reconnect SimpleFIN{% else %}Connect SimpleFIN{% endif %}</h2>
   <p class="muted">To add an institution to SimpleFIN, do it on <a href="https://beta-bridge.simplefin.org" rel="noreferrer" target="_blank">SimpleFIN's website</a>, not here. Then go to My Account → Apps → New Connection, create a setup token and paste it below.</p>

@@ -337,7 +337,8 @@ code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 1
 .mbars { display: flex; align-items: stretch; gap: 8px; height: 180px; }
 .mbar { flex: 1; display: flex; flex-direction: column; align-items: center; gap: 6px; border: 0; background: none; padding: 0; min-width: 0; }
 .mbar .tip { font-size: 11px; color: var(--text-2); height: 14px; white-space: nowrap; }
-.mbar .col { width: 100%; max-width: 56px; margin-top: auto; border-radius: 6px 6px 2px 2px; background: var(--bar); transition: background .12s; }
+.mbar .col-box { flex: 1; min-height: 0; width: 100%; display: flex; align-items: flex-end; justify-content: center; }
+.mbar .col { width: 100%; max-width: 56px; min-height: 2px; border-radius: 6px 6px 2px 2px; background: var(--bar); transition: background .12s; }
 .mbar .lbl { font-size: 11px; color: var(--muted); }
 .mbar.on .lbl { color: var(--text); font-weight: 600; }
 
@@ -528,7 +529,9 @@ html:has(dialog.panel[open]) { overflow: hidden; }
 .main:focus { outline: none; }
 .seg button[aria-pressed="true"], .seg a.on, .acct-pick.on { box-shadow: inset 0 0 0 1px var(--faint); }
 .acct-pick:hover { background: var(--hover); }
-:root[data-theme="light"] .ticker { color: #3f6212; }
+.ticker { color: var(--type, var(--accent)); }
+/* The type's color, darkened until it reads on white. */
+:root[data-theme="light"] .ticker { color: color-mix(in srgb, var(--type, #3f6212) 58%, #000); }
 .chip-list li, .chip-list .pill { max-width: 100%; }
 /* A long category name ends in … so the amounts stay on screen. */
 .pill-name { max-width: 170px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -826,8 +829,7 @@ tr.is-pending td.num { font-style: italic; opacity: 0.8; }
 .cat-row.has-limit { position: relative; }
 .cat-row.has-limit .cat-main { align-items: flex-start; }
 .cat-row.has-limit .cat-main > .dot, .cat-row.has-limit .cat-main > .cat-icon { margin-top: 8px; }
-.limit-btn.small { position: absolute; right: 0; top: 30px; padding: 0; line-height: 16px; }
-@media (hover: hover) { .limit-btn { opacity: 0; } .cat-row:hover .limit-btn, .limit-btn:focus-visible { opacity: 1; } }
+.limit-btn.small { position: absolute; right: -8px; top: 26px; padding: 4px 8px; line-height: 16px; }
 @media (max-width: 900px) {
   .review-row { flex-wrap: wrap; }
   .review-pick { flex: 1 1 100%; flex-wrap: wrap; justify-content: flex-start; padding-left: 26px; }
@@ -835,3 +837,19 @@ tr.is-pending td.num { font-style: italic; opacity: 0.8; }
   .review-list { margin-left: 0; }
 }
 @media (max-width: 900px) { .tx-head .select { max-width: 100%; } }
+
+.failed { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; font-size: 14px; }
+/* The short lists on account, category and trip pages fit whatever width their card has. */
+.tx-mini { min-width: 0; }
+.tx-mini .merchant, .trip-card h2, .trip-card, .legend .grow { overflow-wrap: anywhere; min-width: 0; }
+.tx-sums { display: flex; flex-wrap: wrap; gap: 6px 20px; padding: 0 20px 12px; font-size: 13px; color: var(--muted); }
+.date-range.amounts .input { width: 92px; }
+.tx-sums b { color: var(--text); font-weight: 600; }
+.tx-mini td.muted { white-space: nowrap; }
+
+:root[data-theme="light"] .kpi .rate { background: color-mix(in srgb, currentColor 8%, transparent); }
+:root[data-theme="light"] .kpi .rate.good { color: #116530; }
+:root[data-theme="light"] .kpi .rate.bad { color: #a31616; }
+/* The bottom bar covers part of the page, so what you Tab to stops above it. */
+@media (max-width: 640px) { html { scroll-padding-bottom: 96px; } }
+@media (max-width: 359px) { .kpi .value { font-size: 17px; } .kpi { padding: 12px 10px; min-width: 0; } }

@@ -53,11 +53,12 @@ pub async fn export_download(State(st): State<AppState>, ctx: Ctx, Path(kind): P
     match kind.as_str() {
         // A split transaction is one row per piece.
         "transactions" => {
-            type Row = (Uuid, NaiveDate, String, String, String, String, i64, Option<String>, String, Option<String>, bool, bool, String);
+            type Row = (Uuid, NaiveDate, String, String, String, String, i64, Option<String>, String, Option<String>, bool, bool, String, Option<String>);
             let rows: Vec<Row> = sqlx::query_as(
                 "SELECT t.id, t.posted_date, a.institution, coalesce(a.display_name, a.source_name), t.payee_normalized, t.description_raw,
-                   coalesce(s.amount_cents, t.amount_cents), c.name, t.kind, coalesce(s.note, t.note), t.pending, s.id IS NOT NULL, t.source
+                   coalesce(s.amount_cents, t.amount_cents), c.name, t.kind, coalesce(s.note, t.note), t.pending, s.id IS NOT NULL, t.source, coalesce(t.display_name, al.display_name)
                  FROM transactions t JOIN accounts a ON a.id = t.account_id AND a.duplicate_of IS NULL
+                 LEFT JOIN payee_aliases al ON al.payee_normalized = t.payee_normalized
                  LEFT JOIN transaction_splits s ON s.transaction_id = t.id
                  LEFT JOIN categories c ON c.id = coalesce(s.category_id, t.category_id)
                  WHERE ($1::date IS NULL OR t.posted_date >= $1) AND ($2::date IS NULL OR t.posted_date <= $2)
@@ -73,7 +74,7 @@ pub async fn export_download(State(st): State<AppState>, ctx: Ctx, Path(kind): P
                     r.1.to_string(),
                     text_cell(r.3),
                     text_cell(r.2),
-                    text_cell(payees::display(&r.4)),
+                    text_cell(r.13.unwrap_or_else(|| payees::display(&r.4))),
                     text_cell(r.5),
                     money::to_decimal(r.6),
                     text_cell(r.7.unwrap_or_default()),

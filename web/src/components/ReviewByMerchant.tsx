@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react"
+import { useState } from "react"
+import { useLoad } from "./load"
 import { api, type Category, type ReviewGroup } from "../api"
 import { dateRange, money, signed, txnDate } from "../format"
 import { CategorySelect } from "./Transactions"
@@ -82,24 +83,19 @@ function Group({ g, cats, onSave }: { g: ReviewGroup; cats: Category[]; onSave: 
 }
 
 export function ReviewByMerchant({ cats, version, onSave }: { cats: Category[]; version: string; onSave: (ids: string[], category: number, always: boolean) => Promise<boolean> }) {
-  const [groups, setGroups] = useState<ReviewGroup[] | null>(null)
-  const [error, setError] = useState<string | null>(null)
-  useEffect(() => {
-    let live = true
-    api.review().then((r) => live && setGroups(r.groups), (e: Error) => live && setError(e.message))
-    return () => {
-      live = false
-    }
-  }, [version])
-  if (error) return <div className="empty bad">Couldn't load these: {error}</div>
-  if (!groups) return <div className="empty">Loading…</div>
+  const { d, trouble } = useLoad(() => api.review(), [version])
+  if (!d) return trouble ?? <div className="empty">Loading…</div>
+  const groups = d.groups
   if (!groups.length) return <div className="empty">Nothing to review</div>
   return (
+    <>
+    {trouble}
     <ul className="review-groups">
       {groups.map((g) => (
         // What's left of a merchant after saving some of it starts fresh.
         <Group key={`${g.payee}-${g.count}`} g={g} cats={cats} onSave={onSave} />
       ))}
     </ul>
+    </>
   )
 }

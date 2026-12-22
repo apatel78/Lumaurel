@@ -19,7 +19,7 @@ export function MonthSwitch({ monthKey, label, current, onChange }: { monthKey: 
 }
 
 /** One bar per month; the selected month is highlighted and bars are clickable. */
-export function MonthBars({ points, selected, onPick, color = "var(--accent)", label }: { points: Series; selected?: string; onPick?: (key: string) => void; color?: string; label: string }) {
+export function MonthBars({ points, selected, onPick, color = "var(--accent)", label, solid }: { /** Every bar in color, when no month is the chosen one. */ solid?: boolean; points: Series; selected?: string; onPick?: (key: string) => void; color?: string; label: string }) {
   const [hover, setHover] = useState<number | null>(null)
   const max = Math.max(1, ...points.map((p) => p[1]))
   const shown = hover ?? points.findIndex((p) => p[0].slice(0, 7) === selected)
@@ -40,7 +40,10 @@ export function MonthBars({ points, selected, onPick, color = "var(--accent)", l
             style={{ cursor: onPick ? "pointer" : "default" }}
           >
             <span className="tip num">{i === shown ? money(p[1]) : ""}</span>
-            <span className="col" style={{ height: `${Math.max(2, (p[1] / max) * 100)}%`, background: on || i === hover ? color : undefined }} />
+            {/* The bar's share of the space between its number and its letter */}
+            <span className="col-box">
+              <span className="col" style={{ height: `${Math.max(0, (p[1] / max) * 100)}%`, background: solid || on || i === hover ? color : undefined }} />
+            </span>
             <span className="lbl">{parseDate(p[0]).toLocaleDateString("en-US", { month: "short" })[0]}</span>
           </button>
         )
@@ -55,7 +58,7 @@ export function Stat({ label, value, sub, tone, rate, rateTone = tone }: { label
   return (
     <div className="kpi">
       <span className="label">{label}</span>
-      {rate != null && <span className={`rate num ${rateTone ?? ""}`}>{pct(rate)}</span>}
+      {rate != null && <span className={`rate num ${pct(rate) === "0.0%" ? "" : (rateTone ?? "")}`}>{pct(rate)}</span>}
       <span className={`value num ${tone ?? ""}`}>{value}</span>
       {sub != null && <span className="sub">{sub}</span>}
     </div>
@@ -96,8 +99,15 @@ export function Loading() {
   )
 }
 
-export function Failed({ error }: { error: string }) {
-  return <div className="card empty bad">Couldn't load this page: {error}</div>
+export function Failed({ error, retry }: { error: string; retry: () => void }) {
+  return (
+    <div className="card failed" role="alert">
+      <span className="bad">Couldn't load this: {error}</span>
+      <button type="button" className="btn-outline" onClick={retry}>
+        Try again
+      </button>
+    </div>
+  )
 }
 
 export const PERIODS = ["1M", "3M", "YTD", "1Y", "ALL"]
@@ -122,10 +132,22 @@ export function useReturnFocus() {
 
 /** A few options shown as tappable chips, instead of a dropdown. */
 export function Chips<T extends string>({ value, options, onChange, label }: { value: T | ""; options: { key: T; label: string }[]; onChange: (key: T) => void; label: string }) {
+  // One Tab stop for the group; the arrow keys move the choice, like the browser's own radio buttons.
+  const at = Math.max(0, options.findIndex((o) => o.key === value))
+  const step = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    const n = options.length
+    const from = [...e.currentTarget.children].indexOf(document.activeElement as Element)
+    const to = { ArrowRight: from + 1, ArrowDown: from + 1, ArrowLeft: from - 1, ArrowUp: from - 1, Home: 0, End: n - 1 }[e.key]
+    if (to == null || from < 0) return
+    e.preventDefault()
+    const next = (to + n) % n
+    ;(e.currentTarget.children[next] as HTMLElement).focus()
+    onChange(options[next].key)
+  }
   return (
-    <div className="chips" role="radiogroup" aria-label={label}>
-      {options.map((o) => (
-        <button type="button" key={o.key} role="radio" aria-checked={value === o.key} className="chip-choice" onClick={() => onChange(o.key)}>
+    <div className="chips" role="radiogroup" aria-label={label} onKeyDown={step}>
+      {options.map((o, i) => (
+        <button type="button" key={o.key} role="radio" aria-checked={value === o.key} tabIndex={i === at ? 0 : -1} className="chip-choice" onClick={() => onChange(o.key)}>
           {o.label}
         </button>
       ))}

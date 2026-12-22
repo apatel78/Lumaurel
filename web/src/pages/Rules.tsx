@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react"
+import { useState } from "react"
+import { useLoad } from "../components/load"
 import { CategoryMark } from "../components/CategoryMark"
 import { api, type Rule, type RuleChange, type RulesPage as Data } from "../api"
 import { cap, money, shortDate, signed, toInput } from "../format"
@@ -121,13 +122,10 @@ function RuleForm({ draft, data, o, submit, onSave, onCancel }: { draft: Draft; 
 }
 
 export function RulesPage({ o, version, run, query, search }: PageProps & { query: string; search?: React.ReactNode }) {
-  const [data, setData] = useState<Data | null>(null)
+  const { d: data, trouble, waiting } = useLoad<Data>(() => api.rules(), [version])
   const prefill = new URLSearchParams(location.hash.split("?")[1] ?? "").get("pattern")
   const [editing, setEditing] = useState<number | "new" | null>(prefill ? "new" : null)
-  useEffect(() => {
-    api.rules().then(setData)
-  }, [version])
-  if (!data) return <div className="skeleton" style={{ height: 300 }} />
+  if (!data) return waiting
   const save = (id: number | null) => async (d: Draft) => {
     const form = { ...d, enabled: d.enabled ? "1" : "0" }
     // Say how much a rule would change before it changes anything.
@@ -166,6 +164,7 @@ export function RulesPage({ o, version, run, query, search }: PageProps & { quer
           </button>
         </div>
       </header>
+      {trouble}
       {editing === "new" && (
         <section className="card">
           <h2>New rule</h2>

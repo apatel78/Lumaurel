@@ -331,7 +331,7 @@ body.hide-dups-on .conn-accounts li.dup { display: none; }
 .sync-detail { margin: 2px 0 0; font-size: 13px; }
 .sync-result { flex: none; display: flex; flex-direction: column; align-items: flex-end; gap: 4px; font-size: 13px; text-align: right; }
 @media (max-width: 640px) { .sync { flex-wrap: wrap; } .sync-result { flex-direction: row; align-items: center; gap: 8px; margin-left: 20px; } }
-.card > p.muted::first-letter, .page-head p.muted::first-letter { text-transform: uppercase; }
+.card > p.muted:not(.asis)::first-letter, .page-head p.muted::first-letter { text-transform: uppercase; }
 
 /* The Skip / Undo button beside a missing check. */
 .coverage-table form.inline { display: inline-block; margin-left: 8px; }
@@ -411,3 +411,9 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--primary); }
 .card > .row { flex-wrap: wrap; }
 .card h1 { font-size: 20px; }
 .collapsible > summary + p.muted { margin-bottom: 8px; }
+
+/* How to connect a bank */
+.guide h3 { margin: 18px 0 4px; font-size: 15px; }
+.guide p { margin: 0; }
+.guide ol, .guide ul { margin: 8px 0 0; padding-left: 22px; }
+.guide li { margin: 4px 0; }

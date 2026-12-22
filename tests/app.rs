@@ -1479,7 +1479,7 @@ async fn an_account_seen_through_two_sources_is_counted_once(db: PgPool) {
     assert!(page["hidden"].as_array().unwrap().iter().all(|h| h["duplicate_of"].is_null()), "duplicates aren't mixed in with hidden accounts");
 
     // A duplicate can't be un-hidden by accident, and the database itself refuses it.
-    let r = a.post_api(&format!("/accounts/{card_copy}"), &[("display_name", String::new()), ("account_type", "credit_card".into())]).await;
+    let r = a.post_api(&format!("/accounts/{card_copy}"), &[("display_name", String::new()), ("account_type", "credit_card".into()), ("hidden", "0".into())]).await;
     assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY);
     assert!(sqlx::query("UPDATE accounts SET hidden = false WHERE id = $1").bind(card_copy).execute(&a.state.db).await.is_err());
 
@@ -3112,4 +3112,337 @@ async fn a_brokerage_changed_to_savings_starts_counting(db: PgPool) {
     let r = a.post_json("/api/v1/accounts/arrange", json!({ "accounts": [{ "id": id, "name": "Wealthfront", "account_type": "hysa" }] }), None).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
     assert!(a.scalar::<bool>(counts).await);
+}
+
+// ---- What the user testers found, and the wishes that came out of it ----
+
+async fn balance_on(a: &App, account: Uuid, days_ago: i64, cents: i64) {
+    sqlx::query("INSERT INTO balance_snapshots (account_id, as_of_date, balance_cents, source) VALUES ($1, $2, $3, 'manual')")
+        .bind(account)
+        .bind(a.state.cfg.today() - chrono::Duration::days(days_ago))
+        .bind(cents)
+        .execute(&a.state.db)
+        .await
+        .unwrap();
+}
+
+async fn category_of(a: &App, id: Uuid) -> Option<i64> {
+    sqlx::query_scalar("SELECT category_id FROM transactions WHERE id = $1").bind(id).fetch_one(&a.state.db).await.unwrap()
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn changing_one_purchase_leaves_the_merchants_others_alone(db: PgPool) {
+    let mut a = app(db);
+    a.sign_in().await;
+    let card = plain_account(&a, "Card", "credit_card").await;
+    let (dining, gifts) = (a.category_id("Dining").await, a.category_id("Groceries").await);
+    let mut ids = vec![];
+    for d in [3, 2, 1] {
+        let id = plain_txn(&a, card, d, -1_000, "CORNER SHOP", "expense").await;
+        sqlx::query("UPDATE transactions SET category_id = $2 WHERE id = $1").bind(id).bind(dining).execute(&a.state.db).await.unwrap();
+        ids.push(id);
+    }
+    a.post_form(&format!("/transactions/{}/category", ids[1]), &[("category_id", gifts.to_string())]).await;
+    assert_eq!(category_of(&a, ids[1]).await, Some(gifts));
+    assert_eq!([category_of(&a, ids[0]).await, category_of(&a, ids[2]).await], [Some(dining); 2]);
+    // The next sync looks over the same days again: a new one follows your last choice, the sorted ones stay.
+    let new = plain_txn(&a, card, 0, -1_000, "CORNER SHOP", "expense").await;
+    let mut conn = a.state.db.acquire().await.unwrap();
+    let today = a.state.cfg.today();
+    lumaurel::categorize::classifier::classify_range(&mut conn, Some(today - chrono::Duration::days(5)), Some(today)).await.unwrap();
+    assert_eq!(category_of(&a, new).await, Some(gifts));
+    assert_eq!([category_of(&a, ids[0]).await, category_of(&a, ids[2]).await], [Some(dining); 2]);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn removing_a_split_puts_back_the_category_it_had(db: PgPool) {
+    let mut a = app(db);
+    a.sign_in().await;
+    let card = plain_account(&a, "Card", "credit_card").await;
+    let (dining, shopping) = (a.category_id("Dining").await, a.category_id("Groceries").await);
+    let id = plain_txn(&a, card, 1, -3_000, "CORNER SHOP", "expense").await;
+    a.post_form(&format!("/transactions/{id}/category"), &[("category_id", dining.to_string())]).await;
+    let lines = [("lines[0][category_id]", dining.to_string()), ("lines[0][amount]", "10".into()), ("lines[1][category_id]", shopping.to_string()), ("lines[1][amount]", "20".into())];
+    a.post_form(&format!("/transactions/{id}/splits"), &lines).await;
+    assert_eq!(a.scalar::<i64>("SELECT count(*) FROM transaction_splits").await, 2);
+    a.post_form(&format!("/transactions/{id}/splits/remove"), &[]).await;
+    assert_eq!(a.scalar::<i64>("SELECT count(*) FROM transaction_splits").await, 0);
+    assert_eq!(category_of(&a, id).await, Some(dining));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn net_worth_uses_recorded_balances_and_closed_accounts_keep_their_past(db: PgPool) {
+    let mut a = app(db);
+    a.sign_in().await;
+    let car = manual_account(&a, "other", "Car").await;
+    balance_on(&a, car, 30, 2_000_000).await;
+    balance_on(&a, car, 10, 1_800_000).await;
+    let old = manual_account(&a, "savings", "Old savings").await;
+    balance_on(&a, old, 30, 500_000).await;
+    let at = |o: &Value, days: i64| {
+        let day = (a.state.cfg.today() - chrono::Duration::days(days)).to_string();
+        o["net_worth"].as_array().unwrap().iter().find(|p| p[0] == day).unwrap()[1].as_i64().unwrap()
+    };
+    let o = a.get_api("/api/v1/overview").await;
+    assert_eq!([at(&o, 20), at(&o, 10), at(&o, 0)], [2_500_000, 2_300_000, 2_300_000]);
+
+    // Closed five days ago: counted before that, not since, and out of today's lists.
+    let day = (a.state.cfg.today() - chrono::Duration::days(5)).to_string();
+    let r = a.post_api(&format!("/accounts/{old}/close"), &[("closed_on", day.clone())]).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let o = a.get_api("/api/v1/overview").await;
+    assert_eq!([at(&o, 20), at(&o, 6), at(&o, 5), at(&o, 0)], [2_500_000, 2_300_000, 1_800_000, 1_800_000]);
+    assert_eq!(o["totals"]["net_worth_cents"], 1_800_000);
+    assert_eq!(o["accounts"].as_array().unwrap().len(), 1);
+    let list = a.get_api("/api/v1/accounts").await;
+    assert_eq!(list["closed"][0]["closed_on"], day.as_str());
+    assert_eq!(list["groups"].as_array().unwrap().len(), 1);
+    let future = (a.state.cfg.today() + chrono::Duration::days(1)).to_string();
+    assert_eq!(a.post_api(&format!("/accounts/{old}/close"), &[("closed_on", future)]).await.status, StatusCode::UNPROCESSABLE_ENTITY);
+    a.post_api(&format!("/accounts/{old}/close"), &[("closed_on", String::new())]).await;
+    assert_eq!(a.get_api("/api/v1/overview").await["totals"]["net_worth_cents"], 2_300_000);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn an_out_of_date_tab_only_changes_what_you_changed_in_it(db: PgPool) {
+    let mut a = app(db);
+    a.sign_in().await;
+    let (one, two) = (manual_account(&a, "checking", "One").await, manual_account(&a, "savings", "Two").await);
+    // Renamed and hidden elsewhere; then this tab, opened before that, drags the order around.
+    a.post_form(&format!("/accounts/{one}"), &[("display_name", "Mine".into()), ("hidden", "1".into())]).await;
+    let r = a.post_json("/api/v1/accounts/arrange", serde_json::json!({ "accounts": [{ "id": two }, { "id": one }] }), None).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(a.scalar::<String>(&format!("SELECT display_name || ' ' || hidden || ' ' || display_order || ' ' || account_type FROM accounts WHERE id = '{one}'")).await, "Mine true 2 checking");
+
+    let next = (a.state.cfg.today() + chrono::Duration::days(9)).to_string();
+    a.post_api("/api/v1/recurring", &[("name", "Gym".into()), ("amount", "40".into()), ("direction", "out".into()), ("cadence", "monthly".into()), ("next_date", next)]).await;
+    let id: i64 = a.scalar("SELECT id FROM recurring").await;
+    a.post_api(&format!("/api/v1/recurring/{id}"), &[("amount", "55".into())]).await;
+    let r = a.post_api(&format!("/api/v1/recurring/{id}"), &[("active", "0".into())]).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(a.scalar::<String>("SELECT name || amount_cents || cadence || active FROM recurring").await, "Gym-5500monthlyfalse");
+
+    let trip = a.post_api("/api/v1/trips", &[("name", "Lake".into()), ("budget", "500".into()), ("currency", "EUR".into()), ("fx_rate", "0.92".into())]).await.json()["id"].as_i64().unwrap();
+    a.post_api(&format!("/api/v1/trips/{trip}"), &[("name", "Big lake".into())]).await;
+    assert_eq!(a.scalar::<String>("SELECT name || budget_cents || currency || fx_rate FROM trips").await, "Big lake50000EUR0.92");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_trips_totals_agree_and_leave_out_money_that_only_moved(db: PgPool) {
+    let mut a = app(db);
+    a.sign_in().await;
+    let (card, hidden) = (plain_account(&a, "Card", "credit_card").await, plain_account(&a, "Old card", "credit_card").await);
+    let (dining, shopping) = (a.category_id("Dining").await, a.category_id("Groceries").await);
+    let hotel = plain_txn(&a, card, 5, -30_000, "HOTEL", "expense").await;
+    let dinner = plain_txn(&a, card, 5, -6_000, "DINNER", "expense").await;
+    let refund = plain_txn(&a, card, 4, 5_000, "HOTEL", "refund").await;
+    let payment = plain_txn(&a, card, 4, 31_000, "PAYMENT THANK YOU", "transfer").await;
+    let gone = plain_txn(&a, hidden, 4, -9_900, "TAXI", "expense").await;
+    sqlx::query("UPDATE accounts SET hidden = true WHERE id = $1").bind(hidden).execute(&a.state.db).await.unwrap();
+    let lines = [("lines[0][category_id]", dining.to_string()), ("lines[0][amount]", "40".into()), ("lines[1][category_id]", shopping.to_string()), ("lines[1][amount]", "20".into())];
+    a.post_form(&format!("/transactions/{dinner}/splits"), &lines).await;
+    let mut form = vec![("name", "Lake".to_string())];
+    form.extend([hotel, dinner, refund, payment, gone].iter().map(|i| ("ids", i.to_string())));
+    let id = a.post_api("/api/v1/trips", &form).await.json()["id"].as_i64().unwrap();
+    let (list, one) = (a.get_api("/api/v1/trips").await, a.get_api(&format!("/api/v1/trips/{id}")).await);
+    // 300 - 50 back + 60 for dinner.
+    assert_eq!((&list["trips"][0]["total_cents"], &one["trip"]["total_cents"]), (&serde_json::json!(31_000), &serde_json::json!(31_000)));
+    assert_eq!((&list["trips"][0]["count"], &one["trip"]["count"]), (&serde_json::json!(4), &serde_json::json!(4)));
+    assert_eq!(list["trips"][0]["by_category"], one["by_category"]);
+    assert_eq!(one["by_category"], serde_json::json!([{ "category_id": null, "spent_cents": 25_000 }, { "category_id": dining, "spent_cents": 4_000 }, { "category_id": shopping, "spent_cents": 2_000 }]));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn hsa_deposits_this_year_do_not_follow_the_chart(db: PgPool) {
+    let mut a = app(db);
+    a.sign_in().await;
+    let hsa = manual_account(&a, "hsa", "Health").await;
+    balance_on(&a, hsa, 3, 900_000).await;
+    balance_on(&a, hsa, 0, 910_000).await;
+    plain_txn(&a, hsa, 0, 10_000, "EMPLOYER CONTRIBUTION", "investment").await;
+    for p in ["1D", "1M", "1Y", "ALL"] {
+        assert_eq!(a.get_api(&format!("/api/v1/hsa?p={p}")).await["hsa"]["deposits_ytd_cents"], 10_000, "{p}");
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn an_account_opened_during_the_period_has_a_sane_return(db: PgPool) {
+    let mut a = app(db);
+    a.sign_in().await;
+    let (old, new) = (manual_account(&a, "brokerage", "Old").await, manual_account(&a, "brokerage", "New").await);
+    balance_on(&a, old, 400, 100_000).await;
+    balance_on(&a, old, 0, 100_000).await;
+    balance_on(&a, new, 3, 1_000_000).await;
+    balance_on(&a, new, 0, 1_010_000).await;
+    let d = a.get_api("/api/v1/investments?p=1Y").await;
+    let rate = |v: &Value| (v["return_rate"].as_f64().unwrap() * 10_000.0).round();
+    let mine = d["accounts"].as_array().unwrap().iter().find(|x| x["name"] == "New").unwrap();
+    assert_eq!((rate(mine), &mine["gain_cents"]), (100.0, &serde_json::json!(10_000)));
+    assert_eq!(rate(&d["perf"]), 91.0, "100 on 11,000 together");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn past_balances_can_be_changed_and_deleted(db: PgPool) {
+    let mut a = app(db);
+    a.sign_in().await;
+    let loan = manual_account(&a, "loan", "Car loan").await;
+    let day = |n: i64| (a.state.cfg.today() - chrono::Duration::days(n)).to_string();
+    let url = format!("/accounts/{loan}/balances");
+    for (n, v) in [(20, "900"), (10, "800")] {
+        a.post_api(&url, &[("date", day(n)), ("balance", v.into())]).await;
+    }
+    // Typed on the wrong day, and wrong.
+    a.post_api(&url, &[("was", day(20)), ("date", day(19)), ("balance", "950".into())]).await;
+    let list = a.get_api(&format!("/api/v1/accounts/{loan}")).await["balances"].clone();
+    assert_eq!(list, serde_json::json!([[day(10), 80_000], [day(19), 95_000]]));
+    let r = a.post_api(&url, &[("was", day(19)), ("date", day(10)), ("balance", "1".into())]).await;
+    assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY, "never overwrites another day's");
+    a.post_api(&format!("{url}/delete"), &[("date", day(10))]).await;
+    assert_eq!(display_balance(&a, loan).await, Some(95_000));
+    // A bank's own balances aren't yours to change.
+    let bank = plain_account(&a, "Bank", "checking").await;
+    balance_on(&a, bank, 1, 100).await;
+    assert_eq!(a.post_api(&format!("/accounts/{bank}/balances/delete"), &[("date", day(1))]).await.status, StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn transactions_can_be_added_by_hand_changed_and_deleted(db: PgPool) {
+    let mut a = app(db);
+    a.sign_in().await;
+    let dining = a.category_id("Dining").await;
+    let day = |n: i64| (a.state.cfg.today() - chrono::Duration::days(n)).to_string();
+    let entry = |account: String, amount: &str, date: String| {
+        vec![("account_id", account), ("name", "Night market".to_string()), ("amount", amount.into()), ("direction", "out".into()), ("date", date), ("balance", "1".into())]
+    };
+    // Cash makes its own account once, and with no balance on record there's none to move.
+    for _ in 0..2 {
+        let mut f = entry("cash".into(), "12.50", day(1));
+        f.push(("category_id", dining.to_string()));
+        let r = a.post_api("/api/v1/transactions", &f).await;
+        assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    }
+    assert_eq!(a.scalar::<i64>("SELECT count(*) FROM accounts WHERE source_name = 'Cash'").await, 1);
+    let list = a.get_api("/api/v1/transactions?min=12&max=13").await;
+    assert_eq!((&list["count"], &list["outflow_cents"], &list["rows"][0]["by_hand"], &list["rows"][0]["title"]), (&2.into(), &(-2_500).into(), &true.into(), &"Night market".into()));
+    assert_eq!(a.get_api("/api/v1/spending").await["trend"].as_array().unwrap().iter().map(|p| p[1].as_i64().unwrap()).sum::<i64>(), 2_500);
+
+    // An account whose balance you keep: the balance goes along, and comes back when it's deleted.
+    let wallet = manual_account(&a, "checking", "Wallet").await;
+    a.post_api(&format!("/accounts/{wallet}/balances"), &[("date", day(5)), ("balance", "100".into())]).await;
+    let id = a.post_api("/api/v1/transactions", &entry(wallet.to_string(), "20", day(2))).await.json()["id"].as_str().unwrap().to_string();
+    assert_eq!(display_balance(&a, wallet).await, Some(8_000));
+    let r = a.post_api(&format!("/api/v1/transactions/{id}"), &[("name", "Fair".into()), ("amount", "30".into()), ("direction", "out".into()), ("date", day(3))]).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(display_balance(&a, wallet).await, Some(7_000));
+    // One from before the balance was typed is already in it.
+    a.post_api("/api/v1/transactions", &entry(wallet.to_string(), "5", day(9))).await;
+    assert_eq!(display_balance(&a, wallet).await, Some(7_000));
+    a.post_api(&format!("/api/v1/transactions/{id}/delete"), &[]).await;
+    assert_eq!(display_balance(&a, wallet).await, Some(10_000));
+
+    // Not a bank's, not in the future, not nothing.
+    let bank = plain_txn(&a, wallet, 1, -500, "SHOP", "expense").await;
+    assert_eq!(a.post_api(&format!("/api/v1/transactions/{bank}/delete"), &[]).await.status, StatusCode::UNPROCESSABLE_ENTITY);
+    for (amount, date) in [("5", day(-1)), ("0", day(0)), ("abc", day(0))] {
+        assert_eq!(a.post_api("/api/v1/transactions", &entry("cash".into(), amount, date)).await.status, StatusCode::UNPROCESSABLE_ENTITY);
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_years_income_adds_up_by_payer_and_month(db: PgPool) {
+    let mut a = app(db);
+    a.sign_in().await;
+    let bank = plain_account(&a, "Bank", "checking").await;
+    for (day, cents, payee) in [("2025-02-10", 100_000, "CLIENT ONE"), ("2025-03-10", 150_000, "CLIENT ONE"), ("2025-03-11", 40_000, "CLIENT TWO"), ("2024-12-31", 7_000, "CLIENT ONE")] {
+        let id = plain_txn(&a, bank, 0, cents, payee, "income").await;
+        sqlx::query("UPDATE transactions SET posted_date = $2::date WHERE id = $1").bind(id).bind(day.parse::<chrono::NaiveDate>().unwrap()).execute(&a.state.db).await.unwrap();
+    }
+    let y = a.get_api("/api/v1/income/year?year=2025").await;
+    assert_eq!((&y["years"], &y["total_cents"]), (&serde_json::json!([2025, 2024]), &serde_json::json!(290_000)));
+    assert_eq!(y["months"][2], serde_json::json!(["2025-03-01", 190_000]));
+    let lines: Vec<(&str, i64, i64)> = y["lines"].as_array().unwrap().iter().map(|l| (l["payee"].as_str().unwrap(), l["total_cents"].as_i64().unwrap(), l["count"].as_i64().unwrap())).collect();
+    assert_eq!(lines, [("CLIENT ONE", 250_000, 2), ("CLIENT TWO", 40_000, 1)]);
+    assert_eq!(a.get_api("/api/v1/income/year").await["year"], 2025, "the newest with income");
+    assert_eq!(y["bank_history_from"], "2024-12-31");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn leaving_check_columns_leaves_no_account_in_the_lists(db: PgPool) {
+    let mut a = app(db);
+    a.sign_in().await;
+    let new = [("account_id", "new"), ("new_name", "Temp"), ("new_institution", "Somewhere"), ("new_type", "checking")];
+    let csv = "Date,Description,Amount\n2026-01-05,Coffee,-4\n";
+    upload(&a, &new, csv).await;
+    assert_eq!(a.get_api("/api/v1/accounts").await["groups"], serde_json::json!([]));
+    assert!(!a.get("/settings/import").await.body.contains("Temp"));
+    // Coming back to it and importing makes it real.
+    upload(&a, &new, csv).await;
+    let id: Uuid = sqlx::query_scalar("SELECT id FROM accounts WHERE source_name = 'Temp'").fetch_one(&a.state.db).await.unwrap();
+    import(&a, id, "transactions", csv, None).await;
+    assert_eq!(a.get_api("/api/v1/accounts").await["groups"][0]["accounts"][0]["name"], "Temp");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_categorys_totals_count_only_its_part_of_a_split(db: PgPool) {
+    let mut a = app(db);
+    a.sign_in().await;
+    let bank = plain_account(&a, "Bank", "checking").await;
+    let id = plain_txn(&a, bank, 1, -10_000, "BIG STORE", "expense").await;
+    let cat = |name: &'static str| {
+        let db = a.state.db.clone();
+        async move { sqlx::query_scalar::<_, i64>("SELECT id FROM categories WHERE name = $1").bind(name).fetch_one(&db).await.unwrap().to_string() }
+    };
+    let (food, dining) = (cat("Groceries").await, cat("Dining").await);
+    let lines = [("lines[0][category_id]", food.clone()), ("lines[0][amount]", "70".into()), ("lines[1][category_id]", dining), ("lines[1][amount]", "30".into())];
+    let r = a.post_api(&format!("/transactions/{id}/splits"), &lines).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(a.get_api(&format!("/api/v1/transactions?category={food}")).await["outflow_cents"], -7_000);
+    assert_eq!(a.get_api("/api/v1/transactions").await["outflow_cents"], -10_000);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn undoing_a_bulk_change_keeps_what_you_changed_since(db: PgPool) {
+    let mut a = app(db);
+    a.sign_in().await;
+    let card = plain_account(&a, "Card", "credit_card").await;
+    let (one, two, three) = (plain_txn(&a, card, 9, -1_000, "SHOP ONE", "expense").await, plain_txn(&a, card, 5, -2_000, "SHOP TWO", "expense").await, plain_txn(&a, card, 1, -3_000, "SHOP THREE", "expense").await);
+    let (groceries, dining, travel) = (a.category_id("Groceries").await, a.category_id("Dining").await, a.category_id("Travel").await);
+    let mut pairs: Vec<(&str, String)> = [one, two, three].iter().map(|i| ("ids", i.to_string())).collect();
+    pairs.extend([("category_id", groceries.to_string()), ("always", "1".into())]);
+    assert_eq!(a.post_api("/transactions/bulk_category", &pairs).await.status, StatusCode::OK);
+    // Afterwards one is filed by hand, one is split, and one merchant's rule is changed.
+    let r = a.post_api(&format!("/transactions/{one}/category"), &[("category_id", dining.to_string())]).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let lines = [("lines[0][category_id]", dining.to_string()), ("lines[0][amount]", "15".into()), ("lines[1][category_id]", groceries.to_string()), ("lines[1][amount]", "5".into())];
+    assert_eq!(a.post_api(&format!("/transactions/{two}/splits"), &lines).await.status, StatusCode::OK);
+    sqlx::query("UPDATE category_rules SET set_category_id = $1 WHERE pattern = 'SHOP ONE'").bind(travel).execute(&a.state.db).await.unwrap();
+
+    let r = a.post_api("/transactions/bulk_undo", &[]).await;
+    assert_eq!(r.json()["message"], "Put 1 transaction back, but not the 2 you changed since");
+    let now = |id: Uuid| format!("SELECT coalesce(category_id, 0) FROM transactions WHERE id = '{id}'");
+    assert_eq!((a.scalar::<i64>(&now(one)).await, a.scalar::<i64>(&now(three)).await), (dining, 0));
+    assert_eq!(a.scalar::<i64>("SELECT count(*) FROM transaction_splits").await, 2);
+    assert_eq!(a.scalar::<String>("SELECT string_agg(pattern, ',') FROM category_rules WHERE field = 'payee'").await, "SHOP ONE", "the rule you changed stays, the others go");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn undoing_an_import_takes_its_suggested_payer_too(db: PgPool) {
+    let mut a = app(db);
+    a.sign_in().await;
+    let bank = manual_account(&a, "checking", "Bank").await;
+    let mut csv = String::from("Date,Description,Amount\n");
+    for n in 0..8 {
+        csv += &format!("{},WIDGET CO PAYROLL,2000\n", a.state.cfg.today() - chrono::Duration::days(14 * n + 1));
+    }
+    import(&a, bank, "transactions", &csv, None).await;
+    assert_eq!(a.scalar::<i64>("SELECT count(*) FROM income_sources WHERE status = 'suggested'").await, 1);
+    let id: i64 = a.scalar("SELECT id FROM csv_imports").await;
+    undo(&a, id).await;
+    assert_eq!(a.scalar::<i64>("SELECT count(*) FROM income_sources").await, 0);
+    // One you confirmed is your decision, so it stays.
+    import(&a, bank, "transactions", &csv, None).await;
+    sqlx::query("UPDATE income_sources SET status = 'confirmed'").execute(&a.state.db).await.unwrap();
+    let id: i64 = a.scalar("SELECT id FROM csv_imports").await;
+    undo(&a, id).await;
+    assert_eq!(a.scalar::<i64>("SELECT count(*) FROM income_sources").await, 1);
 }

@@ -62,7 +62,10 @@ export const tickLabels = (ticks: number[]) => {
   // Past two decimals of a thousand, whole dollars are easier to read.
   return unit === 1000 && decimals(unit) > 2 ? text(Math.min(2, decimals(1)), 1, "") : text(unit === 1 ? Math.min(2, decimals(1)) : decimals(unit), unit, suffix)
 }
-export const pct = (r: number) => `${r >= 0 ? "+" : "−"}${Math.abs(r * 100).toFixed(1)}%`
+export const pct = (r: number) => {
+  const n = Math.abs(r * 100).toFixed(1)
+  return n === "0.0" ? "0.0%" : `${r > 0 ? "+" : "−"}${n}%`
+}
 export const price = money
 export const shares = (n: number) => n.toLocaleString("en-US", { maximumFractionDigits: 4 })
 /** Dollars for an <input>: 1234.5 → "1234.50". */
@@ -204,3 +207,8 @@ export function costBasis(holdings: { value_cents: number; cost_basis_cents: num
 /** Dollars in another currency at your own rate. */
 export const inCurrency = (cents: number, currency: string, perDollar: number) =>
   new Intl.NumberFormat("en-US", { style: "currency", currency }).format((cents / 100) * perDollar)
+
+/** The fields that differ from what's saved. Sending only these can't undo a change made in another tab. */
+export function changed<T extends object>(now: T, saved: T): Partial<T> {
+  return Object.fromEntries(Object.entries(now).filter(([k, v]) => v !== saved[k as keyof T])) as Partial<T>
+}

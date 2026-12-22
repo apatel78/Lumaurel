@@ -261,8 +261,8 @@
 
   // Forms marked data-keepalive send their request so it outlives the page: closing the tab or
   // going elsewhere mid-way doesn't hang up on the server (for SimpleFIN, a setup token can only
-  // be claimed once, so a cut-off claim would waste it). Then the page goes where the server
-  // pointed, which shows its message.
+  // be claimed once, so a cut-off claim would waste it). Then the page opens again, which shows how
+  // it went.
   async function submitKeepalive(form) {
     try {
       const res = await fetch(form.action, {
@@ -270,12 +270,14 @@
         body: new URLSearchParams(new FormData(form)),
         credentials: "same-origin",
         keepalive: true,
+        // Following the redirect here would load the page and use up its message before you saw it.
+        redirect: "manual",
       })
-      if (!res.redirected && !res.ok) {
+      if (res.type !== "opaqueredirect" && !res.ok) {
         idle()
         return errorToast(`Something went wrong (${res.status}). Try again`)
       }
-      window.location.assign(res.redirected ? res.url : form.action)
+      window.location.assign(form.action)
     } catch (_) {
       idle()
       errorToast(navigator.onLine ? "Couldn't reach the app. Try again" : OFFLINE_MESSAGE)

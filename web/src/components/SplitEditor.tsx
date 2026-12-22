@@ -121,7 +121,7 @@ export function SplitEditor({ t, categories, onCancel, run }: Props) {
           Save split
         </button>
         {t.split_count > 0 && (
-          <button className="btn-outline" onClick={() => run(api.clearCategory(t.id))}>
+          <button className="btn-outline" onClick={() => run(api.removeSplit(t.id))}>
             Remove split
           </button>
         )}

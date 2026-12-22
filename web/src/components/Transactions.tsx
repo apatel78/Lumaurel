@@ -3,8 +3,9 @@ import { useEffect, useMemo, useRef, useState } from "react"
 import { CategoryMark, categoryLabel } from "./CategoryMark"
 import { api, type Account, type Category, type Trip, type Txn, type TxnPage } from "../api"
 import { money, signed, txnDate } from "../format"
+import { AddTransaction } from "./AddTransaction"
 import { TxnPanel } from "./TxnPanel"
-import { PendingTag } from "./Bits"
+import { Failed, PendingTag } from "./Bits"
 import { FoldHead, useCollapsed } from "./Fold"
 
 type Show = "all" | "review" | "pending" | "trades"
@@ -19,6 +20,7 @@ interface Props {
   onChanged: (message: string) => void
   /** The full Transactions page: more rows, paging. The Overview shows a short list. */
   full?: boolean
+  today?: string
 }
 
 export function CategoryPill({ t, cats }: { t: Txn; cats: Category[] }) {
@@ -95,21 +97,98 @@ function DateFilter({ value, onChange }: { value: When; onChange: (w: When) => v
   )
 }
 
-export function Transactions({ accounts, categories, uncategorized, query, version, onChanged, full }: Props) {
+/** An amount choice: one of AMOUNTS, or your own from and to. */
+type HowMuch = { key: string; min?: string; max?: string }
+
+const AMOUNTS: (HowMuch & { label: string })[] = [
+  { key: "", label: "Any amount" },
+  { key: "25", label: "Under $25", max: "24.99" },
+  { key: "100", label: "$25 to $100", min: "25", max: "100" },
+  { key: "500", label: "$100 to $500", min: "100", max: "500" },
+  { key: "up", label: "$500 and up", min: "500" },
+]
+
+function AmountFilter({ value, onChange }: { value: HowMuch; onChange: (a: HowMuch) => void }) {
+  return (
+    <>
+      <select
+        className="select"
+        aria-label="Amount"
+        value={value.key}
+        onChange={(e) => onChange(AMOUNTS.find((a) => a.key === e.target.value) ?? { ...value, key: e.target.value })}
+      >
+        {AMOUNTS.map((a) => (
+          <option key={a.key} value={a.key}>
+            {a.label}
+          </option>
+        ))}
+        <option value="custom">Custom…</option>
+      </select>
+      {value.key === "custom" && (
+        <span className="date-range amounts">
+          <input className="input" inputMode="decimal" aria-label="Lowest amount" placeholder="$ from" value={value.min ?? ""} onChange={(e) => onChange({ ...value, min: e.target.value })} />
+          <span className="muted">to</span>
+          <input className="input" inputMode="decimal" aria-label="Highest amount" placeholder="$ to" value={value.max ?? ""} onChange={(e) => onChange({ ...value, max: e.target.value })} />
+        </span>
+      )}
+    </>
+  )
+}
+
+const WHENS = ["month", "last", "90", "year"]
+
+/** The filters an address like #/transactions?account=…&from=… opens with. */
+function filtersIn(p: URLSearchParams) {
+  const get = (k: string) => p.get(k) || undefined
+  const none = p.get("category") === "none"
+  const show = p.get("show")
+  const [from, to, min, max] = [get("from"), get("to"), get("min"), get("max")]
+  return {
+    show: (show === "pending" || show === "trades" ? show : none && show !== "all" ? "review" : "all") as Show,
+    category: none && show !== "all" ? "" : (p.get("category") ?? ""),
+    account: p.get("account") ?? "",
+    when: (from || to ? { key: "custom", from, to } : { key: WHENS.find((w) => w === p.get("when")) ?? "" }) as When,
+    amount: (AMOUNTS.find((a) => a.min === min && a.max === max) ?? { key: "custom", min, max }) as HowMuch,
+  }
+}
+
+/** The address for these filters, so Back, a reload or a bookmark brings them back. */
+function addressOf(f: ReturnType<typeof filtersIn>, q: string) {
+  const p = new URLSearchParams()
+  const put = (k: string, v?: string) => v && p.set(k, v)
+  put("q", q)
+  put("account", f.account)
+  put("category", f.show === "review" ? "none" : f.category)
+  put("show", f.show === "review" || (f.show === "all" && f.category !== "none") ? undefined : f.show)
+  if (f.when.key === "custom") {
+    put("from", f.when.from)
+    put("to", f.when.to)
+  } else put("when", f.when.key)
+  put("min", f.amount.min?.trim())
+  put("max", f.amount.max?.trim())
+  return `#/transactions${p.size ? `?${p}` : ""}`
+}
+
+export function Transactions({ accounts, categories, uncategorized, query, version, onChanged, full, today }: Props) {
   // #/transactions?account=…&category=none links open the list already filtered.
-  const initial = full ? new URLSearchParams(location.hash.split("?")[1] ?? "") : new URLSearchParams()
+  const [initial] = useState(() => filtersIn(new URLSearchParams(full ? location.hash.split("?")[1] : "")))
   // Only the Overview card folds; the full page is nothing but this list.
   const { isShut, toggle: fold } = useCollapsed()
   const shut = !full && isShut("ov-transactions")
-  const [show, setShow] = useState<Show>(initial.get("category") === "none" ? "review" : "all")
-  const [category, setCategory] = useState(initial.get("category") === "none" ? "" : (initial.get("category") ?? ""))
-  const [account, setAccount] = useState(initial.get("account") ?? "")
-  const [when, setWhen] = useState<When>({ key: "" })
+  const [show, setShow] = useState<Show>(initial.show)
+  const [category, setCategory] = useState(initial.category)
+  const [account, setAccount] = useState(initial.account)
+  const [when, setWhen] = useState<When>(initial.when)
+  const [amount, setAmount] = useState<HowMuch>(initial.amount)
+  const [adding, setAdding] = useState(false)
+  const narrowed = !!(query.trim() || account || when.key || amount.key)
   // To review, on the full page: a merchant at a time, or one by one.
   const [byMerchant, setByMerchant] = useState(true)
-  const merchants = !!full && show === "review" && byMerchant && !query.trim() && !account && !when.key
+  const merchants = !!full && show === "review" && byMerchant && !narrowed
   // Buys and sells would bury your spending, so they stay under Trades unless you're looking for them.
-  const investing = ["investments", "hsa"].includes(accounts.find((a) => a.id === account)?.group ?? "")
+  const picked = accounts.find((a) => a.id === account)
+  // A closed account isn't in the list; everything in it shows.
+  const investing = !!account && (!picked || ["investments", "hsa"].includes(picked.group))
   const hideTrades = show === "all" && !investing && !query.trim()
   const [pages, setPages] = useState(1)
   const [rows, setRows] = useState<Txn[] | null>(null)
@@ -129,10 +208,21 @@ export function Transactions({ accounts, categories, uncategorized, query, versi
       account: account || undefined,
       kind: show === "trades" ? "investment" : undefined,
       trades: hideTrades ? "hide" : undefined,
+      min: amount.min?.trim() || undefined,
+      max: amount.max?.trim() || undefined,
       ...datesOf(when),
     }),
-    [query, show, category, account, hideTrades, when],
+    [query, show, category, account, hideTrades, when, amount],
   )
+
+  // Kept in the address: opening an account and coming Back finds the same list.
+  useEffect(() => {
+    if (!full) return
+    const hash = addressOf({ show, category, account, when, amount }, query.trim())
+    if (hash === location.hash) return
+    history.replaceState(history.state, "", hash)
+    window.lumaurelTrail?.record()
+  }, [full, show, category, account, when, amount, query])
 
   useEffect(() => setPages(1), [params])
   useEffect(() => {
@@ -214,6 +304,8 @@ export function Transactions({ accounts, categories, uncategorized, query, versi
   const inTrip = shown.some((r) => selected.has(r.id) && r.trip_id != null)
 
   return (
+    <>
+    {adding && <AddTransaction accounts={accounts} categories={categories} today={today ?? iso(new Date())} run={run} onDone={() => setAdding(false)} />}
     <section className="tx-card">
       <div className={selected.size ? "tx-head selecting" : "tx-head"}>
         <div>
@@ -295,6 +387,7 @@ export function Transactions({ accounts, categories, uncategorized, query, versi
           ) : (
             <>
               <DateFilter value={when} onChange={setWhen} />
+              {full && <AmountFilter value={amount} onChange={setAmount} />}
               <select className="select" aria-label="Category" value={category} disabled={show === "review"} onChange={(e) => setCategory(e.target.value)}>
                 <option value="">All categories</option>
                 <option value="none">Uncategorized</option>
@@ -307,6 +400,7 @@ export function Transactions({ accounts, categories, uncategorized, query, versi
               </select>
               <select className="select" aria-label="Account" value={account} onChange={(e) => setAccount(e.target.value)}>
                 <option value="">All accounts</option>
+                {account && !picked && <option value={account}>{shown[0]?.account ?? "One account"}</option>}
                 {accounts.map((a) => (
                   <option key={a.id} value={a.id}>
                     {a.name}
@@ -320,6 +414,11 @@ export function Transactions({ accounts, categories, uncategorized, query, versi
               Autosort
             </a>
           )}
+          {full && selected.size === 0 && !adding && (
+            <button className="btn-outline" onClick={() => setAdding(true)}>
+              Add transaction
+            </button>
+          )}
           {!full && (
             <a href="#/transactions" style={{ fontSize: 13, padding: "0 4px" }}>
               See all
@@ -328,7 +427,7 @@ export function Transactions({ accounts, categories, uncategorized, query, versi
         </div>
         )}
       </div>
-      {full && show === "review" && !query.trim() && !account && !when.key && (
+      {full && show === "review" && !narrowed && (
         <div className="review-mode">
           <div className="seg" role="group" aria-label="Review">
             <button aria-pressed={byMerchant} onClick={() => setByMerchant(true)}>
@@ -339,6 +438,19 @@ export function Transactions({ accounts, categories, uncategorized, query, versi
             </button>
           </div>
           {byMerchant && <span className="muted">Pick a category for a merchant, then Save. Open one to leave some out</span>}
+        </div>
+      )}
+      {full && !merchants && meta && meta.count > 0 && (narrowed || category || show !== "all") && (
+        <div className="tx-sums num">
+          <span>
+            In <b>{money(meta.inflow_cents)}</b>
+          </span>
+          <span>
+            Out <b>{money(Math.abs(meta.outflow_cents))}</b>
+          </span>
+          <span>
+            Net <b>{signed(meta.inflow_cents + meta.outflow_cents, money)}</b>
+          </span>
         </div>
       )}
       {shut ? null : merchants ? (
@@ -399,7 +511,7 @@ export function Transactions({ accounts, categories, uncategorized, query, versi
             ))}
           </tbody>
         </table>
-        {error && <div className="empty bad">Couldn't load transactions: {error}</div>}
+        {error && <Failed error={error} retry={() => setReload((n) => n + 1)} />}
         {rows && shown.length === 0 && <div className="empty">{show === "review" ? "Nothing to review" : "No transactions match"}</div>}
         {!rows && !error && <div className="empty">Loading…</div>}
       </div>
@@ -420,5 +532,6 @@ export function Transactions({ accounts, categories, uncategorized, query, versi
       )}
       {open && <TxnPanel t={open} categories={categories} trips={trips} onClose={() => setOpenId(null)} run={run} />}
     </section>
+    </>
   )
 }

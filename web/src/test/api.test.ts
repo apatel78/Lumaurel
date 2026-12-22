@@ -26,10 +26,12 @@ describe("writes", () => {
     expect((init.headers as Record<string, string>).Accept).toBe("application/json")
     expect(String(init.body)).toBe("name=Austin&start_date=2026-10-29&ids=a&ids=b")
   })
-  it("leave out empty fields and send checkboxes as 1", async () => {
+  it("leave out missing fields and send checkboxes as 1 or 0", async () => {
     vi.stubGlobal("fetch", reply(200, { ok: true, message: "Saved." }))
     await api.updateAccount("id1", { display_name: "Loan", account_type: "loan", hidden: false, include_in_spending: true })
-    expect(String(calls[0].init.body)).toBe("display_name=Loan&account_type=loan&include_in_spending=1")
+    expect(String(calls[0].init.body)).toBe("display_name=Loan&account_type=loan&hidden=0&include_in_spending=1")
+    await api.updateAccount("id1", { display_name: "Loan" })
+    expect(String(calls.pop()!.init.body)).toBe("display_name=Loan")
     await api.saveRecurring(null, { name: "Gym", active: false, category_id: null })
     expect(String(calls[1].init.body)).toBe("name=Gym&active=0")
   })

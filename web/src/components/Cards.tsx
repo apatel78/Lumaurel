@@ -1,20 +1,16 @@
 import { useMemo, useState } from "react"
 import { CategoryMark } from "./CategoryMark"
 import type { Category, Overview } from "../api"
-import { categoryColor, dollars, money, parseDate, pct, percents, securityTypeLabel, shortDate, signed, typeColor, within } from "../format"
+import { categoryColor, costBasis, dollars, money, parseDate, pct, percents, securityTypeLabel, shortDate, signed, typeColor, within } from "../format"
 import { AreaChart, Sparkline } from "./Charts"
 import { Card } from "./Fold"
 
 const byId = (cats: Category[]) => new Map(cats.map((c) => [c.id, c]))
 
-/** Unrealized gain from cost basis where every holding has one. */
-function costGain(o: Overview) {
-  const h = o.investments?.holdings ?? []
-  const known = h.filter((x) => x.cost_basis_cents != null)
-  if (!known.length) return null
-  const value = known.reduce((s, x) => s + x.value_cents, 0)
-  const cost = known.reduce((s, x) => s + (x.cost_basis_cents ?? 0), 0)
-  return { gain: value - cost, cost, rate: cost ? (value - cost) / cost : 0 }
+/** Gain over what you paid, the same sum as the Investments page: cash isn't something you bought. */
+export function costGain(o: Pick<Overview, "investments">) {
+  const c = costBasis(o.investments?.holdings ?? [])
+  return c && { gain: c.gain_cents, cost: c.cost_cents, rate: c.cost_cents ? c.gain_cents / c.cost_cents : 0 }
 }
 
 /** "3 cards · 1 loan": the debts with something owed. */
@@ -266,7 +262,7 @@ export function GetStarted({ onDemo }: { onDemo: () => void }) {
         <li className="rec">
           <div className="grow">
             <div className="t">Connect your bank</div>
-            <div className="s">Through SimpleFIN or Plaid, then transactions arrive on their own</div>
+            <div className="s">Through SimpleFIN or Plaid, then transactions arrive on their own. <a href="/settings/connections#guide">How it works</a></div>
           </div>
           <a className="btn-accent" href="/settings/connections">
             Connect

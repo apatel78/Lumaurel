@@ -1,8 +1,9 @@
-import { Fragment, useEffect, useState, type ReactNode } from "react"
+import { useLoad } from "../components/load"
+import { Fragment, useState, type ReactNode } from "react"
 import { api, type InvestPage, type LoanTerms, type LoansPage } from "../api"
 import { typeColor, cap, costBasis, payoff, dollars, longDate, money, pct, percents, securityTypeLabel, securityTypeOne, signed, price, shares, parseDate, toInput, txnDate, within } from "../format"
 import { AreaChart } from "../components/Charts"
-import { Failed, Loading, MonthBars, PageHead, PERIODS, Stat } from "../components/Bits"
+import { MonthBars, PageHead, PERIODS, Stat } from "../components/Bits"
 import { Card, FoldCard, FoldHead, useCollapsed } from "../components/Fold"
 import type { PageProps } from "./types"
 
@@ -57,11 +58,14 @@ const about = (h: HoldingRow) => (h.cost_from === "deposits" ? "≈" : "")
 const gainPct = (h: HoldingRow) => (h.gain_cents != null && h.cost_basis_cents ? (h.gain_cents / h.cost_basis_cents) * 100 : null)
 
 /** What each column sorts by; a missing number (shown as a dash) always goes last. */
-const sortValue = (key: SortKey, total: number): ((h: HoldingRow) => string | number | null) => {
+/** Cash shows a dash for these, so it sorts last with the others that have none. */
+const bought = <T,>(get: (h: HoldingRow) => T) => (h: HoldingRow) => (h.type === "cash" ? null : get(h))
+
+export const sortValue = (key: SortKey, total: number): ((h: HoldingRow) => string | number | null) => {
   switch (key) {
     case "holding": return (h) => (h.symbol || h.name).toLowerCase()
     case "type": return (h) => securityTypeOne(h.type).toLowerCase()
-    case "shares": return (h) => Number(h.quantity)
+    case "shares": return bought((h) => Number(h.quantity))
     case "price": return (h) => unitPrice(h)
     case "avg": return avgCost
     case "cost": return (h) => h.cost_basis_cents
@@ -198,7 +202,7 @@ export function Holdings({ d, period = true, scope = "all", onCost }: { d: Pick<
                   <tr>
                     <td>
                       <div className="merchant hold-name">
-                        {h.symbol && <span className="ticker" style={{ color: typeColor(h.type), background: `${typeColor(h.type)}1f` }}>{h.symbol}</span>} <span className="hold-title" title={h.name}>{h.name}</span>
+                        {h.symbol && <span className="ticker" style={{ "--type": typeColor(h.type), background: `${typeColor(h.type)}1f` } as React.CSSProperties}>{h.symbol}</span>} <span className="hold-title" title={h.name}>{h.name}</span>
                       </div>
                     </td>
                     <td className="muted">{securityTypeOne(h.type)}</td>
@@ -250,12 +254,8 @@ function Perf({ d, label, picker }: { d: InvestPage; label: string; picker?: Rea
 function useInvest(kind: "investments" | "hsa", version: number) {
   const [period, setPeriod] = useState<string | undefined>()
   const [account, setAccount] = useState<string | undefined>()
-  const [d, setD] = useState<InvestPage | null>(null)
-  const [error, setError] = useState<string | null>(null)
-  useEffect(() => {
-    ;(kind === "hsa" ? api.hsa(period) : api.investments(period, account)).then(setD, (e: Error) => setError(e.message))
-  }, [kind, period, account, version])
-  return { d, error, setPeriod, account, setAccount }
+  const { d, trouble, waiting } = useLoad<InvestPage>(() => (kind === "hsa" ? api.hsa(period) : api.investments(period, account)), [kind, period, account, version])
+  return { d, trouble, waiting, setPeriod, account, setAccount }
 }
 
 /** "Over the last year", "So far this year"… for the period buttons, or "Since Dec 18" when the balances don't go back that far. */
@@ -275,9 +275,8 @@ export function periodPhrase(k: string, start: string, finish: string) {
 }
 
 export function InvestmentsPage({ version }: PageProps) {
-  const { d, error, setPeriod, account, setAccount } = useInvest("investments", version)
-  if (error) return <Failed error={error} />
-  if (!d) return <Loading />
+  const { d, trouble, waiting, setPeriod, account, setAccount } = useInvest("investments", version)
+  if (!d) return waiting
   const history = d.chart.length > 1
   const cost = costBasis(d.holdings)
   const cash = d.empty ? 0 : d.accounts.reduce((s, a) => s + (a.cash_cents ?? 0), 0)
@@ -286,6 +285,7 @@ export function InvestmentsPage({ version }: PageProps) {
       <PageHead title="Investments">
         <Tabs page="investments" />
       </PageHead>
+      {trouble}
       {d.empty ? (
         <div className="card empty">No investment accounts yet. <a href="/settings/connections">Connect a brokerage</a> or <a href="#/accounts?add=1">add one by hand</a></div>
       ) : (
@@ -341,15 +341,15 @@ export function InvestmentsPage({ version }: PageProps) {
 }
 
 export function HsaPage({ version }: PageProps) {
-  const { d, error, setPeriod } = useInvest("hsa", version)
-  if (error) return <Failed error={error} />
-  if (!d) return <Loading />
+  const { d, trouble, waiting, setPeriod } = useInvest("hsa", version)
+  if (!d) return waiting
   const h = d.hsa
   return (
     <>
       <PageHead title="HSA">
         <Tabs page="hsa" />
       </PageHead>
+      {trouble}
       {d.empty || !h ? (
         <div className="card empty">No HSA account yet. <a href="/settings/connections">Connect one</a>, or <a href="#/accounts?add=1">add it by hand</a> (type “HSA”)</div>
       ) : (
@@ -389,19 +389,15 @@ function withinPeriod(points: [string, number][], period: string): [string, numb
 }
 
 export function LoansPage({ version }: PageProps) {
-  const [d, setD] = useState<LoansPage | null>(null)
+  const { d, trouble, waiting } = useLoad<LoansPage>(() => api.loans(), [version])
   const [period, setPeriod] = useState("ALL")
-  const [error, setError] = useState<string | null>(null)
-  useEffect(() => {
-    api.loans().then(setD, (e: Error) => setError(e.message))
-  }, [version])
-  if (error) return <Failed error={error} />
-  if (!d) return <Loading />
+  if (!d) return waiting
   return (
     <>
       <PageHead title="Loans">
         <Tabs page="loans" />
       </PageHead>
+      {trouble}
       {d.loans.length === 0 ? (
         <div className="card empty">No loans yet. <a href="/settings/connections">Connect your servicer</a>, or <a href="#/accounts?add=1">add the loan by hand</a> (type “Loan”)</div>
       ) : (

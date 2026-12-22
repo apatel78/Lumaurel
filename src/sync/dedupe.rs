@@ -407,7 +407,7 @@ async fn candidates(db: &mut PgConnection) -> sqlx::Result<Vec<Candidate>> {
            (SELECT count(*) FROM holding_snapshots h WHERE h.account_id = a.id),
            (SELECT count(*) FROM transactions t WHERE t.account_id = a.id), a.created_at,
            (SELECT b.balance_cents FROM balance_snapshots b WHERE b.account_id = a.id ORDER BY b.as_of_date DESC LIMIT 1)
-         FROM accounts a WHERE NOT a.hidden AND a.duplicate_of IS NULL AND NOT a.not_duplicate",
+         FROM accounts a WHERE NOT a.hidden AND a.duplicate_of IS NULL AND NOT a.not_duplicate AND NOT a.pending_import",
     )
     .fetch_all(&mut *db)
     .await?;

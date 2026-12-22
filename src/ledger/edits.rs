@@ -25,8 +25,8 @@ fn invalid<T>(m: &str) -> Result<T, EditError> {
 pub async fn reclassify_around(db: &mut PgConnection, ids: &[Uuid]) -> sqlx::Result<()> {
     let (from, to): (Option<NaiveDate>, Option<NaiveDate>) =
         sqlx::query_as("SELECT min(posted_date), max(posted_date) FROM transactions WHERE id = ANY($1)").bind(ids).fetch_one(&mut *db).await?;
-    if from.is_some() {
-        classifier::classify_range(db, from, to).await?;
+    if let (Some(from), Some(to)) = (from, to) {
+        classifier::classify_edited(db, ids, from, to).await?;
     }
     Ok(())
 }
@@ -53,7 +53,7 @@ pub fn distinct(raw: &[String]) -> Result<Vec<Uuid>, EditError> {
 pub enum Reach {
     /// None: the merchant's others are left for you to pick.
     Once,
-    /// Ones the app has yet to sort remember it (merchant memory).
+    /// New ones remember it (merchant memory); the ones already sorted stay as they are.
     Remember,
     /// All of the payee's, through a rule.
     Always,
@@ -133,6 +133,27 @@ pub async fn clear_category(db: &mut PgConnection, ids: &[Uuid]) -> Result<(), E
     Ok(())
 }
 
+/// Takes a split off and leaves the transaction in the category it had before it was split. Call inside a transaction.
+pub async fn remove_split(db: &mut PgConnection, id: Uuid) -> Result<(), EditError> {
+    let row: Option<(Option<i64>, i64, String, String)> = sqlx::query_as(
+        "SELECT t.category_id, t.amount_cents, a.account_type, t.description_raw FROM transactions t JOIN accounts a ON a.id = t.account_id WHERE t.id = $1",
+    )
+    .bind(id)
+    .fetch_optional(&mut *db)
+    .await?;
+    let Some((category, amount, account_type, description)) = row else { return invalid("Transaction not found") };
+    if category.is_none() {
+        return clear_category(db, &[id]).await;
+    }
+    let ctx = classifier::load_context(&mut *db).await?;
+    let kind = engine::derive_kind(category.and_then(|c| ctx.categories.get(&c)), amount, &account_type, &description);
+    sqlx::query("DELETE FROM transaction_splits WHERE transaction_id = $1").bind(id).execute(&mut *db).await?;
+    // Stays locked: you filed it by hand, or at least looked it over when you split it.
+    sqlx::query("UPDATE transactions SET kind = $2, updated_at = now() WHERE id = $1").bind(id).bind(kind).execute(&mut *db).await?;
+    reclassify_around(db, &[id]).await?;
+    Ok(())
+}
+
 const BULK_UNDO: &str = "bulk_undo";
 const BULK_UNDO_RULES: &str = "bulk_undo_rules";
 
@@ -152,16 +173,16 @@ pub async fn remember_rules(db: &mut PgConnection, ids: &[Uuid]) -> sqlx::Result
 async fn undo_rules(db: &mut PgConnection) -> sqlx::Result<()> {
     let Some(before) = settings::get(db, BULK_UNDO_RULES).await?.filter(|v| v.is_array()) else { return Ok(()) };
     sqlx::query(
-        "DELETE FROM category_rules r USING jsonb_to_recordset($1) AS b(payee text, rule bigint)
-         WHERE b.rule IS NULL AND r.field = 'payee' AND r.match = 'equals' AND r.pattern = b.payee",
+        "DELETE FROM category_rules r USING jsonb_to_recordset($1) AS b(payee text, rule bigint, after bigint)
+         WHERE b.rule IS NULL AND r.set_category_id IS NOT DISTINCT FROM b.after AND r.field = 'payee' AND r.match = 'equals' AND r.pattern = b.payee",
     )
     .bind(&before)
     .execute(&mut *db)
     .await?;
     sqlx::query(
         "UPDATE category_rules r SET set_category_id = b.category_id, enabled = b.enabled
-         FROM jsonb_to_recordset($1) AS b(rule bigint, category_id bigint, enabled boolean)
-         WHERE r.id = b.rule AND EXISTS (SELECT 1 FROM categories c WHERE c.id = b.category_id)",
+         FROM jsonb_to_recordset($1) AS b(rule bigint, category_id bigint, enabled boolean, after bigint)
+         WHERE r.id = b.rule AND r.set_category_id IS NOT DISTINCT FROM b.after AND EXISTS (SELECT 1 FROM categories c WHERE c.id = b.category_id)",
     )
     .bind(&before)
     .execute(&mut *db)
@@ -186,24 +207,37 @@ pub async fn remember(db: &mut PgConnection) -> sqlx::Result<()> {
 /// were re-filed along with them (merchant memory, transfer pairs).
 pub async fn keep_changes(db: &mut PgConnection, ids: &[Uuid]) -> sqlx::Result<()> {
     let before: Option<serde_json::Value> = sqlx::query_scalar(
-        "SELECT jsonb_agg(to_jsonb(b)) FROM bulk_before b JOIN transactions t ON t.id = b.id
+        "SELECT jsonb_agg(to_jsonb(b) || jsonb_build_object('after', jsonb_build_object('category_id', t.category_id, 'category_locked', t.category_locked, 'splits',
+           coalesce((SELECT jsonb_agg(to_jsonb(s) ORDER BY s.id) FROM transaction_splits s WHERE s.transaction_id = t.id), '[]'))))
+         FROM bulk_before b JOIN transactions t ON t.id = b.id
          WHERE t.id = ANY($1)
            OR (t.category_id, t.category_locked, t.kind, t.transfer_group_id) IS DISTINCT FROM (b.category_id, b.category_locked, b.kind, b.transfer_group_id)",
     )
     .bind(ids)
     .fetch_one(&mut *db)
     .await?;
-    settings::set(db, BULK_UNDO, &serde_json::json!(before)).await
+    settings::set(db, BULK_UNDO, &serde_json::json!(before)).await?;
+    let rules: Option<serde_json::Value> = sqlx::query_scalar(
+        "SELECT jsonb_agg(b || jsonb_build_object('after', (SELECT r.set_category_id FROM category_rules r WHERE r.field = 'payee' AND r.match = 'equals' AND r.pattern = b->>'payee')))
+         FROM jsonb_array_elements($1) b",
+    )
+    .bind(settings::get(&mut *db, BULK_UNDO_RULES).await?.filter(|v| v.is_array()).unwrap_or(serde_json::json!([])))
+    .fetch_one(&mut *db)
+    .await?;
+    settings::set(db, BULK_UNDO_RULES, &serde_json::json!(rules)).await
 }
 
-/// Puts the last bulk change back. Returns how many transactions that was. Call inside a transaction.
-pub async fn undo_bulk(db: &mut PgConnection) -> Result<u64, EditError> {
+/// Puts the last bulk change back, except what you've filed differently since. Returns how many transactions went back
+/// and how many were left alone. Call inside a transaction.
+pub async fn undo_bulk(db: &mut PgConnection) -> Result<(u64, u64), EditError> {
     let Some(before) = settings::get(db, BULK_UNDO).await?.filter(|v| v.is_array()) else { return invalid("Nothing to undo") };
     let restored: Vec<Uuid> = sqlx::query_scalar(
         "UPDATE transactions t SET category_id = (SELECT c.id FROM categories c WHERE c.id = b.category_id), category_locked = b.category_locked, category_once = coalesce(b.category_once, false),
            kind = b.kind, transfer_group_id = b.transfer_group_id, updated_at = now()
-         FROM jsonb_to_recordset($1) AS b(id uuid, category_id bigint, category_locked boolean, category_once boolean, kind text, transfer_group_id uuid)
-         WHERE t.id = b.id RETURNING t.id",
+         FROM jsonb_to_recordset($1) AS b(id uuid, category_id bigint, category_locked boolean, category_once boolean, kind text, transfer_group_id uuid, after jsonb)
+         WHERE t.id = b.id AND (b.after IS NULL OR b.after = jsonb_build_object('category_id', t.category_id, 'category_locked', t.category_locked, 'splits',
+           coalesce((SELECT jsonb_agg(to_jsonb(s) ORDER BY s.id) FROM transaction_splits s WHERE s.transaction_id = t.id), '[]')))
+         RETURNING t.id",
     )
     .bind(&before)
     .fetch_all(&mut *db)
@@ -220,7 +254,13 @@ pub async fn undo_bulk(db: &mut PgConnection) -> Result<u64, EditError> {
     .await?;
     undo_rules(&mut *db).await?;
     settings::set(db, BULK_UNDO, &serde_json::json!(null)).await?;
-    Ok(restored.len() as u64)
+    let all: Vec<Uuid> = before.as_array().into_iter().flatten().filter_map(|b| b["id"].as_str()?.parse().ok()).collect();
+    let left: i64 = sqlx::query_scalar("SELECT count(*) FROM transactions WHERE id = ANY($1) AND id <> ALL($2)").bind(&all).bind(&restored).fetch_one(&mut *db).await?;
+    if left > 0 {
+        // One side of a transfer may have been filed as something else meanwhile.
+        reclassify_around(&mut *db, &restored).await?;
+    }
+    Ok((restored.len() as u64, left as u64))
 }
 
 pub struct SplitLine {

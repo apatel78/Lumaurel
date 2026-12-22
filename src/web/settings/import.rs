@@ -206,7 +206,13 @@ pub async fn inspect_import(State(st): State<AppState>, ctx: Ctx, mut mp: Multip
         }
         match same {
             Some(id) => id,
-            None => crate::web::accounts::insert_manual(&mut conn, &name, &institution, &new_type).await?,
+            None => {
+                // Out of sight until something is imported into it, so leaving at "Check columns" leaves nothing behind.
+                sqlx::query("DELETE FROM accounts WHERE pending_import AND created_at < now() - interval '1 day'").execute(&mut *conn).await?;
+                let id = crate::web::accounts::insert_manual(&mut conn, &name, &institution, &new_type).await?;
+                sqlx::query("UPDATE accounts SET pending_import = true WHERE id = $1").bind(id).execute(&mut *conn).await?;
+                id
+            }
         }
     } else {
         let Ok(id) = Uuid::parse_str(account_id.trim()) else { return Ok(ctx.redirect_alert("/settings/import", "Pick an account")) };

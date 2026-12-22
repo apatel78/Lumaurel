@@ -109,9 +109,10 @@ pub async fn bulk_category(State(st): State<AppState>, ctx: Ctx, Form(pairs): Fo
 pub async fn bulk_undo(State(st): State<AppState>, ctx: Ctx) -> Res {
     let mut tx = st.db.begin().await?;
     match edits::undo_bulk(&mut tx).await {
-        Ok(n) => {
+        Ok((n, left)) => {
             tx.commit().await?;
-            change_reply(&ctx, &format!("Put {} back", pluralize(n as i64, "transaction")))
+            let kept = if left > 0 { format!(", but not the {left} you changed since") } else { String::new() };
+            change_reply(&ctx, &format!("Put {} back{kept}", pluralize(n as i64, "transaction")))
         }
         Err(e) => edit_failed(&ctx, e),
     }
@@ -124,6 +125,18 @@ pub async fn clear_category(State(st): State<AppState>, ctx: Ctx, Path(id): Path
         Ok(()) => {
             tx.commit().await?;
             change_reply(&ctx, "Category reset; rules decide again")
+        }
+        Err(e) => edit_failed(&ctx, e),
+    }
+}
+
+/// POST /transactions/{id}/splits/remove: one category again, the one it had before.
+pub async fn remove_split(State(st): State<AppState>, ctx: Ctx, Path(id): Path<Uuid>) -> Res {
+    let mut tx = st.db.begin().await?;
+    match edits::remove_split(&mut tx, id).await {
+        Ok(()) => {
+            tx.commit().await?;
+            change_reply(&ctx, "Split removed")
         }
         Err(e) => edit_failed(&ctx, e),
     }

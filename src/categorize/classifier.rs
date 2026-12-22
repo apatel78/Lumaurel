@@ -76,6 +76,23 @@ pub struct Stats {
 /// splits are respected. Call inside the caller's database transaction.
 pub async fn classify_range(db: &mut PgConnection, from: Option<NaiveDate>, to: Option<NaiveDate>) -> sqlx::Result<Stats> {
     let ctx = load_context(&mut *db).await?;
+    classify(db, from, to, &ctx, None).await
+}
+
+/// After you edit these: only they change, and the other side of any transfer they were or are now part of.
+pub async fn classify_edited(db: &mut PgConnection, ids: &[Uuid], from: NaiveDate, to: NaiveDate) -> sqlx::Result<Stats> {
+    let ctx = load_context(&mut *db).await?;
+    classify(db, Some(from), Some(to), &ctx, Some(ids)).await
+}
+
+/// All of history after a rule that used to give `released` was changed, turned off or deleted.
+pub async fn classify_after_rule(db: &mut PgConnection, released: Option<i64>) -> sqlx::Result<Stats> {
+    let mut ctx = load_context(&mut *db).await?;
+    ctx.released = released;
+    classify(db, None, None, &ctx, None).await
+}
+
+async fn classify(db: &mut PgConnection, from: Option<NaiveDate>, to: Option<NaiveDate>, ctx: &Context, edited: Option<&[Uuid]>) -> sqlx::Result<Stats> {
     let f = from.map(|d| d - Duration::days(engine::TRANSFER_WINDOW_DAYS));
     let t = to.map(|d| d + Duration::days(engine::TRANSFER_WINDOW_DAYS));
     #[derive(sqlx::FromRow)]
@@ -123,13 +140,16 @@ pub async fn classify_range(db: &mut PgConnection, from: Option<NaiveDate>, to: 
             has_splits: r.has_splits,
         })
         .collect();
-    let result = engine::classify_batch(&txns, &ctx, &mut Uuid::new_v4);
+    let result = engine::classify_batch(&txns, ctx, &mut Uuid::new_v4);
     let mut stats = Stats::default();
     let (mut ids, mut cats, mut ks, mut groups) = (vec![], vec![], vec![], vec![]);
     for txn in &txns {
         let Some(c) = result.get(&txn.id) else { continue };
         if let Some(rid) = c.rule_id {
             *stats.by_rule.entry(rid).or_insert(0) += 1;
+        }
+        if edited.is_some_and(|ids| !ids.contains(&txn.id)) && c.transfer_group_id == txn.transfer_group_id {
+            continue;
         }
         if c.category_id != txn.category_id || Some(&c.kind) != kinds.get(&txn.id) || c.transfer_group_id != txn.transfer_group_id {
             ids.push(txn.id);

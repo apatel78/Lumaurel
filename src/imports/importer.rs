@@ -323,6 +323,11 @@ pub async fn undo(db: &PgPool, cfg: &Config, import_id: i64) -> Result<u64, Impo
         }
     }
     let ids: Vec<Uuid> = remaining.into_iter().collect();
+    // Regular payers only suggested because of these deposits go too; the refresh below finds again any that still are.
+    sqlx::query("DELETE FROM income_sources WHERE status = 'suggested' AND payee_normalized IN (SELECT payee_normalized FROM transactions WHERE id = ANY($1))")
+        .bind(&ids)
+        .execute(&mut *tx)
+        .await?;
     let removed = sqlx::query("DELETE FROM transactions WHERE id = ANY($1)").bind(&ids).execute(&mut *tx).await?.rows_affected();
     // If a later import wrote that day's balance, it stays; only what that one would go back to changes.
     let later: Option<i64> = sqlx::query_scalar("SELECT min(id) FROM csv_imports WHERE account_id = $1 AND balance_date = $2 AND id > $3")
@@ -578,6 +583,8 @@ pub async fn run(db: &PgPool, cfg: &Config, req: Request) -> Result<ImportResult
         .execute(&mut *tx)
         .await?;
     }
+    // Something was imported, so an account made for this file is a real one now.
+    sqlx::query("UPDATE accounts SET pending_import = false WHERE id = $1 AND pending_import").bind(account.id).execute(&mut *tx).await?;
     tx.commit().await?;
     if req.kind == "transactions" && result.added > 0 {
         let mut conn = db.acquire().await?;

@@ -172,9 +172,12 @@ pub async fn delete_category(State(st): State<AppState>, ctx: Ctx, Path(id): Pat
         ));
     }
     let moved = sqlx::query("UPDATE transactions SET category_id = NULL, category_locked = false WHERE category_id = $1").bind(id).execute(&mut *tx).await?.rows_affected();
+    let payers: Vec<String> = sqlx::query_scalar("SELECT name FROM income_sources WHERE category_id = $1 AND status = 'confirmed' ORDER BY name").bind(id).fetch_all(&mut *tx).await?;
     sqlx::query("DELETE FROM categories WHERE id = $1").bind(id).execute(&mut *tx).await?;
     classifier::classify_range(&mut tx, None, None).await?;
     tx.commit().await?;
     let note = if moved == 0 { String::new() } else { format!(". Its {} transaction{} were re-filed", moved, if moved == 1 { "" } else { "s" }) };
-    Ok(ctx.redirect_notice(to, &format!("Deleted {}{note}", c.name)))
+    // Payers that filed into it stay on the Income page, but need a category again.
+    let payers = if payers.is_empty() { String::new() } else { format!(". Pick a new category for {} on the Income page", payers.join(", ")) };
+    Ok(ctx.redirect_notice(to, &format!("Deleted {}{note}{payers}", c.name)))
 }

@@ -57,6 +57,7 @@ pub(super) struct TxnJson {
     alias: Option<String>,
     trip_id: Option<i64>,
     trip_name: Option<String>,
+    by_hand: bool,
     category_locked: bool,
     note: Option<String>,
 }
@@ -81,6 +82,7 @@ pub(super) fn txn_json(t: &TxnRow) -> TxnJson {
         alias: t.alias.clone(),
         trip_id: t.trip_id,
         trip_name: t.trip_name.clone(),
+        by_hand: t.by_hand,
         category_locked: t.category_locked,
         note: t.note.clone(),
     }
@@ -101,7 +103,7 @@ pub async fn overview(State(st): State<AppState>, ctx: Ctx, Query(q): Query<Over
     let month = q.month.as_deref().and_then(parse_month).map(month_start).filter(|m| *m <= this_month).unwrap_or(this_month);
     let as_of = if month == this_month { today } else { month_end(month) };
 
-    let accounts = Account::visible(&mut conn).await?;
+    let (closed, accounts): (Vec<Account>, Vec<Account>) = Account::all(&mut conn).await?.into_iter().filter(|a| !a.hidden).partition(|a| a.closed_on.is_some());
     let cats = Category::all(&mut conn).await?;
     let total = |groups: &[&str]| accounts.iter().filter(|a| groups.contains(&a.group())).filter_map(|a| a.display_cents()).sum::<i64>();
     let cash = total(&["cash"]);
@@ -157,7 +159,7 @@ pub async fn overview(State(st): State<AppState>, ctx: Ctx, Query(q): Query<Over
         })
     };
 
-    let (net_worth, net_worth_since) = net_worth_series(&mut conn, &accounts, &invest_ids, today).await?;
+    let (net_worth, net_worth_since) = net_worth_series(&mut conn, &accounts, &closed, &invest_ids, today).await?;
     let upcoming = crate::recurring::upcoming(&mut conn, today).await?;
     let (recent, _) = Search::new(&Params::default()).rows(&mut conn).await?;
     let uncategorized = classifier::uncategorized_count(&mut conn).await?;
@@ -231,10 +233,10 @@ pub async fn transactions(State(st): State<AppState>, Query(p): Query<Params>) -
     .into_response())
 }
 
-/// Daily net worth for the last year. Investment accounts use their balance
-/// history; everything else is walked back from today's balance using the
-/// transactions posted since (balances keep the provider's sign).
-async fn net_worth_series(conn: &mut sqlx::PgConnection, accounts: &[Account], invest_ids: &[Uuid], today: NaiveDate) -> sqlx::Result<(Vec<(NaiveDate, i64)>, NaiveDate)> {
+/// Daily net worth for the last year. Investment accounts, and accounts kept by hand (a car, a house, a loan), use their
+/// balance history; everything else is walked back from today's balance using the transactions posted since (balances
+/// keep the provider's sign). A closed account counts until the day it closed.
+async fn net_worth_series(conn: &mut sqlx::PgConnection, accounts: &[Account], closed: &[Account], invest_ids: &[Uuid], today: NaiveDate) -> sqlx::Result<(Vec<(NaiveDate, i64)>, NaiveDate)> {
     // Only as far back as there's anything on record.
     let first: Option<NaiveDate> = sqlx::query_scalar(
         "SELECT least((SELECT min(posted_date) FROM transactions), (SELECT min(as_of_date) FROM balance_snapshots))",
@@ -242,7 +244,7 @@ async fn net_worth_series(conn: &mut sqlx::PgConnection, accounts: &[Account], i
     .fetch_one(&mut *conn)
     .await?;
     let mut start = first.unwrap_or(today).max(today - Duration::days(365)).min(today - Duration::days(1));
-    let other: Vec<&Account> = accounts.iter().filter(|a| !a.investment() && a.balance_cents.is_some()).collect();
+    let other: Vec<&Account> = accounts.iter().filter(|a| !a.investment() && !a.is_manual && a.balance_cents.is_some()).collect();
     let other_ids: Vec<Uuid> = other.iter().map(|a| a.id).collect();
     let now_other: i64 = other.iter().filter_map(|a| a.balance_cents).sum();
     // One old transaction in a small account doesn't make a year of history: start when most of the money has some.
@@ -253,7 +255,7 @@ async fn net_worth_series(conn: &mut sqlx::PgConnection, accounts: &[Account], i
         .into_iter()
         .collect();
     let known: Vec<(NaiveDate, i64)> =
-        other.iter().filter(|a| !a.is_manual).filter_map(|a| Some((*firsts.get(&a.id)?, a.balance_cents.unwrap_or(0).abs()))).collect();
+        other.iter().filter_map(|a| Some((*firsts.get(&a.id)?, a.balance_cents.unwrap_or(0).abs()))).collect();
     if let Some(d) = mostly_known_from(known) {
         start = start.max(d.min(today - Duration::days(1)));
     }
@@ -271,13 +273,33 @@ async fn net_worth_series(conn: &mut sqlx::PgConnection, accounts: &[Account], i
     let invest = performance::combine(&lists);
     let invest_now: i64 = accounts.iter().filter(|a| a.investment()).filter_map(|a| a.balance_cents).sum();
 
+    let mut single: Vec<(&Account, performance::Series, HashMap<NaiveDate, i64>)> = vec![];
+    for a in accounts.iter().filter(|a| a.is_manual && !a.investment()).chain(closed) {
+        let recorded = report::value_series(&mut *conn, &[a.id]).await?.remove(&a.id).unwrap_or_default();
+        // In an investment account buying something only moves money around, so its transactions say nothing about the total.
+        let moved: Vec<(NaiveDate, i64)> = if a.investment() {
+            vec![]
+        } else {
+            sqlx::query_as("SELECT posted_date, sum(amount_cents)::bigint FROM transactions WHERE account_id = $1 AND NOT pending GROUP BY 1").bind(a.id).fetch_all(&mut *conn).await?
+        };
+        single.push((a, recorded, moved.into_iter().collect()));
+    }
+    let mut singles: HashMap<NaiveDate, i64> = HashMap::new();
+    for (a, recorded, moved) in &single {
+        for (d, v) in recorded_balances(recorded, moved, a.investment(), start, today) {
+            if a.closed_on.is_none_or(|c| d < c) {
+                *singles.entry(d).or_default() += v;
+            }
+        }
+    }
+
     let mut out = vec![];
     let mut bal = now_other;
     let mut d = today;
     while d >= start {
         // Before the first snapshot, hold the earliest known value flat.
         let inv = performance::value_on(&invest, d).or_else(|| invest.first().map(|(_, v)| *v)).unwrap_or(invest_now);
-        out.push((d, bal + inv));
+        out.push((d, bal + inv + singles.get(&d).copied().unwrap_or(0)));
         bal -= flows.get(&d).copied().unwrap_or(0);
         d -= Duration::days(1);
     }
@@ -285,6 +307,32 @@ async fn net_worth_series(conn: &mut sqlx::PgConnection, accounts: &[Account], i
     let held: Vec<(NaiveDate, i64)> = series_by.values().filter_map(|s| Some((s.first()?.0, s.last()?.1.abs()))).collect();
     let since = mostly_known_from(held).map_or(start, |d| d.max(start));
     Ok((out, since))
+}
+
+/// One account's balance on each day, newest first, from the balances on record. Between two of them its transactions say
+/// what happened (working back from the later one); with none, the earlier one stands until the next. Before the first,
+/// an investment counts from when it's first seen and anything else is taken to have been worth the same.
+fn recorded_balances(recorded: &[(NaiveDate, i64)], moved: &HashMap<NaiveDate, i64>, investment: bool, start: NaiveDate, today: NaiveDate) -> Vec<(NaiveDate, i64)> {
+    let Some(&(first, opening)) = recorded.first() else { return vec![] };
+    let by_day: HashMap<NaiveDate, i64> = recorded.iter().copied().collect();
+    let mut out = vec![];
+    let mut later: Option<i64> = None;
+    let mut d = today;
+    while d >= start {
+        let v = match by_day.get(&d) {
+            Some(v) => *v,
+            None => match later {
+                Some(l) if !moved.is_empty() => l,
+                _ if d < first => if investment { 0 } else { opening },
+                _ => performance::value_on(recorded, d).unwrap_or(opening),
+            },
+        };
+        out.push((d, v));
+        // The end of the day before, once something later is on record to work back from.
+        later = (later.is_some() || by_day.contains_key(&d)).then(|| v - moved.get(&d).copied().unwrap_or(0));
+        d -= Duration::days(1);
+    }
+    out
 }
 
 /// The day by which accounts holding at least half the money have records: (first day on record, balance) of each.
@@ -296,4 +344,24 @@ fn mostly_known_from(mut accounts: Vec<(NaiveDate, i64)>) -> Option<NaiveDate> {
         have += cents;
         have * 2 >= total
     }).map(|(d, _)| d)
+}
+
+#[cfg(test)]
+mod net_worth_tests {
+    use super::*;
+    fn d(day: u32) -> NaiveDate {
+        NaiveDate::from_ymd_opt(2026, 12, day).unwrap()
+    }
+    #[test]
+    fn recorded_balances_hold_until_the_next_one_or_follow_the_transactions() {
+        let at = |list: &[(NaiveDate, i64)], day| list.iter().find(|(x, _)| *x == d(day)).unwrap().1;
+        // A car: worth 20,000 until it's written down on the 10th.
+        let car = recorded_balances(&[(d(5), 2_000_000), (d(10), 1_800_000)], &HashMap::new(), false, d(1), d(12));
+        assert_eq!([at(&car, 1), at(&car, 5), at(&car, 9), at(&car, 10), at(&car, 12)], [2_000_000, 2_000_000, 2_000_000, 1_800_000, 1_800_000]);
+        // With transactions, the days between and before are worked back from the later balance.
+        let moved = HashMap::from([(d(8), -5_000), (d(3), 1_000)]);
+        let cash = recorded_balances(&[(d(5), 20_000), (d(10), 15_000)], &moved, false, d(1), d(12));
+        assert_eq!([at(&cash, 2), at(&cash, 3), at(&cash, 7), at(&cash, 8), at(&cash, 12)], [19_000, 20_000, 20_000, 15_000, 15_000]);
+        assert_eq!(at(&recorded_balances(&[(d(5), 700)], &HashMap::new(), true, d(1), d(12)), 4), 0);
+    }
 }

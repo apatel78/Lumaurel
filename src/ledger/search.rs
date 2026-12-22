@@ -159,11 +159,16 @@ impl Search {
     }
 
     pub async fn totals(&self, db: &mut PgConnection) -> sqlx::Result<Totals> {
+        // Looking at one category, a split counts only for its lines there.
+        let split_in = self.category.as_deref().and_then(|c| c.parse::<i64>().ok());
         let mut b = QueryBuilder::new(
-            "SELECT count(*), coalesce(sum(greatest(t.amount_cents, 0)), 0)::bigint, coalesce(sum(least(t.amount_cents, 0)), 0)::bigint
+            "SELECT count(*), coalesce(sum(greatest(x.cents, 0)), 0)::bigint, coalesce(sum(least(x.cents, 0)), 0)::bigint
              FROM transactions t JOIN accounts a ON a.id = t.account_id
-             LEFT JOIN payee_aliases al ON al.payee_normalized = t.payee_normalized LEFT JOIN trips tr ON tr.id = t.trip_id",
+             LEFT JOIN payee_aliases al ON al.payee_normalized = t.payee_normalized LEFT JOIN trips tr ON tr.id = t.trip_id
+             CROSS JOIN LATERAL (SELECT coalesce((SELECT sum(s.amount_cents) FROM transaction_splits s
+                                                  WHERE s.transaction_id = t.id AND s.category_id = ",
         );
+        b.push_bind(split_in).push("), t.amount_cents) AS cents) x");
         self.where_clause(&mut b);
         let (count, inflow, outflow): (i64, i64, i64) = b.build_query_as().fetch_one(db).await?;
         Ok(Totals { count, inflow, outflow })

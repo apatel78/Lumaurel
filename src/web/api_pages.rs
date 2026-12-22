@@ -180,6 +180,40 @@ pub async fn income(State(st): State<AppState>, ctx: Ctx, Query(q): Query<MonthQ
     .into_response())
 }
 
+#[derive(Deserialize, Default)]
+pub struct YearQuery {
+    year: Option<i32>,
+}
+
+/// GET /api/v1/income/year?year=2026: a calendar year's income by month, category and payer, for taxes.
+pub async fn income_year(State(st): State<AppState>, ctx: Ctx, Query(q): Query<YearQuery>) -> Res {
+    let mut conn = st.db.acquire().await?;
+    let years = sources::years(&mut conn).await?;
+    let year = q.year.filter(|y| years.contains(y)).or(years.first().copied()).unwrap_or(ctx.today.year());
+    let (Some(jan), Some(dec)) = (NaiveDate::from_ymd_opt(year, 1, 1), NaiveDate::from_ymd_opt(year, 12, 1)) else { return Err(AppError::NotFound) };
+    let months = sources::monthly(&mut conn, dec, 12).await?;
+    let lines = sources::by_payer(&mut conn, jan, month_end(dec)).await?;
+    // Pay from before the first bank transaction isn't here, which matters on a tax return.
+    let since: Option<NaiveDate> = sqlx::query_scalar(
+        "SELECT min(t.posted_date) FROM transactions t JOIN accounts a ON a.id = t.account_id
+         WHERE NOT a.hidden AND a.account_type IN ('checking', 'savings', 'hysa')",
+    )
+    .fetch_one(&mut *conn)
+    .await?;
+    Ok(Json(json!({
+        "year": year,
+        "years": years,
+        // The year under way isn't a full one yet.
+        "through": if year == ctx.today.year() { Some(ctx.today) } else { None },
+        "bank_history_from": since,
+        "total_cents": months.iter().map(|m| m.total).sum::<i64>(),
+        "months": months.iter().map(|m| json!([m.month, m.total])).collect::<Vec<_>>(),
+        "lines": lines.into_iter().map(|l| json!({ "payee": l.payee, "name": l.name.unwrap_or_else(|| payees::display(&l.payee)), "category_id": l.category_id,
+            "total_cents": l.cents, "count": l.count })).collect::<Vec<_>>(),
+    }))
+    .into_response())
+}
+
 /// GET /api/v1/income/{category_id}?month=YYYY-MM: one income category, shaped like a spending one.
 pub async fn income_category(State(st): State<AppState>, ctx: Ctx, Path(id): Path<i64>, Query(q): Query<MonthQuery>) -> Res {
     let mut conn = st.db.acquire().await?;
@@ -205,7 +239,7 @@ pub async fn income_category(State(st): State<AppState>, ctx: Ctx, Path(id): Pat
         "spent_cents": trend.last().map(|t| t.1).unwrap_or(0),
         "limit_cents": null,
         "trend": series(&trend),
-        "merchants": payers.into_iter().map(|(payee, cents, count)| json!({ "name": payees::display(&payee), "payee": payee, "spent_cents": cents, "count": count })).collect::<Vec<_>>(),
+        "merchants": payers.into_iter().map(|(payee, name, cents, count)| json!({ "name": name.unwrap_or_else(|| payees::display(&payee)), "payee": payee, "spent_cents": cents, "count": count })).collect::<Vec<_>>(),
         "rows": rows,
         "more": more,
     }))
@@ -271,7 +305,9 @@ async fn invest_page(st: &AppState, ctx: &Ctx, q: &InvestQuery, hsa: bool) -> Re
         let total: i64 = series_by.values().map(|s| performance::value_on(s, today).unwrap_or(0)).sum();
         let invested: i64 = holdings.iter().filter(|h| h.security_type != "cash").map(|h| h.value_cents).sum();
         let jan1 = NaiveDate::from_ymd_opt(today.year(), 1, 1).unwrap_or(today);
-        let ytd: Vec<i64> = group.flows.iter().filter(|(d, _)| *d >= jan1).map(|(_, c)| *c).collect();
+        // Real deposits this year, whatever period the chart shows.
+        let moved = report::contributions(&mut conn, &ids).await?;
+        let ytd: Vec<i64> = moved.values().flatten().filter(|(d, _)| *d >= jan1 && *d <= today).map(|(_, c)| *c).collect();
         body["hsa"] = json!({ "total_cents": total, "invested_cents": invested, "cash_cents": total - invested, "year": today.year(),
                               "deposits_ytd_cents": ytd.iter().filter(|c| **c > 0).sum::<i64>(), "withdrawals_ytd_cents": -ytd.iter().filter(|c| **c < 0).sum::<i64>() });
     }
@@ -279,7 +315,7 @@ async fn invest_page(st: &AppState, ctx: &Ctx, q: &InvestQuery, hsa: bool) -> Re
 }
 
 fn group_clone(g: &report::Group) -> report::Group {
-    report::Group { perf: g.perf.clone(), per_account: g.per_account.clone(), chart: g.chart.clone(), flows: g.flows.clone() }
+    report::Group { perf: g.perf.clone(), per_account: g.per_account.clone(), chart: g.chart.clone() }
 }
 
 pub async fn investments(State(st): State<AppState>, ctx: Ctx, Query(q): Query<InvestQuery>) -> Res {
@@ -360,7 +396,7 @@ fn account_json(a: &Account, now: chrono::DateTime<chrono::Utc>) -> Value {
         "balance_date": a.balance_date, "is_manual": a.is_manual, "hidden": a.hidden, "include_in_spending": a.include_in_spending,
         "stale": a.stale(now), "last_new_data_at": a.last_new_data_at,
         "source": a.provider.as_deref().map(models::provider_label).unwrap_or(if a.is_manual { "Manual" } else { "Disconnected" }),
-        "duplicate_of": a.duplicate_of,
+        "duplicate_of": a.duplicate_of, "closed_on": a.closed_on,
     })
 }
 
@@ -419,7 +455,7 @@ pub async fn accounts(State(st): State<AppState>, ctx: Ctx) -> Res {
     let groups: Vec<Value> = GROUP_ORDER
         .iter()
         .filter_map(|g| {
-            let list: Vec<&Account> = all.iter().filter(|a| !a.hidden && a.group() == *g).collect();
+            let list: Vec<&Account> = all.iter().filter(|a| !a.hidden && a.closed_on.is_none() && a.group() == *g).collect();
             (!list.is_empty()).then(|| {
                 json!({ "key": g, "label": models::group_label(g), "total_cents": list.iter().filter_map(|a| a.display_cents()).sum::<i64>(),
                         "accounts": list.iter().map(|a| with_spark(a)).collect::<Vec<_>>() })
@@ -448,6 +484,7 @@ pub async fn accounts(State(st): State<AppState>, ctx: Ctx) -> Res {
     Ok(Json(json!({
         "groups": groups,
         "hidden": all.iter().filter(|a| a.hidden && a.duplicate_of.is_none()).map(|a| account_json(a, now)).collect::<Vec<_>>(),
+        "closed": all.iter().filter(|a| !a.hidden && a.closed_on.is_some()).map(|a| account_json(a, now)).collect::<Vec<_>>(),
         // Second copies of an account (the same account through two sources), each with the copy that counts.
         "duplicates": all.iter().filter_map(|a| {
             let kept = all.iter().find(|k| Some(k.id) == a.duplicate_of)?;
@@ -477,6 +514,8 @@ pub async fn account(State(st): State<AppState>, ctx: Ctx, Path(id): Path<Uuid>,
     .await?;
     // Syncs only know today's balance, so the days before the first sync are worked out from the transactions
     // (up to a year back): each day's balance is the first known one with the later transactions taken back off.
+    // The ones on record, to change or delete (yours only: a bank's come back with the next sync).
+    let recorded: Vec<(NaiveDate, i64)> = if a.is_manual { rows.iter().rev().map(|(d, c)| (*d, display_balance(&a.account_type, *c))).collect() } else { vec![] };
     let mut raw = rows;
     let mut estimated_until: Option<NaiveDate> = None;
     // Not for investment accounts: buying something there only moves money between cash and the holding, so the
@@ -530,6 +569,7 @@ pub async fn account(State(st): State<AppState>, ctx: Ctx, Path(id): Path<Uuid>,
         "holdings": holdings.iter().map(holding_json).collect::<Vec<_>>(),
         "account": account_json(&a, chrono::Utc::now()),
         "history": series(&history),
+        "balances": series(&recorded),
         "txn_count": txn_count,
         "oldest": oldest,
         "recent": recent.iter().map(txn_json).collect::<Vec<_>>(),

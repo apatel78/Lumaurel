@@ -58,6 +58,24 @@ pub fn modified_dietz(start: NaiveDate, finish: NaiveDate, start_value: i64, end
     }
 }
 
+/// The return of a group some accounts joined partway through. Weighing an opening balance like a deposit made late in
+/// the period would divide the gain by next to nothing, so the period is cut at each opening, with that account's money
+/// counted from then on, and the pieces are compounded. `openings` are (day, first balance), already in `series`.
+pub fn linked_return(start: NaiveDate, finish: NaiveDate, series: &[(NaiveDate, i64)], flows: &[(NaiveDate, i64)], openings: &[(NaiveDate, i64)]) -> Option<f64> {
+    let mut cuts: Vec<NaiveDate> = openings.iter().map(|(d, _)| *d).filter(|d| *d > start && *d < finish).chain([start, finish]).collect();
+    cuts.sort();
+    cuts.dedup();
+    let mut growth: Option<f64> = None;
+    for w in cuts.windows(2) {
+        let opened: i64 = openings.iter().filter(|(d, _)| *d == w[1]).map(|(_, v)| v).sum();
+        let end = value_on(series, w[1]).unwrap_or(0) - opened;
+        if let Some(r) = modified_dietz(w[0], w[1], value_on(series, w[0]).unwrap_or(0), end, flows).return_rate {
+            growth = Some(growth.unwrap_or(1.0) * (1.0 + r));
+        }
+    }
+    growth.map(|g| g - 1.0)
+}
+
 /// The start date for a preset period ending at finish. "1D" is the change
 /// since the previous snapshot date, since SimpleFIN refreshes once a day.
 pub fn period_start(key: &str, finish: NaiveDate, first_date: Option<NaiveDate>, previous: Option<NaiveDate>, custom_from: Option<NaiveDate>) -> NaiveDate {
@@ -114,6 +132,16 @@ mod tests {
         let r = p.return_rate.unwrap();
         assert!((r - 10_000.0 / 125_000.0).abs() < 1e-9, "{r}");
         assert_eq!(modified_dietz(d("2026-01-01"), d("2026-01-31"), 0, 0, &[]).return_rate, None);
+    }
+
+    #[test]
+    fn an_account_that_joins_late_does_not_inflate_the_return() {
+        // $1,000 all year; $10,000 joins three days before the end and gains $100: 100 / 11,000.
+        let series = vec![(d("2025-01-01"), 100_000), (d("2025-12-29"), 1_100_000), (d("2026-01-01"), 1_110_000)];
+        let r = linked_return(d("2025-01-01"), d("2026-01-01"), &series, &[], &[(d("2025-12-29"), 1_000_000)]).unwrap();
+        assert!((r - 10_000.0 / 1_100_000.0).abs() < 1e-9, "{r}");
+        // Nothing joined: the plain figure.
+        assert_eq!(linked_return(d("2025-01-01"), d("2025-12-28"), &series, &[], &[]), Some(0.0));
     }
 
     #[test]

@@ -79,6 +79,8 @@ pub struct Context {
     pub regexes: HashMap<i64, Option<Regex>>,
     pub memory: HashMap<String, i64>,
     pub income_sources: HashMap<String, i64>,
+    /// The category a rule that just changed used to give: transactions still in it are open to merchant memory.
+    pub released: Option<i64>,
 }
 
 impl Context {
@@ -92,7 +94,7 @@ impl Context {
         let category_id_by_key = categories.values().filter(|c| !c.archived).filter_map(|c| c.key.clone().map(|k| (k, c.id))).collect();
         rules.sort_by_key(|r| (r.priority, r.id));
         let regexes = rules.iter().filter(|r| r.match_ == "regex").map(|r| (r.id, compile(&r.pattern))).collect();
-        Context { categories, category_id_by_key, rules, regexes, memory, income_sources }
+        Context { categories, category_id_by_key, rules, regexes, memory, income_sources, released: None }
     }
 }
 
@@ -241,6 +243,13 @@ pub fn derive_kind(cat: Option<&CategoryInfo>, amount_cents: i64, account_type: 
     if is_in(&INVEST, account_type) && (account_type != "hsa" || amount_cents > 0 || defaults::SECURITY.is_match(&description.to_uppercase()) || defaults::TRADE.is_match(&description.to_uppercase())) {
         return "investment".into();
     }
+    // Nor is a refund, or money from an account of yours that isn't linked.
+    if amount_cents > 0
+        && is_in(&CASH, account_type)
+        && let Some(kind) = defaults::not_income(&description.to_uppercase())
+    {
+        return kind.into();
+    }
     if amount_cents > 0 { "income" } else { "expense" }.into()
 }
 
@@ -251,8 +260,12 @@ pub fn categorize(t: &Txn, ctx: &Context) -> Pick {
             return Pick { category_id: Some(r.set_category_id), via: "rule", rule_id: Some(r.id) };
         }
     }
+    // Merchant memory sorts what has no category yet. It never moves what's already sorted: changing one
+    // purchase's category says nothing about the others.
+    let sorted = t.category_id.filter(|&c| Some(c) != ctx.released && ctx.categories.get(&c).is_some_and(|c| !c.archived && c.kind != "transfer"));
     if let Some(&remembered) = ctx.memory.get(&t.payee_normalized)
         && ctx.usable(remembered) {
+            let remembered = sorted.unwrap_or(remembered);
             return Pick { category_id: Some(remembered), via: "memory", rule_id: None };
         }
     if let Some(&source) = ctx.income_sources.get(&t.payee_normalized)
@@ -356,6 +369,14 @@ mod tests {
         assert_eq!(kind(-4_000, "hsa", "CVS PHARMACY"), "expense");
         assert_eq!(kind(4_299, "loan", "09/19/2033"), "transfer");
         assert_eq!(kind(300_000, "savings", "Acme Payroll"), "income");
+        assert_eq!(kind(4_250, "checking", "Target Refund"), "refund");
+        assert_eq!(kind(4_250, "checking", "POS RETURN CORNER SHOP"), "refund");
+        assert_eq!(kind(50_000, "checking", "Transfer from Ally Savings"), "transfer");
+        assert_eq!(kind(50_000, "savings", "ONLINE TRANSFER REF 123"), "transfer");
+        assert_eq!(kind(50_000, "checking", "TRANSFER FROM XXXX1234"), "transfer");
+        for pay in ["Transfer from Acme LLC", "Zelle transfer from checking 12", "IRS TREAS 310 TAX REFUND", "Mobile deposit"] {
+            assert_eq!(kind(50_000, "checking", pay), "income", "{pay}");
+        }
         assert_eq!(kind(50_000, "credit_card", "AUTOMATIC PAYMENT - THANK"), "transfer");
         assert_eq!(kind(3_000, "credit_card", "CAPITAL ONE AUTOPAY PYMT"), "transfer");
         assert_eq!(kind(20_000, "credit_card", "AMAZON MKTPLACE PMTS"), "refund");
