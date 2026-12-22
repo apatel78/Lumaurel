@@ -271,6 +271,13 @@ pub async fn mark_duplicate(State(st): State<AppState>, ctx: Ctx, Form(f): Form<
     })
 }
 
+/// POST /accounts/duplicate/different: two that look alike aren't the same, so don't ask again.
+pub async fn different_accounts(State(st): State<AppState>, ctx: Ctx, Form(f): Form<DuplicateForm>) -> Res {
+    let mut conn = st.db.acquire().await?;
+    crate::sync::dedupe::not_same(&mut conn, f.keep, f.duplicate).await?;
+    Ok(ctx.redirect_notice("/accounts", "Kept as two accounts"))
+}
+
 /// POST /accounts/{id}/duplicate/separate: they're different accounts after all.
 pub async fn not_a_duplicate(State(st): State<AppState>, ctx: Ctx, Path(id): Path<Uuid>) -> Res {
     let mut conn = st.db.acquire().await?;

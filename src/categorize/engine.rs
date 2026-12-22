@@ -81,6 +81,18 @@ pub struct Context {
     pub income_sources: HashMap<String, i64>,
     /// The category a rule that just changed used to give: transactions still in it are open to merchant memory.
     pub released: Option<i64>,
+    /// Your cards, savings and investment accounts: money sent to one before its own history starts has no other half to
+    /// pair with, but it's still yours.
+    pub own: Vec<OwnAccount>,
+}
+
+#[derive(Clone, Debug)]
+pub struct OwnAccount {
+    pub id: Uuid,
+    pub institution: String,
+    pub card: bool,
+    /// Its oldest transaction.
+    pub since: NaiveDate,
 }
 
 impl Context {
@@ -94,7 +106,7 @@ impl Context {
         let category_id_by_key = categories.values().filter(|c| !c.archived).filter_map(|c| c.key.clone().map(|k| (k, c.id))).collect();
         rules.sort_by_key(|r| (r.priority, r.id));
         let regexes = rules.iter().filter(|r| r.match_ == "regex").map(|r| (r.id, compile(&r.pattern))).collect();
-        Context { categories, category_id_by_key, rules, regexes, memory, income_sources, released: None }
+        Context { categories, category_id_by_key, rules, regexes, memory, income_sources, released: None, own: vec![] }
     }
 }
 
@@ -253,6 +265,22 @@ pub fn derive_kind(cat: Option<&CategoryInfo>, amount_cents: i64, account_type: 
     if amount_cents > 0 { "income" } else { "expense" }.into()
 }
 
+/// Money out of a bank account to a card, savings or investment account of yours, from before that account's history starts.
+fn sent_to_own(t: &Txn, ctx: &Context) -> bool {
+    if t.amount_cents >= 0 || !is_in(&CASH, &t.account_type) {
+        return false;
+    }
+    let text = t.description_raw.to_uppercase();
+    let (to_card, moved) = (defaults::TO_A_CARD.is_match(&text), defaults::MOVED.is_match(&text));
+    (to_card || moved)
+        && ctx.own.iter().any(|o| {
+            o.id != t.account_id
+                && t.posted_date < o.since + chrono::Duration::days(TRANSFER_WINDOW_DAYS)
+                && (if o.card { to_card } else { moved && !to_card })
+                && crate::sync::dedupe::names_institution(&text, &o.institution)
+        })
+}
+
 /// The category for one transaction that is not a transfer and not locked.
 pub fn categorize(t: &Txn, ctx: &Context) -> Pick {
     for r in &ctx.rules {
@@ -292,6 +320,7 @@ pub fn categorize(t: &Txn, ctx: &Context) -> Pick {
     }
     // Card refunds keep the merchant's expense category.
     let key = key.or_else(|| defaults::keyword_category(&text));
+    let key = key.or_else(|| sent_to_own(t, ctx).then_some("transfer"));
     match key.and_then(|k| ctx.category_id_by_key.get(k)) {
         Some(&id) => Pick { category_id: Some(id), via: "default", rule_id: None },
         None => Pick { category_id: None, via: "none", rule_id: None },
@@ -424,6 +453,22 @@ mod tests {
         assert_eq!(out[&coffee.id].kind, "expense");
         assert_eq!(out[&wage.id].category_id, Some(3));
         assert_eq!(out[&wage.id].kind, "income");
+    }
+
+    #[test]
+    fn money_sent_to_your_own_account_before_its_history_starts_is_a_transfer() {
+        let mut ctx = Context::new(cats(), vec![], HashMap::new(), HashMap::new());
+        let own = |n: u128, institution: &str, card: bool, day: u32| OwnAccount { id: Uuid::from_u128(n), institution: institution.into(), card, since: NaiveDate::from_ymd_opt(2026, 10, day).unwrap() };
+        ctx.own = vec![own(2, "Discover", true, 20), own(3, "Wealthfront", false, 20), own(4, "First Bank", false, 20)];
+        let kind = |cents: i64, day: u32, desc: &str| {
+            let t = txn(1, "checking", cents, day, desc);
+            classify_batch(std::slice::from_ref(&t), &ctx, &mut Uuid::new_v4)[&t.id].kind.clone()
+        };
+        assert_eq!(kind(-50_000, 5, "DISCOVER CREDIT CRD AUTOPAY"), "transfer");
+        assert_eq!(kind(-50_000, 5, "WEALTHFRONT EDI TRANSFER"), "transfer");
+        assert_eq!(kind(-50_000, 5, "CITI CREDIT CRD AUTOPAY"), "expense", "a card that isn't linked is the only record of that spending");
+        assert_eq!(kind(-50_000, 28, "DISCOVER CREDIT CRD AUTOPAY"), "expense", "the card's own history would show it");
+        assert_eq!(kind(-50_000, 5, "FIRST AVENUE TRANSFER"), "expense");
     }
 
     #[test]

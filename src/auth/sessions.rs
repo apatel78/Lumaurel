@@ -3,6 +3,7 @@
 
 use chrono::{DateTime, Duration, Utc};
 use sqlx::PgConnection;
+use uuid::Uuid;
 
 use super::policy::{self, SessionState};
 use super::tokens;
@@ -18,6 +19,8 @@ pub struct Session {
     pub trusted: bool,
     /// Demo mode is locked on for this session until a passkey is used.
     pub demo_locked: bool,
+    /// The passkey it was opened with (unknown for older sessions, and none for a recovery session).
+    pub passkey_id: Option<Uuid>,
 }
 
 /// How long a restricted session lasts.
@@ -32,12 +35,12 @@ pub fn id_for(key: &[u8], token: &str) -> String {
 }
 
 /// Starts a session and returns its cookie token. Recovery (restricted) sessions are never trusted.
-pub async fn start(db: &mut PgConnection, key: &[u8], user_agent: Option<&str>, restricted: bool, trusted: bool) -> sqlx::Result<String> {
+pub async fn start(db: &mut PgConnection, key: &[u8], user_agent: Option<&str>, restricted: bool, trusted: bool, passkey: Option<Uuid>) -> sqlx::Result<String> {
     let trusted = trusted && !restricted;
     let token = tokens::random(32);
     let now = Utc::now();
     let ua: Option<String> = user_agent.map(|u| u.chars().take(300).collect()).filter(|u: &String| !u.is_empty());
-    sqlx::query("INSERT INTO owner_sessions (id, created_at, last_seen_at, expires_at, user_agent, restricted, trusted) VALUES ($1, $2, $2, $3, $4, $5, $6)")
+    sqlx::query("INSERT INTO owner_sessions (id, created_at, last_seen_at, expires_at, user_agent, restricted, trusted, passkey_id) VALUES ($1, $2, $2, $3, $4, $5, $6, $7)")
         .bind(id_for(key, &token))
         .bind(now)
         // A restricted session (recovery code or one-time link) only exists to add a passkey,
@@ -46,6 +49,7 @@ pub async fn start(db: &mut PgConnection, key: &[u8], user_agent: Option<&str>, 
         .bind(ua)
         .bind(restricted)
         .bind(trusted)
+        .bind(passkey)
         .execute(&mut *db)
         .await?;
     // Opportunistic cleanup of dead sessions.
@@ -65,7 +69,7 @@ pub async fn from_token(db: &mut PgConnection, key: &[u8], token: &str) -> sqlx:
     }
     let id = id_for(key, token);
     let s: Option<Session> =
-        sqlx::query_as("SELECT id, created_at, last_seen_at, expires_at, user_agent, restricted, trusted, demo_locked FROM owner_sessions WHERE id = $1")
+        sqlx::query_as("SELECT id, created_at, last_seen_at, expires_at, user_agent, restricted, trusted, demo_locked, passkey_id FROM owner_sessions WHERE id = $1")
             .bind(&id)
             .fetch_optional(&mut *db)
             .await?;
@@ -90,7 +94,7 @@ pub async fn end_token(db: &mut PgConnection, key: &[u8], token: &str) -> sqlx::
 }
 
 pub async fn all(db: &mut PgConnection) -> sqlx::Result<Vec<Session>> {
-    sqlx::query_as("SELECT id, created_at, last_seen_at, expires_at, user_agent, restricted, trusted, demo_locked FROM owner_sessions ORDER BY last_seen_at DESC")
+    sqlx::query_as("SELECT id, created_at, last_seen_at, expires_at, user_agent, restricted, trusted, demo_locked, passkey_id FROM owner_sessions ORDER BY last_seen_at DESC")
         .fetch_all(db)
         .await
 }

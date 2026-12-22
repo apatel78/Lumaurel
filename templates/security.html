@@ -7,7 +7,7 @@
     <h2>Your new recovery codes</h2>
     <p class="muted">The old ones no longer work. Save these in your password manager; they won't be shown again.</p>
     <ul class="codes">{% for c in codes %}<li>{{ c }}</li>{% endfor %}</ul>
-    <div><button class="btn" data-copy="{{ codes.join("\n") }}">Copy codes</button></div>
+    <div class="row"><button class="btn" data-copy="{{ codes.join("\n") }}">Copy codes</button><a href="/settings/security?saved=1" class="btn primary">I saved them</a></div>
   </section>
 {% endif %}
 
@@ -30,7 +30,7 @@
             </form>
           </details>
         </div>
-        <form method="post" action="/settings/security/passkeys/{{ pk.id }}/remove" class="inline" data-confirm="Remove the passkey &quot;{{ pk.label }}&quot;?">
+        <form method="post" action="/settings/security/passkeys/{{ pk.id }}/remove" class="inline" data-confirm="Remove the passkey &quot;{{ pk.label }}&quot;? Anything signed in with it is signed out.">
           <button class="btn small danger"{% if passkeys.len() <= 1 %} disabled title="You need at least one passkey to sign in"{% endif %}>Remove</button>
         </form>
       </li>

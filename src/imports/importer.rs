@@ -129,18 +129,18 @@ pub fn table(csv: &str) -> Result<Table, ImportError> {
     if csv.chars().take(4000).any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t')) {
         return failed("That isn't a CSV file");
     }
-    let rows = csv_file::parse(csv);
+    let rows = csv_file::parse_lines(csv);
     if rows.len() < 2 {
         return failed("The file has no data rows");
     }
     // Bank exports have a dozen or so columns; huge headers or row counts are malformed or hostile.
-    if rows[0].len() > MAX_COLUMNS {
+    if rows[0].1.len() > MAX_COLUMNS {
         return failed(format!("The file has more than {MAX_COLUMNS} columns"));
     }
     if rows.len() > MAX_ROWS + 1 {
         return failed(format!("The file has more than {MAX_ROWS} rows; split it into smaller files"));
     }
-    Ok(csv_file::split_header(rows))
+    Ok(csv_file::split_numbered(rows))
 }
 
 /// Text of an uploaded file: UTF-8, or Windows-1252 as banks often send.
@@ -168,6 +168,11 @@ fn cp1252(b: u8) -> char {
         '™', 'š', '›', 'œ', '\u{9d}', 'ž', 'Ÿ',
     ];
     if (0x80..0xa0).contains(&b) { HIGH[(b - 0x80) as usize] } else { b as char }
+}
+
+/// Rows counted as the file's own lines, titles and blank lines included.
+fn in_file(t: &Table, errors: Vec<rows::RowError>) -> Vec<rows::RowError> {
+    errors.into_iter().map(|e| rows::RowError { row: t.lines.get(e.row - 2).copied().unwrap_or(e.row), message: e.message }).collect()
 }
 
 fn what(given: bool, saved: bool) -> &'static str {
@@ -218,14 +223,33 @@ const FILE_PAYMENTS: &str = "Check they're filed under Transfers so the money is
 
 /// Worth knowing after the import too, but no reason to stop it (unlike signs or dates read the wrong way).
 pub fn only_a_note(warning: &str) -> bool {
-    warning.ends_with(FILE_PAYMENTS)
+    warning.ends_with(FILE_PAYMENTS) || warning.ends_with(NEWEST_ONLY) || warning.ends_with(BY_HAND_TOO) || warning.ends_with(NO_CONVERSION)
+}
+
+const NEWEST_ONLY: &str = "Only the newest are used";
+const BY_HAND_TOO: &str = "Delete the ones you typed so they don't count twice";
+const NO_CONVERSION: &str = "They're shown as dollars, without converting";
+
+/// Things about the whole file, whatever it lists.
+fn file_warnings(t: &Table) -> Vec<String> {
+    let mut out = vec![];
+    let n = rows::accounts_in(&t.header, &t.data);
+    if n > 1 {
+        out.push(format!("This file covers {n} accounts, and all of it would go into this one. Split it by account first"));
+    }
+    let foreign = |c: &str| c.contains(['€', '£']) || matches!(c.trim(), "EUR" | "GBP" | "CHF" | "CAD");
+    if t.header.iter().chain(t.data.iter().take(50).flatten()).any(|c| foreign(c)) {
+        out.push(format!("These amounts look like another currency. {NO_CONVERSION}"));
+    }
+    out
 }
 
 fn warnings(account_type: &str, t: &Table, m: &mappings::TxnMapping, txns: &[Txn], first_time: bool) -> Vec<String> {
     let mut out = vec![];
     let card = account_type == "credit_card";
     if card && txns.len() > 1 && mostly_money_in(txns) {
-        out.push("Most amounts are money in. If these are purchases, tick \"Money spent shows as positive\"".into());
+        let tick = if m.negate { "untick" } else { "tick" };
+        out.push(format!("Most amounts are money in. If these are purchases, {tick} \"Money spent shows as positive\""));
     }
     let column = m.date.as_ref().and_then(|col| t.header.iter().position(|h| h == col));
     if let (true, Some(at), "MDY" | "DMY") = (first_time, column, m.date_order.as_str()) {
@@ -367,6 +391,8 @@ pub async fn undo(db: &PgPool, cfg: &Config, import_id: i64) -> Result<u64, Impo
                 .await?,
         };
     }
+    // Combined with a bank's copy: what that one has too comes back from it.
+    crate::sync::dedupe::merge(&mut tx).await?;
     income::sources::refresh(&mut tx, cfg.today()).await?;
     tx.commit().await?;
     Ok(removed)
@@ -421,6 +447,7 @@ pub async fn run(db: &PgPool, cfg: &Config, req: Request) -> Result<ImportResult
             return failed(format!("Some dates only work as {name}. Set “How dates are written” to {name}"));
         }
         let parsed = rows::to_txns(&t.header, &t.data, &m).map_err(ImportError::Failed)?;
+        let parsed = rows::ParsedTxns { errors: in_file(&t, parsed.errors), ..parsed };
         result.errors = parsed.errors.iter().map(|e| RowErrorOut { row: e.row, message: e.message.clone() }).collect();
         if let (Some(first), Some(last)) = (parsed.first, parsed.last) {
             result.range = Some(RangeOut { first, last });
@@ -434,17 +461,29 @@ pub async fn run(db: &PgPool, cfg: &Config, req: Request) -> Result<ImportResult
         if parsed.txns.is_empty() {
             return failed(first_errors("No rows could be read", &parsed.errors));
         }
-        result.warnings = warnings(&account.account_type, &t, &m, &parsed.txns, first_time);
+        result.warnings = file_warnings(&t);
+        result.warnings.extend(warnings(&account.account_type, &t, &m, &parsed.txns, first_time));
         if let Some(w) = opposite_sign_warning(&mut tx, account.id, &parsed.txns).await? {
             result.warnings.push(w);
         }
         // A preview does the whole import and then throws it away, so its numbers are real.
         let (first, last) = (parsed.first.unwrap(), parsed.last.unwrap());
         let before: std::collections::HashSet<Uuid> = ids_of(&mut tx, account.id).await?.into_iter().collect();
-        let r = txn_ingest::ingest(&mut tx, account.id, "csv", &parsed.txns, first, last, today, now).await?;
+        let r = txn_ingest::ingest(&mut tx, account.id, "csv", &parsed.txns, first, last, false, today, now).await?;
         result.added = r.added;
         result.updated = r.updated;
         result.unchanged = parsed.txns.len() as i64 - r.added - r.updated;
+        let typed: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM transactions t WHERE t.account_id = $1 AND t.source = 'manual' AND EXISTS (SELECT 1 FROM transactions f
+               WHERE f.account_id = $1 AND f.source = 'csv' AND f.source_txn_id = ANY($2) AND f.amount_cents = t.amount_cents AND abs(f.posted_date - t.posted_date) <= 2)",
+        )
+        .bind(account.id)
+        .bind(parsed.txns.iter().map(|x| x.source_txn_id.as_str()).collect::<Vec<_>>())
+        .fetch_one(&mut *tx)
+        .await?;
+        if typed > 0 {
+            result.warnings.push(format!("{typed} you typed in {} also in this file. {BY_HAND_TOO}", if typed == 1 { "is" } else { "are" }));
+        }
         let mut previous = None;
         let mut balance_changed = false;
         if let Some((d, c)) = bal {
@@ -495,6 +534,11 @@ pub async fn run(db: &PgPool, cfg: &Config, req: Request) -> Result<ImportResult
         }
         mapping_json = serde_json::to_value(&m).unwrap();
         let parsed = rows::to_holdings(&t.header, &t.data, &m).map_err(ImportError::Failed)?;
+        let parsed = rows::ParsedHoldings { errors: in_file(&t, parsed.errors), ..parsed };
+        result.warnings = file_warnings(&t);
+        if let Some((day, days)) = parsed.newest_of {
+            result.warnings.push(format!("This file has positions from {days} days, the latest {}. {NEWEST_ONLY}", day.format("%b %-d, %Y")));
+        }
         result.errors = parsed.errors.iter().map(|e| RowErrorOut { row: e.row, message: e.message.clone() }).collect();
         result.holdings = parsed.holdings.len();
         if parsed.holdings.is_empty() {

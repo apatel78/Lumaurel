@@ -7,7 +7,7 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use chrono::{Duration, Utc};
 use serde_json::Value;
-use sqlx::PgConnection;
+use sqlx::{Connection, PgConnection};
 use uuid::Uuid;
 use webauthn_rs::prelude::*;
 
@@ -124,16 +124,36 @@ pub async fn complete_authentication(db: &mut PgConnection, webauthn: &Webauthn,
     Ok(Some(row.id))
 }
 
-/// Never removes the last passkey, which would lock you out.
-pub async fn remove(db: &mut PgConnection, id: Uuid) -> sqlx::Result<bool> {
-    let r = sqlx::query("DELETE FROM passkeys WHERE id = $1 AND (SELECT count(*) FROM passkeys) > 1").bind(id).execute(db).await?;
-    Ok(r.rows_affected() == 1)
+#[derive(Debug, PartialEq, Eq)]
+pub enum Removed {
+    /// With how many other sessions it signed out.
+    Yes(u64),
+    /// Never the last passkey, which would lock you out.
+    Last,
+    Missing,
 }
 
-pub async fn rename(db: &mut PgConnection, id: Uuid, label: &str) -> sqlx::Result<()> {
-    let label: String = label.trim().chars().take(60).collect();
-    if !label.is_empty() {
-        sqlx::query("UPDATE passkeys SET device_label = $2 WHERE id = $1").bind(id).bind(label).execute(db).await?;
+/// Removes a passkey and signs out whatever it had signed in, except the session asking (`current`). A session from before
+/// this was recorded could be anyone's, so those go too.
+pub async fn remove(db: &mut PgConnection, id: Uuid, current: &str) -> sqlx::Result<Removed> {
+    let mut tx = db.begin().await?;
+    // One removal at a time, or two together could each see the other's passkey still there.
+    let ids: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM passkeys ORDER BY id FOR UPDATE").fetch_all(&mut *tx).await?;
+    if !ids.contains(&id) {
+        return Ok(Removed::Missing);
     }
-    Ok(())
+    if ids.len() < 2 {
+        return Ok(Removed::Last);
+    }
+    sqlx::query("DELETE FROM passkeys WHERE id = $1").bind(id).execute(&mut *tx).await?;
+    let out = sqlx::query("DELETE FROM owner_sessions WHERE (passkey_id = $1 OR passkey_id IS NULL) AND id <> $2").bind(id).bind(current).execute(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(Removed::Yes(out.rows_affected()))
+}
+
+/// False when there's no such passkey.
+pub async fn rename(db: &mut PgConnection, id: Uuid, label: &str) -> sqlx::Result<bool> {
+    let label: String = label.trim().chars().take(60).collect();
+    let r = sqlx::query("UPDATE passkeys SET device_label = $2 WHERE id = $1").bind(id).bind(label).execute(db).await?;
+    Ok(r.rows_affected() == 1)
 }

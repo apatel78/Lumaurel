@@ -6,7 +6,7 @@
 //   this device, so without a connection you see it as it was, with an "Offline" bar.
 // - Saved pages are deleted when you sign out or your session ends.
 // - Changes (forms, category taps) always need the server; nothing is queued offline.
-const VERSION = "v10"
+const VERSION = "v11"
 const APP = `lumaurel-app-${VERSION}`
 const PAGES = "lumaurel-pages"
 const MAX_PAGES = 40
@@ -91,7 +91,8 @@ async function page(req, url) {
     return (await savedPage(req)) || offlinePage()
   }
   const landed = new URL(res.url || req.url)
-  if (res.redirected && /^\/(login|recover)/.test(landed.pathname)) {
+  // A redirect can't be read here (the browser follows it with a request of its own), so it's the sign-in page itself that says so.
+  if (/^\/(login|recover)/.test(landed.pathname) && (res.ok || res.redirected)) {
     // Signed out or session ended: forget everything saved.
     await caches.delete(PAGES)
   } else if (res.ok && !res.redirected && !NEVER_SAVE.test(url.pathname) && (res.headers.get("content-type") || "").startsWith("text/html")) {

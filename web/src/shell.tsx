@@ -120,6 +120,7 @@ function Shell({ page }: { page: string }) {
       syncing={syncing}
       onSync={sync}
       demo={isDemo()}
+      attention={data?.attention}
       onToggleDemo={async () => {
         const failed = (m: string) => showToast(m, true)
         if (!(await (isDemo() ? mayLeaveDemo(failed) : mayStartDemo(failed)))) return

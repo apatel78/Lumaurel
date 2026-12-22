@@ -17,9 +17,7 @@ use crate::{money, ui};
 
 pub struct ManualRow {
     pub id: Uuid,
-    pub label: String,
     pub name: String,
-    pub brief: String,
     pub sub: String,
 }
 
@@ -56,16 +54,12 @@ async fn manual_rows(st: &AppState, ctx: &Ctx) -> Res<Vec<ManualRow>> {
         .map(|a| {
             let mine: Vec<&(Uuid, String, Option<DateTime<Utc>>)> = maps.iter().filter(|m| m.0 == a.id).collect();
             let last = mine.iter().filter_map(|m| m.2).max();
-            let kinds: Vec<&str> = mine.iter().map(|m| m.1.as_str()).collect();
             let mut sub = format!("{} · {}", a.institution, a.type_label());
             // Only say so when there has been an import; an account made by hand may never get one.
             if last.is_some() {
                 sub.push_str(&format!(" · Last import {}", ui::within(ui::time_label(last, ctx.tz))));
             }
-            if !kinds.is_empty() {
-                sub.push_str(&format!(" · Saved columns: {}", kinds.join(", ")));
-            }
-            ManualRow { id: a.id, label: format!("{} ({})", a.name(), a.institution), name: a.name(), brief: format!("{} · {}", a.institution, a.type_label()), sub }
+            ManualRow { id: a.id, name: a.name(), sub }
         })
         .collect())
 }
@@ -169,7 +163,10 @@ pub async fn inspect_import(State(st): State<AppState>, ctx: Ctx, mut mp: Multip
             _ => {}
         }
     }
-    let Some(bytes) = bytes.filter(|b| !b.is_empty()) else { return Ok(ctx.redirect_alert("/settings/import", "Choose a CSV file")) };
+    let Some(bytes) = bytes.filter(|b| !b.is_empty() || !file_name.is_empty()) else { return Ok(ctx.redirect_alert("/settings/import", "Choose a CSV file")) };
+    if bytes.is_empty() {
+        return Ok(ctx.redirect_alert("/settings/import", "That file is empty"));
+    }
     if bytes.len() > importer::MAX_CSV_BYTES {
         return Ok(ctx.redirect_alert("/settings/import", "The file is larger than 2 MB"));
     }
@@ -382,6 +379,39 @@ async fn fail_mapping(
     }
 }
 
+/// POST /settings/import/restore: replaces everything with a backup file.
+pub async fn restore_backup(State(st): State<AppState>, ctx: Ctx, mut mp: Multipart) -> Res {
+    let (mut sure, mut bytes) = (false, vec![]);
+    while let Ok(Some(field)) = mp.next_field().await {
+        match field.name().unwrap_or("") {
+            "sure" => sure = field.text().await.is_ok_and(|v| v == "1"),
+            "file" => match field.bytes().await {
+                Ok(b) => bytes = b.to_vec(),
+                Err(_) => return Ok(ctx.redirect_alert("/settings/import", "That file is too large")),
+            },
+            _ => {}
+        }
+    }
+    if bytes.is_empty() {
+        return Ok(ctx.redirect_alert("/settings/import", "Choose a backup file"));
+    }
+    if !sure {
+        return Ok(ctx.redirect_alert("/settings/import", "Nothing was changed. Tick the box to say the backup replaces what's here"));
+    }
+    let mut conn = st.db.acquire().await?;
+    Ok(match crate::backup::restore(&mut conn, &bytes).await {
+        Ok(r) => ctx.redirect_notice(
+            "/settings/import",
+            &format!("Restored {} and {} from {}", pluralize(r.accounts, "account"), pluralize(r.transactions, "transaction"), ui::within(ui::time_label(Some(r.made_at), ctx.tz))),
+        ),
+        Err(crate::backup::BackupError::Refused(why)) => ctx.redirect_alert("/settings/import", &format!("{why}. Nothing was changed")),
+        Err(e) => {
+            tracing::error!("Restoring a backup failed: {e}");
+            ctx.redirect_alert("/settings/import", "That backup couldn't be read. Nothing was changed")
+        }
+    })
+}
+
 pub async fn undo_import(State(st): State<AppState>, ctx: Ctx, Path(id): Path<i64>) -> Res {
     match importer::undo(&st.db, &st.cfg, id).await {
         Ok(n) => Ok(ctx.redirect_notice("/settings/import", &if n == 0 { "Import undone".to_string() } else { format!("Import undone. {} removed", pluralize(n as i64, "transaction")) })),
@@ -398,7 +428,8 @@ pub fn import_message(r: &ImportResult) -> String {
             if r.errors.is_empty() { String::new() } else { format!(". {} skipped ({})", pluralize(r.errors.len() as i64, "row"), which.join("; ")) };
         let newer = r.newer_balance.map(|d| format!(". The balance from {} is newer, so it stays current", d.format("%b %-d, %Y"))).unwrap_or_default();
         let notes: String = r.warnings.iter().filter(|w| importer::only_a_note(w)).map(|w| format!(". {w}")).collect();
-        format!("Imported: {} new, {} updated, {} already there{skipped}{newer}{notes}", r.added, r.updated, r.unchanged)
+        let unknown = if r.resulting_balance.is_none() { ". The file has no balance: enter today's on the account's page so it counts in your totals" } else { "" };
+        format!("Imported: {} new, {} updated, {} already there{skipped}{newer}{notes}{unknown}", r.added, r.updated, r.unchanged)
     }
 }
 

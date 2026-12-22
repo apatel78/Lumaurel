@@ -6,7 +6,7 @@
   <ul class="codes">{% for c in codes %}<li>{{ c }}</li>{% endfor %}</ul>
   <div class="row">
     <button class="btn" data-copy="{{ codes.join("\n") }}">Copy codes</button>
-    <a href="/" class="btn primary">I saved them</a>
+    <a href="/setup/done?saved=1" class="btn primary">I saved them</a>
   </div>
 </div>
 {% endblock %}

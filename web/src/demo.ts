@@ -70,6 +70,8 @@ export async function mayLeaveDemo(onError: (message: string) => void): Promise<
 export async function mayStartDemo(onError: (message: string) => void): Promise<boolean> {
   try {
     await api.demoLockStart()
+    // Real pages saved for offline use mustn't be what the person you hand this to finds.
+    await globalThis.caches?.delete("lumaurel-pages").catch(() => {})
     return true
   } catch {
     onError("Couldn't turn on demo mode, so your real numbers are still showing. Check your connection and try again")

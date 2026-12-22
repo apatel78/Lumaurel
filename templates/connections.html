@@ -2,142 +2,185 @@
 {% block content %}
 <header class="page-head">
   <div class="head-title"><a class="back-link" href="/app/#/settings" aria-label="Back to settings" title="Back to settings"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg></a><h1>Connections</h1></div>
-  {% if !connections.is_empty() || !plaid_links.is_empty() %}{% include "sync_button.html" %}{% endif %}
+  <div class="row head-actions">
+    {% if !services.is_empty() %}<span class="phone-only"><form method="post" action="/sync" class="inline"><button class="btn" data-busy="Syncing…">Sync now</button></form></span>{% endif %}
+    {% if !banks.is_empty() || !services.is_empty() %}<a class="btn primary" href="/settings/connections?add=1" data-show="add-bank">Add a bank</a>{% endif %}
+  </div>
 </header>
 
-{% for c in connections %}
-  <section class="card">
-    <div class="spread">
-      <div><h2>{{ c.label }}</h2><p class="muted">{{ c.sub }}</p></div>
-      <form method="post" action="/settings/connections/{{ c.id }}/remove" class="inline" data-confirm="Remove {{ c.label }}? Its accounts and history are kept; syncing stops.">
-        <button class="btn small danger">Remove</button>
-      </form>
-    </div>
-    {% for (error, m) in c.messages %}<p class="{% if *error %}danger{% else %}warn{% endif %}" style="font-size:14px">{{ m }}</p>{% endfor %}
-    {% if let Some(p) = c.paused %}<p class="warn">Scheduled syncs paused until {{ p }} (rate limit)</p>{% endif %}
-    {% if let Some(h) = c.history %}
-      <div class="hist-row">
-        <p class="muted">{{ h }}</p>
-        {% if c.syncing %}<span class="muted">Downloading now…</span>{% else %}
-        {% if c.history_running %}<form method="post" action="/settings/connections/{{ c.id }}/backfill" class="inline"><button class="btn small" data-busy="Downloading…">Download now</button></form>{% endif %}
-        {% if c.history_more %}<form method="post" action="/settings/connections/{{ c.id }}/backfill" class="more-history">
-          <input type="hidden" name="years" value="2">
-          <button class="btn small primary" data-busy="Downloading…">Load 2 years</button>
-        </form>{% endif %}
-        {% endif %}
-      </div>
-      {% if let Some(n) = c.history_note %}<p class="muted" style="font-size:13px;margin:0 0 6px">{{ n }}</p>{% endif %}
-    {% endif %}
-    {% if !c.institutions.is_empty() %}
-      <details class="conn-accounts">
-        <summary>{{ crate::ui::plural(c.account_count as i64, "account") }}{% if c.institutions.len() > 1 %} at {{ crate::ui::plural(c.institutions.len() as i64, "institution") }}{% endif %}</summary>
-        {% if c.has_duplicates %}<label class="dup-toggle"><input type="checkbox" class="hide-dups"> Hide duplicates</label>{% endif %}
-        {% for g in &c.institutions %}
-          <h3 class="conn-inst">{{ g.name }}</h3>
-          <ul>{% for a in &g.accounts %}<li{% if a.tag.is_some() %} class="dim{% if a.dup %} dup{% endif %}"{% endif %}><span>{{ a.name }}</span>{% if let Some((tag, why)) = a.tag %}<span class="tag" title="{{ why }}">{{ tag }}</span>{% endif %}</li>{% endfor %}</ul>
-        {% endfor %}
-      </details>
-    {% endif %}
-  </section>
-{% endfor %}
-
-{% if !plaid_links.is_empty() %}
-  <section class="card">
-    <div class="spread">
-      <div><h2>Plaid</h2><p class="muted">{{ crate::ui::plural(plaid_accounts as i64, "account") }} · Last success {{ plaid_last }}</p></div>
-    </div>
-    {% for c in plaid_links %}
-      {% for (error, m) in c.messages %}<p class="{% if *error %}danger{% else %}warn{% endif %}" style="font-size:14px">{{ m }}</p>{% endfor %}
-      {% if let Some(p) = c.paused %}<p class="warn">{{ c.label }}: scheduled syncs paused until {{ p }} (rate limit)</p>{% endif %}
-    {% endfor %}
-    {% if let Some(h) = plaid_history %}
-      <div class="hist-row">
-        <p class="muted">{{ h }}</p>
-        {% if plaid_syncing %}<span class="muted">Downloading now…</span>{% else %}
-        {% if plaid_running %}<form method="post" action="/settings/connections/{{ plaid_links[0].id }}/backfill" class="inline"><input type="hidden" name="scope" value="plaid"><button class="btn small" data-busy="Downloading…">Download now</button></form>{% endif %}
-        {% if plaid_more %}<form method="post" action="/settings/connections/{{ plaid_links[0].id }}/backfill" class="more-history">
-          <input type="hidden" name="scope" value="plaid">
-          <input type="hidden" name="years" value="2">
-          <button class="btn small primary" data-busy="Downloading…">Load 2 years</button>
-        </form>{% endif %}
-        {% endif %}
-      </div>
-      {% if let Some(n) = plaid_note %}<p class="muted" style="font-size:13px;margin:0 0 6px">{{ n }}</p>{% endif %}
-    {% endif %}
-    <details class="conn-accounts">
-      <summary>{{ crate::ui::plural(plaid_accounts as i64, "account") }} at {{ crate::ui::plural(plaid_links.len() as i64, "institution") }}</summary>
-      {% if plaid_has_dups %}<label class="dup-toggle"><input type="checkbox" class="hide-dups"> Hide duplicates</label>{% endif %}
-      {% for c in plaid_links %}
-        {% for g in &c.institutions %}
-          <div class="inst-head">
-            <h3 class="conn-inst">{{ g.name }}</h3>
-            {% if loop.first %}
-            <div class="row">
-              <div data-plaid data-token-url="/settings/connections/plaid_link_token" data-done-url="/settings/connections/{{ c.id }}/reconnected" data-connection="{{ c.id }}" data-institution="{{ c.label }}">
-                <button class="btn small" data-plaid-open>Add more accounts</button>
-                <p class="danger" data-plaid-error></p>
-              </div>
-              <form method="post" action="/settings/connections/{{ c.id }}/remove" class="inline" data-confirm="Remove {{ c.label }}? Its accounts and history are kept; syncing stops.">
-                <button class="btn small danger">Remove</button>
-              </form>
-            </div>
-            {% endif %}
-          </div>
-          <ul>{% for a in &g.accounts %}<li{% if a.tag.is_some() %} class="dim{% if a.dup %} dup{% endif %}"{% endif %}><span>{{ a.name }}</span>{% if let Some((tag, why)) = a.tag %}<span class="tag" title="{{ why }}">{{ tag }}</span>{% endif %}</li>{% endfor %}</ul>
-        {% endfor %}
-      {% endfor %}
-    </details>
-  </section>
+{% if simplefin_ended %}
+<section class="card">
+  <h2>SimpleFIN needs a new setup token</h2>
+  <p class="muted">It stopped accepting the saved one, so its banks aren't updating. On <a href="https://beta-bridge.simplefin.org" rel="noreferrer" target="_blank">SimpleFIN's website</a> go to My Account → Apps → New Connection, create a setup token and paste it here. Your accounts and history stay as they are</p>
+  {% include "simplefin_token.html" %}
+</section>
 {% endif %}
 
-<details class="card coverage collapsible" open data-remember="institutions">
-  <summary>
-    <h2>Institutions</h2>
-    {% if !institutions.is_empty() %}<span class="muted">{{ verified }} of {{ institutions.len() }} institutions verified</span>{% endif %}
-  </summary>
-  <p class="muted">{% if institutions.is_empty() %}Each institution shows up here once it syncs{% else %}Verified means recent balances, plus transactions or holdings{% endif %}</p>
-  {% for i in institutions %}
-  <details class="inst"{% if i.status.css() != "ok" %} open{% endif %}>
-    <summary><span class="inst-name">{{ i.name }}</span>{% if !i.accounts.is_empty() %}<span class="muted inst-count">{{ i.accounts.len() }} account{% if i.accounts.len() != 1 %}s{% endif %}</span>{% endif %}{% if i.by_hand() %}<span class="pill">Added by hand</span>{% else %}<span class="pill {{ i.status.css() }}">{{ i.status.label() }}</span>{% endif %}</summary>
-    {% if let Some(id) = i.watched_id %}
-    <div class="spread"><span class="muted">On your watch list</span><form method="post" action="/settings/coverage/watch/{{ id }}/remove" class="inline"><button class="btn small">Stop watching</button></form></div>
-    {% endif %}
-  {% if i.accounts.is_empty() %}
-    <p class="muted">No accounts yet. Connect it below, or <a href="/settings/import">import a CSV file</a></p>
-  {% else %}
-  <div class="scroll-x"><table class="plain coverage-table">
-    <thead><tr><th>Account</th><th>Source</th><th>Balance</th><th>Transactions</th><th>Holdings</th></tr></thead>
-    <tbody>
-    {% for a in i.accounts %}
-      <tr>
-        <td data-label="Account"><a href="/accounts/{{ a.facts.id }}">{{ a.facts.name }}</a><br><small class="muted">{{ crate::models::type_label(a.facts.account_type.as_str()) }}{% if a.facts.has_loan_terms %} · Loan terms{% endif %}</small></td>
-        <td data-label="Source">{{ a.facts.source_label() }}{% if a.facts.source != "manual / CSV" %}<br><small class="muted">Synced {{ crate::ui::within(self.when(a.facts.last_success_at)) }}</small>{% endif %}</td>
-        <td data-label="Balance" class="{{ a.balance.css() }}">
-          {% if let Some(b) = a.facts.balance_cents %}<span class="amount">{{ l.money(b) }}</span>{% else %}{{ a.balance.label() }}{% if let Some(act) = a.balance.action() %}<form method="post" action="/settings/coverage/account/{{ a.facts.id }}/skip" class="inline"><input type="hidden" name="check" value="balance"><input type="hidden" name="action" value="{{ act.0 }}"><button class="btn small">{{ act.1 }}</button></form>{% endif %}{% endif %}
-          {% if let Some(d) = a.facts.balance_date %}<br><small class="{% if a.fresh %}muted{% else %}warn{% endif %}">Updated {{ self.short(d) }}</small>{% endif %}
-        </td>
-        <td data-label="Transactions" class="{{ a.transactions.css() }}">
-          {% if a.facts.txn_count > 0 %}{{ crate::ui::delimit(a.facts.txn_count) }}
-            {% if let (Some(f), Some(t)) = (a.facts.first_txn, a.facts.last_txn) %}<br><small class="muted">{{ self.short(f) }} → {{ self.short(t) }}</small>{% endif %}
-          {% else %}{{ a.transactions.label() }}{% if let Some(act) = a.transactions.action() %}<form method="post" action="/settings/coverage/account/{{ a.facts.id }}/skip" class="inline"><input type="hidden" name="check" value="transactions"><input type="hidden" name="action" value="{{ act.0 }}"><button class="btn small">{{ act.1 }}</button></form>{% endif %}{% endif %}
-        </td>
-        <td data-label="Holdings" class="{{ a.holdings.css() }}">{% if a.facts.holdings > 0 %}{{ a.facts.holdings }}{% else %}{{ a.holdings.label() }}{% if let Some(act) = a.holdings.action() %}<form method="post" action="/settings/coverage/account/{{ a.facts.id }}/skip" class="inline"><input type="hidden" name="check" value="holdings"><input type="hidden" name="action" value="{{ act.0 }}"><button class="btn small">{{ act.1 }}</button></form>{% endif %}{% endif %}</td>
-      </tr>
-    {% endfor %}
-    </tbody>
-  </table></div>
-  {% endif %}
+<section class="card" id="add-bank"{% if !adding %} hidden{% endif %}>
+  <h2>Add a bank</h2>
+  <p class="muted">A service in between signs in to your bank and passes your accounts along. Use either one, or both: an account that comes from both is counted once. It's read-only, and Lumaurel never sees your bank password</p>
+  <div class="ways">
+    <div class="way">
+      <h3>SimpleFIN</h3>
+      <p class="muted">The simple start: $1.50 a month or $15 a year (plus tax) for up to 25 banks. Updates daily, and usually brings the last few months</p>
+      {% if has_simplefin %}
+      <ol>
+        <li>Add the bank on <a href="https://beta-bridge.simplefin.org" rel="noreferrer" target="_blank">SimpleFIN's website</a>.</li>
+        <li>Come back and press Sync now. No new token needed.</li>
+      </ol>
+      <form method="post" action="/sync"><button class="btn" data-busy="Syncing…">Sync now</button></form>
+      {% if !simplefin_ended %}
+      <details class="conn-accounts">
+        <summary>Paste a new setup token</summary>
+        <p class="muted">Only if you made a new SimpleFIN account, or removed this app there</p>
+        {% include "simplefin_token.html" %}
+      </details>
+      {% endif %}
+      {% else %}
+      <ol>
+        <li>Make an account on <a href="https://beta-bridge.simplefin.org" rel="noreferrer" target="_blank">SimpleFIN's website</a> and connect your banks there.</li>
+        <li>There, open My Account → Apps → New Connection and create a setup token. It's a long code that works once.</li>
+        <li>Paste all of it here.</li>
+      </ol>
+      {% include "simplefin_token.html" %}
+      {% endif %}
+    </div>
+    <div class="way">
+      <h3>Plaid</h3>
+      <p class="muted">More history, up to two years, and better details for investments. Needs your own Plaid developer account; the cost depends on your plan</p>
+      {% if plaid %}
+      <ol>
+        <li>Press the button and pick your bank.</li>
+        <li>Sign in on your bank's own page and choose which accounts to share.</li>
+      </ol>
+      {% if !plaid_names.is_empty() %}<p class="muted">Already linked: {{ plaid_names }}. For another account there, use Add accounts on its row</p>{% endif %}
+      <div data-plaid data-token-url="/settings/connections/plaid_link_token" data-done-url="/settings/connections/plaid_exchange">
+        <button class="btn primary" data-plaid-open>Connect with Plaid</button>
+        <p class="danger" data-plaid-error></p>
+      </div>
+      {% else %}
+      <p class="muted">Plaid isn't set up here. Whoever runs this app has to add PLAID_CLIENT_ID and PLAID_SECRET to its settings first (see .env.example)</p>
+      {% endif %}
+    </div>
+  </div>
+  <details class="conn-accounts">
+    <summary>What happens next, and if something doesn't work</summary>
+    <ul class="plain-list">
+      <li>The first download can take a few minutes. After that it updates by itself every day, and Sync now asks right away.</li>
+      <li>Check on the Accounts page that each account has the right type.</li>
+      <li>A setup token that isn't accepted has usually been used already, or was cut off when copying. Create a new one.</li>
+      <li>Neither service has your bank? <a href="/app/#/accounts?add=1">Add the account by hand</a> and <a href="/settings/import">import its CSV files</a>.</li>
+    </ul>
   </details>
+</section>
+
+{% if simplefin_empty && !simplefin_ended %}
+<section class="card">
+  <h2>SimpleFIN has no banks yet</h2>
+  <p class="muted">It's connected, but nothing is on it. Add your banks on <a href="https://beta-bridge.simplefin.org" rel="noreferrer" target="_blank">SimpleFIN's website</a>, then press Sync now here</p>
+  <form method="post" action="/sync"><button class="btn primary" data-busy="Syncing…">Sync now</button></form>
+</section>
+{% endif %}
+
+{% if !banks.is_empty() %}
+<section class="card">
+  <div class="spread"><h2>Your banks</h2>{% if synced > 0 %}<span class="muted">{{ current }} of {{ synced }} up to date</span>{% endif %}</div>
+  <div>
+  {% for b in banks %}
+  <div class="bank">
+    <details class="conn-accounts">
+    <summary class="bank-head">
+      <div class="bank-name"><b>{{ b.name }}</b>
+        <span class="muted">{{ b.line() }}</span></div>
+      <span class="pill {{ b.tone }}">{{ b.status }}</span>
+      {% if let Some(n) = b.need %}{% match n %}
+        {% when Need::Plaid(id, label) %}
+        <div data-plaid data-token-url="/settings/connections/plaid_link_token" data-done-url="/settings/connections/{{ id }}/reconnected" data-connection="{{ id }}" data-institution="{{ b.name }}">
+          <button class="btn small primary" data-plaid-open>{{ label }}</button>
+          <p class="danger" data-plaid-error></p>
+        </div>
+        {% when Need::SimpleFinSite %}<a class="btn small primary" href="https://beta-bridge.simplefin.org" rel="noreferrer" target="_blank">Open SimpleFIN</a>
+        {% when Need::Connect(label) %}<a class="btn small" href="/settings/connections?add=1" data-show="add-bank">{{ label }}</a>
+      {% endmatch %}{% endif %}
+{% for n in b.notes %}<span class="{% if b.tone == "ok" %}muted{% else %}{{ b.tone }}{% endif %} bank-note">{{ n }}</span>{% endfor %}
+    </summary>
+    <div class="bank-body">
+      {% if !b.accounts.is_empty() %}
+      <div class="scroll-x"><table class="plain coverage-table">
+        <thead><tr><th>Account</th><th>Source</th><th>Balance</th><th>Transactions</th><th>Holdings</th></tr></thead>
+        <tbody>
+        {% for row in b.accounts %}{% let a = row.cov %}
+          <tr>
+            <td data-label="Account"><a href="/accounts/{{ a.facts.id }}">{{ a.facts.name }}</a><br><small class="muted">{{ crate::models::type_label(a.facts.account_type.as_str()) }}{% if a.facts.has_loan_terms %} · Loan terms{% endif %}</small></td>
+            <td data-label="Source">{{ row.source }}{% if row.source.contains(" + ") %}<br><small class="muted">Counted once</small>{% endif %}</td>
+            <td data-label="Balance" class="{{ a.balance.css() }}">
+              {% if let Some(c) = a.facts.balance_cents %}<span class="amount">{{ l.money(c) }}</span>{% else %}{{ a.balance.label() }}{% if let Some(act) = a.balance.action() %}<form method="post" action="/settings/coverage/account/{{ a.facts.id }}/skip" class="inline"><input type="hidden" name="check" value="balance"><input type="hidden" name="action" value="{{ act.0 }}"><button class="btn small">{{ act.1 }}</button></form>{% endif %}{% endif %}
+              {% if let Some(d) = a.facts.balance_date %}<br><small class="{% if a.fresh %}muted{% else %}warn{% endif %}">As of {{ crate::ui::within(self.short(d)) }}</small>{% endif %}
+            </td>
+            <td data-label="Transactions" class="{{ a.transactions.css() }}">
+              {% if a.facts.txn_count > 0 %}{{ crate::ui::delimit(a.facts.txn_count) }}
+                {% if let (Some(f), Some(t)) = (a.facts.first_txn, a.facts.last_txn) %}<br><small class="muted">{{ self.short(f) }} → {{ crate::ui::within(self.short(t)) }}</small>{% endif %}
+              {% else %}{{ a.transactions.label() }}{% if let Some(act) = a.transactions.action() %}<form method="post" action="/settings/coverage/account/{{ a.facts.id }}/skip" class="inline"><input type="hidden" name="check" value="transactions"><input type="hidden" name="action" value="{{ act.0 }}"><button class="btn small">{{ act.1 }}</button></form>{% endif %}{% endif %}
+            </td>
+            <td data-label="Holdings" class="{{ a.holdings.css() }}">{% if a.facts.holdings > 0 %}{{ a.facts.holdings }}{% else %}{{ a.holdings.label() }}{% if let Some(act) = a.holdings.action() %}<form method="post" action="/settings/coverage/account/{{ a.facts.id }}/skip" class="inline"><input type="hidden" name="check" value="holdings"><input type="hidden" name="action" value="{{ act.0 }}"><button class="btn small">{{ act.1 }}</button></form>{% endif %}{% endif %}</td>
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table></div>
+      {% endif %}
+      {% if !b.hidden.is_empty() %}<p class="muted bank-note">Hidden or closed: {{ b.hidden.join(", ") }}</p>{% endif %}
+      {% if b.simplefin %}<p class="muted bank-note">To take this bank off SimpleFIN, remove it on SimpleFIN's website</p>{% endif %}
+      {% for p in b.plaid %}
+      <div class="row bank-options">
+        {% if b.need.is_none() %}
+        <div data-plaid data-token-url="/settings/connections/plaid_link_token" data-done-url="/settings/connections/{{ p.id }}/reconnected" data-connection="{{ p.id }}" data-institution="{{ p.name }}">
+          <button class="btn small" data-plaid-open>Add accounts</button>
+          <p class="danger" data-plaid-error></p>
+        </div>
+        {% endif %}
+        <form method="post" action="/settings/connections/{{ p.id }}/remove" class="inline" data-confirm="{{ b.remove_question() }}"><button class="btn small danger">Remove{% if b.simplefin || b.plaid.len() > 1 %} from Plaid{% endif %}</button></form>
+      </div>
+      {% endfor %}
+      {% if let Some(id) = b.watched_id %}
+      <div class="row bank-options"><form method="post" action="/settings/coverage/watch/{{ id }}/remove" class="inline"><button class="btn small">Stop watching</button></form></div>
+      {% endif %}
+    </div>
+    </details>
+  </div>
   {% endfor %}
-  <details class="inst">
-    <summary><span class="inst-name">Waiting on an institution?</span></summary>
+  <details class="conn-accounts bank-wait">
+    <summary>Waiting on a bank?</summary>
     <p class="muted">Add its name and it's listed here until it arrives</p>
     <form method="post" action="/settings/coverage/watch" class="row">
-      <input type="text" name="name" required maxlength="100" placeholder="e.g. Capital One" autocomplete="off" aria-label="Institution name">
+      <input type="text" name="name" required maxlength="100" placeholder="e.g. Capital One" autocomplete="off" aria-label="Bank name">
       <button class="btn">Watch</button>
     </form>
   </details>
+  </div>
+</section>
+{% endif %}
+
+{% if !services.is_empty() %}
+<details class="card collapsible" open data-remember="services">
+  <summary><h2>Services</h2></summary>
+  {% for s in services %}
+  <div class="bank">
+    <div class="bank-head">
+      <div class="bank-name"><b>{{ s.name }}</b><span class="muted">{{ s.sub }}</span></div>
+      {% if s.syncing %}<span class="muted">Downloading now…</span>{% else %}
+      {% if s.history_running %}<form method="post" action="/settings/connections/{{ s.id }}/backfill" class="inline">{% if s.plaid %}<input type="hidden" name="scope" value="plaid">{% endif %}<button class="btn small" data-busy="Downloading…">Download now</button></form>{% endif %}
+      {% if s.history_more %}<form method="post" action="/settings/connections/{{ s.id }}/backfill" class="inline"><input type="hidden" name="scope" value="plaid"><input type="hidden" name="years" value="2"><button class="btn small" data-busy="Downloading…">Load 2 years</button></form>{% endif %}
+      {% endif %}
+      {% if !s.plaid %}<form method="post" action="/settings/connections/{{ s.id }}/remove" class="inline" data-confirm="Remove SimpleFIN? The accounts and history of {{ crate::ui::plural(s.banks as i64, "bank") }} are kept, but SimpleFIN stops updating them."><button class="btn small danger">Remove</button></form>{% endif %}
+    </div>
+    {% for (error, m) in s.messages %}<p class="{% if *error %}danger{% else %}warn{% endif %} bank-note">{{ m }}</p>{% endfor %}
+    {% for p in s.paused %}<p class="warn bank-note">{{ p }}</p>{% endfor %}
+    {% if let Some(h) = s.history %}<p class="muted bank-note">{{ h }}</p>{% endif %}
+    {% if let Some(n) = s.history_note %}<p class="muted bank-note">{{ n }}</p>{% endif %}
+  </div>
+  {% endfor %}
 </details>
+{% endif %}
 
 {% if !runs.is_empty() %}
 <details class="card collapsible" open data-remember="syncs">
@@ -158,58 +201,4 @@
   </ul>
 </details>
 {% endif %}
-
-<details class="card collapsible guide" id="guide" data-remember="guide"{% if connections.is_empty() && plaid_links.is_empty() %} open{% endif %}>
-  <summary><h2>How to connect a bank</h2></summary>
-  <p>Banks don't talk to apps like this one directly, so a service in between signs in to your bank and passes your accounts along. Lumaurel works with two, and you can use both. Either way it's read-only: nothing here can move money, and your bank password is never typed into or kept by Lumaurel.</p>
-  <h3>SimpleFIN: the simple start</h3>
-  <p class="muted">You pay them $1.50 a month or $15 a year (plus tax) for up to 25 institutions. Good for daily updates, but it usually brings only the last few months.</p>
-  <ol>
-    <li>Make an account on <a href="https://beta-bridge.simplefin.org" rel="noreferrer" target="_blank">SimpleFIN's website</a> and connect your banks there.</li>
-    <li>There, open My Account → Apps → New Connection and create a setup token. It's a long code that works once.</li>
-    <li>Copy all of it, paste it below under SimpleFIN, and press the button.</li>
-  </ol>
-  <h3>Plaid: more history and investments</h3>
-  <p class="muted">Usually brings up to two years, and better details for holdings. It needs your own Plaid developer account, and whoever set up this app has to add its keys first. What it costs depends on your Plaid plan.</p>
-  <ol>
-    <li>Press Connect with Plaid below and pick your bank.</li>
-    <li>Sign in on your bank's own page and choose which accounts to share.</li>
-  </ol>
-  <h3>What happens next</h3>
-  <ul>
-    <li>The first download can take a few minutes. After that it updates by itself every day, and Sync now asks right away.</li>
-    <li>Your accounts show up on the Accounts page. Check that each one has the right type there.</li>
-    <li>The same account coming from both services is combined and counted once.</li>
-  </ul>
-  <h3>If something doesn't work</h3>
-  <ul>
-    <li>A code that isn't accepted has usually been used already or was cut off when copying. Create a new one and paste it again.</li>
-    <li>If a bank stops updating, sign in to it again on SimpleFIN's website, or press Add more accounts next to it here if it came through Plaid.</li>
-    <li>A bank neither service has can still be added: <a href="/app/#/accounts?add=1">add the account by hand</a> and <a href="/settings/import">import its CSV files</a>.</li>
-  </ul>
-</details>
-
-<section class="card">
-  <h2>{% if has_simplefin %}Reconnect SimpleFIN{% else %}Connect SimpleFIN{% endif %}</h2>
-  <p class="muted">To add an institution to SimpleFIN, do it on <a href="https://beta-bridge.simplefin.org" rel="noreferrer" target="_blank">SimpleFIN's website</a>, not here. Then go to My Account → Apps → New Connection, create a setup token and paste it below.</p>
-  <form method="post" action="/settings/connections" class="stack" data-keepalive>
-    <textarea name="setup_token" rows="3" placeholder="aHR0cHM6Ly9..." required autocomplete="off" aria-label="SimpleFIN setup token"></textarea>
-    <div><button class="btn primary" data-busy="Connecting…">Connect SimpleFIN</button></div>
-  </form>
-</section>
-
-<section class="card">
-  <h2>Add an institution with Plaid</h2>
-  {% if plaid %}
-    <p class="muted">To add an institution to Plaid, simply click the button below. For institutions SimpleFIN can't reach or backfill data for.</p>
-    <div data-plaid data-token-url="/settings/connections/plaid_link_token" data-done-url="/settings/connections/plaid_exchange">
-      <div class="row">
-        <button class="btn" data-plaid-open>Connect with Plaid</button>
-      </div>
-      <p class="danger" data-plaid-error></p>
-    </div>
-  {% else %}
-    <p class="muted">Plaid isn't set up. Add PLAID_CLIENT_ID and PLAID_SECRET to the app's settings (see .env.example), or use a manual account with CSV import.</p>
-  {% endif %}
-</section>
 {% endblock %}

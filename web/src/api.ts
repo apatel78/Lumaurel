@@ -123,10 +123,12 @@ export interface Overview {
   last_sync_label: string
   /** A sync or history download is going right now (from any tab, device or the daily job). */
   sync_running?: boolean
+  /** Banks that need you: sign in again, a new setup token. */
+  attention?: string[]
 }
 
 /** What the sidebar shows (GET /api/v1/sidebar; also a subset of Overview). */
-export type SidebarData = Pick<Overview, "accounts" | "uncategorized" | "last_sync_label" | "sync_running">
+export type SidebarData = Pick<Overview, "accounts" | "uncategorized" | "last_sync_label" | "sync_running" | "attention">
 
 /**
  * The last data loaded in this browser tab, so a page can draw at once and refresh after.
@@ -513,6 +515,8 @@ export interface AccountFull extends Account {
   stats?: { txns: number; first: string | null; last: string | null; holdings: number } | null
   /** "SimpleFIN", "Plaid", "Manual" or "Disconnected". */
   source: string
+  /** On its own page: every service that still brings it in. */
+  sources?: string[]
   /** Set when this is a second copy of another account; it's hidden and not counted. */
   duplicate_of: string | null
   /** The day you closed it: out of the lists and today's totals, its history kept. */
@@ -524,6 +528,8 @@ export interface AccountsPage {
   hidden: AccountFull[]
   closed?: AccountFull[]
   duplicates: (AccountFull & { kept: AccountFull })[]
+  /** Pairs that look like one account but weren't sure enough to combine. */
+  same_maybe?: { kept: AccountFull; duplicate: AccountFull; why: string }[]
   types: { key: string; label: string; group: string; group_label: string }[]
   last_sync_label: string
   today: string
@@ -729,6 +735,7 @@ export const api = {
     const r = await post<Done & { changes?: RuleChange[] }>(id == null ? "/settings/rules" : `/settings/rules/${id}`, pairs({ ...f, preview: "1" }))
     return { count: Number(r.message), changes: r.changes ?? [] }
   },
+  differentAccounts: (keep: string, duplicate: string) => post<Done>("/accounts/duplicate/different", pairs({ keep, duplicate })),
   markDuplicate: (keep: string, duplicate: string) => post<Done>("/accounts/duplicate/add", pairs({ keep, duplicate })),
   saveApy: (id: string, rate: string) => post<Done>(`/accounts/${id}/apy`, pairs({ rate })),
   saveCost: (id: string, security_id: number, cost: string) => post<Done>(`/accounts/${id}/cost`, pairs({ security_id: String(security_id), cost })),

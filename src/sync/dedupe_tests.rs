@@ -990,7 +990,7 @@ fn balances_far_apart_overrule_a_matching_name() {
 }
 
 fn txn(day: u32, amount: i64, pending: bool) -> TxnRow {
-    TxnRow { id: Uuid::new_v4(), date: NaiveDate::from_ymd_opt(2026, 11, day).unwrap(), amount, pending }
+    TxnRow { id: Uuid::new_v4(), date: NaiveDate::from_ymd_opt(2026, 11, day).unwrap(), amount, pending, payee: String::new() }
 }
 
 #[test]

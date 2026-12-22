@@ -28,14 +28,17 @@ interface Props {
   onSync: () => void
   demo: boolean
   onToggleDemo: () => void
+  /** Banks that need you. */
+  attention?: string[]
   /** Prefix for the links: "" inside the app, "/app/" on the server-rendered settings pages. */
   base?: string
 }
 
-export function Sidebar({ page, accounts, uncategorized, lastSync, syncing, onSync, demo, onToggleDemo, base = "" }: Props) {
+export function Sidebar({ page, accounts, uncategorized, lastSync, syncing, onSync, demo, onToggleDemo, attention = [], base = "" }: Props) {
   const [theme, setThemeState] = useState<Theme>(getTheme)
   const nextTheme: Theme = theme === "light" ? "dark" : "light"
   const stale = accounts.filter((a) => a.stale)
+  const trouble = stale.length > 0 || attention.length > 0
   const institutions = new Set(accounts.map((a) => a.institution ?? a.name)).size
   const [more, setMore] = useState(false)
   const menu = useRef<HTMLDivElement>(null)
@@ -97,7 +100,7 @@ export function Sidebar({ page, accounts, uncategorized, lastSync, syncing, onSy
         <button ref={moreButton} type="button" className={inMore ? "nv more-btn here" : "nv more-btn"} aria-expanded={more} onClick={() => setMore((m) => !m)}>
           <span className="dots" aria-hidden="true">⋯</span>
           <span className="grow">More</span>
-          {stale.length > 0 && <span className="dot warn-dot" />}
+          {trouble && <span className="dot warn-dot" />}
         </button>
       </nav>
 
@@ -111,16 +114,25 @@ export function Sidebar({ page, accounts, uncategorized, lastSync, syncing, onSy
           </span>
         </label>
         {/* Nothing to sync or count until there's an account. */}
-        {accounts.some((a) => !a.is_manual) && (
+        {(accounts.some((a) => !a.is_manual) || attention.length > 0) && (
           <>
         <div className="sync-status">
-          <span className="dot" style={{ background: stale.length ? "#d28e05" : "#16a34a" }} />
+          <span className="dot" style={{ background: trouble ? "#d28e05" : "#16a34a" }} />
           Synced {within(lastSync)}
         </div>
         <div className="muted" style={{ fontSize: 12 }}>
           {institutions} institution{institutions === 1 ? "" : "s"} · {accounts.length} account{accounts.length === 1 ? "" : "s"}
-            {!stale.length && lastSync && lastSync !== "never" ? " · All current" : ""}
+            {!trouble && lastSync && lastSync !== "never" ? " · All current" : ""}
         </div>
+        {attention.length > 0 && (
+          <div className="attention">
+            {attention.slice(0, 3).map((t) => (
+              <a key={t} href="/settings/connections" onClick={() => setMore(false)}>
+                {t}
+              </a>
+            ))}
+          </div>
+        )}
         {stale.length > 0 && (
           <div className="attention">
             <div>No new data in 3+ days:</div>

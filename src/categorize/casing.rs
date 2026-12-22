@@ -22,7 +22,7 @@ const BRANDS: &[&str] = &[
 const SMALL: &[&str] = &["OF", "TO", "FROM", "AND", "THE", "IN", "ON", "INTO", "FOR", "BY", "AT", "OR", "WITH"];
 const STATES: &str = " AL AK AZ AR CA CO CT DE DC FL GA HI ID IL IN IA KS KY LA ME MD MA MI MN MS MO MT NE NV NH NJ NM NY NC ND OH OK OR PA RI SC SD TN TX UT VT VA WA WV WI WY ";
 
-static WORD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[A-Za-z0-9][A-Za-z0-9'’.&]*").expect("valid"));
+static WORD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\p{L}\p{N}][\p{L}\p{N}\p{M}'’.&]*").expect("valid"));
 static IN_PARENS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\(([A-Z]{1,5})\)").expect("valid"));
 static CAPS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b[A-Z]{1,5}\b").expect("valid"));
 /// Robinhood's sentences, where a word in capitals is a ticker.
@@ -145,7 +145,7 @@ mod tests {
             ("DEPARTMENT OF EDUCATION", "Department of Education"), ("TRANSFER FROM VENMO", "Transfer from Venmo"), ("THE OVEN'S SLICE NEW", "The Oven's Slice New"),
             ("BJ'S WHOLESALE CLUB", "BJ's Wholesale Club"), ("O'CALLAGHAN'S", "O'Callaghan's"), ("CVS", "CVS"), ("TAB BANK ACCOUNT", "TAB Bank Account"), ("JETBLUE", "JetBlue"),
             ("KLM ROYAL DUTCH AIRLINES", "KLM Royal Dutch Airlines"), ("ICHIRAN USA., INC", "Ichiran USA., Inc"), ("VANGUARD S&P ETF", "Vanguard S&P ETF"), ("BY ANTIDOTE", "By Antidote"),
-            ("INTEREST ON CONTRIBUTION IRA MATCH", "Interest on Contribution IRA Match"), ("BAR & GRILL", "Bar & Grill"), ("9TH CHICAGO", "9th Chicago"), ("DUNKIN'", "Dunkin'"),
+            ("INTEREST ON CONTRIBUTION IRA MATCH", "Interest on Contribution IRA Match"), ("BAR & GRILL", "Bar & Grill"), ("9TH CHICAGO", "9th Chicago"), ("DUNKIN'", "Dunkin'"), ("CAFÉ ÉTOILE", "Café Étoile"), ("REWE KÖLN", "Rewe Köln"),
         ] {
             assert_eq!(title(raw, &HashSet::new()), want);
         }

@@ -356,7 +356,7 @@ export default function App() {
       <button type="button" className="skip" onClick={() => document.getElementById("content")?.focus()}>
         Skip to content
       </button>
-      <Sidebar page={page} accounts={data.accounts} uncategorized={data.uncategorized} lastSync={data.last_sync_label} syncing={syncing} onSync={sync} demo={demo} onToggleDemo={toggleDemo} />
+      <Sidebar page={page} accounts={data.accounts} uncategorized={data.uncategorized} lastSync={data.last_sync_label} syncing={syncing} onSync={sync} demo={demo} onToggleDemo={toggleDemo} attention={data.attention} />
       <main className="main" id="content" tabIndex={-1} key={demo ? "demo" : "real"}>
         {demo && (
           <div className="demo-banner" role="status">
@@ -364,6 +364,11 @@ export default function App() {
             <button className="link-btn" onClick={toggleDemo}>
               Show real numbers
             </button>
+          </div>
+        )}
+        {page === "" && !!data.attention?.length && (
+          <div className="demo-banner warn-banner" role="status">
+            {data.attention.join(". ")}. <a href="/settings/connections">Open Connections</a>
           </div>
         )}
         {data.accounts.length === 0 && ["transactions", "spending", "income"].includes(page) && (

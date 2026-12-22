@@ -6,6 +6,7 @@
 #![allow(clippy::type_complexity)]
 
 pub mod auth;
+pub mod backup;
 pub mod categorize;
 pub mod config;
 pub mod apy;

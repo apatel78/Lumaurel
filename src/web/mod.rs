@@ -91,6 +91,7 @@ fn owner_routes() -> Router<AppState> {
         .route("/accounts/{id}/apy", post(accounts::set_apy))
         .route("/accounts/{id}/cost", post(accounts::set_cost))
         .route("/accounts/duplicate/add", post(accounts::mark_duplicate))
+        .route("/accounts/duplicate/different", post(accounts::different_accounts))
         .route("/accounts/{id}/duplicate/swap", post(accounts::use_this_copy))
         .route("/accounts/{id}/duplicate/separate", post(accounts::not_a_duplicate))
         .route("/investments", get(to_app("investments")))
@@ -147,7 +148,9 @@ fn owner_routes() -> Router<AppState> {
         .route("/settings/import/inspect", post(settings::inspect_import).layer(import_limit()))
         .route("/settings/import/{id}/undo", post(settings::undo_import))
         .route("/settings/import/{id}/discard", post(settings::discard_import))
+        .route("/settings/import/restore", post(settings::restore_backup).layer(DefaultBodyLimit::max(crate::backup::MAX_BYTES + 64 * 1024)))
         .route("/settings/export", get(settings::export_page))
+        .route("/settings/export/backup", get(settings::download_backup))
         .route("/settings/export/{kind}", get(settings::export_download))
         // JSON for the React app in web/ (served from /app/).
         .route("/api/v1/overview", get(api_v1::overview))

@@ -66,6 +66,8 @@ pub enum Trigger {
     Backfill,
     /// A source just connected (or signed in again): its history is downloaded straight away.
     Connect,
+    /// Signed in again, or shared more, on a Plaid link that was already there.
+    Reconnect,
 }
 
 impl Trigger {
@@ -75,12 +77,13 @@ impl Trigger {
             Trigger::Manual => "manual",
             Trigger::Backfill => "backfill",
             Trigger::Connect => "connect",
+            Trigger::Reconnect => "reconnect",
         }
     }
 
     /// Goes straight to history (no routine window first), and may use the whole request budget.
     pub fn downloads_history(self) -> bool {
-        matches!(self, Trigger::Backfill | Trigger::Connect)
+        matches!(self, Trigger::Backfill | Trigger::Connect | Trigger::Reconnect)
     }
 
     /// How Recent syncs names a run with this trigger (as stored in sync_runs.trigger).
@@ -89,6 +92,7 @@ impl Trigger {
             "manual" => "Manual sync",
             "backfill" => "History download",
             "connect" => "New connection",
+            "reconnect" => "Signed in again",
             _ => "Automatic sync",
         }
     }

@@ -34,6 +34,21 @@ pub struct ParsedTxns {
 pub struct ParsedHoldings {
     pub holdings: Vec<Holding>,
     pub errors: Vec<RowError>,
+    /// The file lists positions on several days: only the newest one's were read.
+    pub newest_of: Option<(NaiveDate, usize)>,
+}
+
+/// The day of each row, when the file has a column that says so.
+fn row_dates(header: &[String], data: &[Vec<String>]) -> Option<Vec<Option<NaiveDate>>> {
+    let at = header.iter().position(|h| matches!(h.trim().to_lowercase().as_str(), "date" | "as of" | "as of date" | "position date"))?;
+    let order = csv_file::DATE_ORDERS.iter().max_by_key(|o| data.iter().filter(|r| r.get(at).is_some_and(|c| csv_file::parse_date(c, o).is_some())).count())?;
+    Some(data.iter().map(|r| r.get(at).and_then(|c| csv_file::parse_date(c, order))).collect())
+}
+
+/// How many accounts a file covers, when it says ("Account" in our own export, "Account Number" at Fidelity).
+pub fn accounts_in(header: &[String], data: &[Vec<String>]) -> usize {
+    let Some(at) = ["account number", "account", "account name"].iter().find_map(|w| header.iter().position(|h| h.trim().to_lowercase() == *w)) else { return 0 };
+    data.iter().filter_map(|r| r.get(at)).map(|c| c.trim()).filter(|c| !c.is_empty() && c.len() <= 80).collect::<std::collections::HashSet<_>>().len()
 }
 
 /// Errors when a mapped column is missing, so a changed export is noticed.
@@ -58,7 +73,9 @@ impl Getter {
     fn get(&self, row: &[String], name: &Option<String>) -> Result<String, String> {
         let Some(name) = name else { return Ok(String::new()) };
         let i = self.at.get(name).ok_or_else(|| format!("The file has no \"{name}\" column"))?;
-        Ok(row.get(*i).map(|c| c.trim().to_string()).unwrap_or_default())
+        // Our own export puts a ' before text a spreadsheet would run as a formula.
+        let cell = row.get(*i).map(|c| c.trim()).unwrap_or_default();
+        Ok(cell.strip_prefix('\'').filter(|c| c.starts_with(['=', '+', '-', '@'])).unwrap_or(cell).to_string())
     }
 }
 
@@ -79,7 +96,17 @@ pub fn to_txns(header: &[String], data: &[Vec<String>], m: &TxnMapping) -> Resul
     let get = Getter::new(header);
     let mut out = ParsedTxns { txns: vec![], errors: vec![], latest_balance: None, first: None, last: None };
     let mut seen: HashMap<String, usize> = HashMap::new();
-    let mut balances: Vec<(usize, NaiveDate, i64)> = vec![];
+    let mut balances: Vec<(usize, NaiveDate, i64, i64)> = vec![];
+    // Debit and credit columns come with or without minus signs. When most amounts in one have the same sign, one with
+    // the other sign is the opposite: a refund among the debits.
+    let turned = |col: &Option<String>| -> bool {
+        let (mut plus, mut minus) = (0, 0);
+        for c in data.iter().filter_map(|r| csv_file::parse_money(&get.get(r, col).ok()?).ok()?) {
+            if c > 0 { plus += 1 } else if c < 0 { minus += 1 }
+        }
+        minus > 0 && minus >= plus
+    };
+    let (debit_sign, credit_sign) = (if turned(&m.debit) { -1 } else { 1 }, if turned(&m.credit) { -1 } else { 1 });
     for (i, row) in data.iter().enumerate() {
         let r: Result<(), String> = (|| {
             let date_cell = get.get(row, &m.date)?;
@@ -89,8 +116,7 @@ pub fn to_txns(header: &[String], data: &[Vec<String>], m: &TxnMapping) -> Resul
             } else {
                 let out_c = csv_file::parse_money(&get.get(row, &m.debit)?)?;
                 let in_c = csv_file::parse_money(&get.get(row, &m.credit)?)?;
-                // Either column may be written with or without a minus sign.
-                if out_c.is_none() && in_c.is_none() { None } else { Some(in_c.unwrap_or(0).abs() - out_c.unwrap_or(0).abs()) }
+                if out_c.is_none() && in_c.is_none() { None } else { Some(in_c.unwrap_or(0) * credit_sign - out_c.unwrap_or(0) * debit_sign) }
             };
             let mut cents = cents.ok_or("No amount")?;
             if m.negate {
@@ -107,6 +133,9 @@ pub fn to_txns(header: &[String], data: &[Vec<String>], m: &TxnMapping) -> Resul
             }
             if description.is_empty() {
                 return Err("No description".into());
+            }
+            if TOTAL.is_match(&description) {
+                return Err("Looks like a total, not a transaction".into());
             }
             let memo = get.get(row, &m.memo)?;
             let base = format!("{date}|{cents}|{}", SPACES.replace_all(&description, " ").to_uppercase());
@@ -129,7 +158,7 @@ pub fn to_txns(header: &[String], data: &[Vec<String>], m: &TxnMapping) -> Resul
             if m.balance.is_some()
                 && let Some(b) = csv_file::parse_money(&get.get(row, &m.balance)?)?
             {
-                balances.push((i, date, b));
+                balances.push((i, date, b, cents));
             }
             Ok(())
         })();
@@ -139,7 +168,11 @@ pub fn to_txns(header: &[String], data: &[Vec<String>], m: &TxnMapping) -> Resul
     }
     // The balance after the newest day's last row: the bottom one in an oldest-first file,
     // the top one in a newest-first file.
-    let oldest_first = balances.first().zip(balances.last()).is_some_and(|(f, l)| f.1 < l.1);
+    let oldest_first = match balances.first().zip(balances.last()) {
+        Some((f, l)) if f.1 != l.1 => f.1 < l.1,
+        // All one day: each balance is the one before it plus that row's amount, in one direction or the other.
+        _ => balances.windows(2).filter(|w| w[1].2 == w[0].2 + w[1].3).count() > balances.windows(2).filter(|w| w[0].2 == w[1].2 + w[0].3).count(),
+    };
     if let Some(newest) = balances.iter().map(|b| b.1).max() {
         let day = balances.iter().filter(|b| b.1 == newest);
         let pick = if oldest_first { day.max_by_key(|b| b.0) } else { day.min_by_key(|b| b.0) };
@@ -155,8 +188,15 @@ static CASH: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\b(money market
 pub fn to_holdings(header: &[String], data: &[Vec<String>], m: &HoldingsMapping) -> Result<ParsedHoldings, String> {
     check_columns(header, &m.columns())?;
     let get = Getter::new(header);
-    let mut out = ParsedHoldings { holdings: vec![], errors: vec![] };
+    let mut out = ParsedHoldings { holdings: vec![], errors: vec![], newest_of: None };
+    let dates = row_dates(header, data);
+    let days: std::collections::BTreeSet<NaiveDate> = dates.iter().flatten().flatten().copied().collect();
+    let newest = days.last().copied().filter(|_| days.len() > 1);
+    out.newest_of = newest.map(|d| (d, days.len()));
     for (i, row) in data.iter().enumerate() {
+        if newest.is_some() && dates.as_ref().and_then(|d| d[i]) != newest {
+            continue;
+        }
         let r: Result<(), String> = (|| {
             let symbol_cell = get.get(row, &m.symbol)?;
             let mut name = get.get(row, &m.name)?;
@@ -166,7 +206,8 @@ pub fn to_holdings(header: &[String], data: &[Vec<String>], m: &HoldingsMapping)
             let qty = csv_file::parse_quantity(&get.get(row, &m.quantity)?)?;
             let value = csv_file::parse_money(&get.get(row, &m.value)?)?;
             let Some(value) = value else { return Ok(()) };
-            if name.is_empty() || TOTAL.is_match(&name) {
+            // A fund can be called "Total Market"; a sum has no share count.
+            if name.is_empty() || (TOTAL.is_match(&name) && qty.is_none()) {
                 return Ok(());
             }
             let cash = symbol_cell.ends_with("**") || CASH.is_match(&name);

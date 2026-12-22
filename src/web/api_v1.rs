@@ -191,6 +191,7 @@ pub async fn overview(State(st): State<AppState>, ctx: Ctx, Query(q): Query<Over
         "last_sync": last_sync,
         "last_sync_label": ui::time_label(last_sync, ctx.tz),
         "sync_running": sync_running(&mut conn).await?,
+        "attention": attention(&mut conn).await?,
     }))
     .into_response())
 }
@@ -198,6 +199,12 @@ pub async fn overview(State(st): State<AppState>, ctx: Ctx, Query(q): Query<Over
 /// Whether a sync or history download is going right now (started from any tab, device or the
 /// daily job), so a page opened or reloaded mid-sync can say so. A run that never finished
 /// stops counting once the runner would treat it as abandoned.
+/// Banks that need you (sign in again, a new setup token), for the sidebar and Overview.
+async fn attention(conn: &mut sqlx::PgConnection) -> sqlx::Result<Vec<String>> {
+    let links = super::settings::banks::links(conn).await?;
+    Ok(super::settings::banks::attention(&links, chrono::Utc::now()))
+}
+
 async fn sync_running(conn: &mut sqlx::PgConnection) -> sqlx::Result<bool> {
     // Based on the per-connection claims the runner holds (and refreshes) while it works.
     crate::sync::runner::sync_running(conn).await
@@ -217,6 +224,7 @@ pub async fn sidebar(State(st): State<AppState>, ctx: Ctx) -> Res {
         "uncategorized": uncategorized,
         "last_sync_label": ui::time_label(last_sync, ctx.tz),
         "sync_running": sync_running(&mut conn).await?,
+        "attention": attention(&mut conn).await?,
     }))
     .into_response())
 }
@@ -238,7 +246,10 @@ pub async fn transactions(State(st): State<AppState>, Query(p): Query<Params>) -
     .into_response())
 }
 
-/// Daily net worth for the last year. Investment accounts, and accounts kept by hand (a car, a house, a loan), use their
+/// Ten years: more than any source sends, and a stop for a mistyped year.
+pub const MOST_DAYS: i64 = 3653;
+
+/// Daily net worth, as far back as there are transactions. Investment accounts, and accounts kept by hand (a car, a house, a loan), use their
 /// balance history; everything else is walked back from today's balance using the transactions posted since (balances
 /// keep the provider's sign). A closed account counts until the day it closed.
 async fn net_worth_series(conn: &mut sqlx::PgConnection, accounts: &[Account], closed: &[Account], invest_ids: &[Uuid], today: NaiveDate) -> sqlx::Result<(Vec<(NaiveDate, i64)>, NaiveDate)> {
@@ -248,7 +259,7 @@ async fn net_worth_series(conn: &mut sqlx::PgConnection, accounts: &[Account], c
     )
     .fetch_one(&mut *conn)
     .await?;
-    let mut start = first.unwrap_or(today).max(today - Duration::days(365)).min(today - Duration::days(1));
+    let mut start = first.unwrap_or(today).max(today - Duration::days(MOST_DAYS)).min(today - Duration::days(1));
     let other: Vec<&Account> = accounts.iter().filter(|a| !a.investment() && !a.is_manual && a.balance_cents.is_some()).collect();
     let other_ids: Vec<Uuid> = other.iter().map(|a| a.id).collect();
     let now_other: i64 = other.iter().filter_map(|a| a.balance_cents).sum();

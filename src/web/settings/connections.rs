@@ -1,7 +1,7 @@
 //! Settings → Connections: SimpleFIN and Plaid links, syncs and backfills.
 
 use askama::Template;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::{Form, Json};
@@ -11,50 +11,34 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 use crate::web::core::*;
-use crate::web::coverage::{self, InstitutionCoverage, Status};
-use crate::models::{settings, Account};
+use crate::web::coverage;
+use super::banks::{self, Bank, Link, Need};
+use crate::models::settings;
 use crate::state::AppState;
 use crate::sync::policy::{self, backfill_key, Backfill, Trigger};
 use crate::sync::{connections, runner::{self, RunResult, Runner}};
 use crate::util::pluralize;
 use crate::ui;
 
-pub struct ConnView {
-    pub id: Uuid,
-    pub label: String,
+/// SimpleFIN, or every Plaid sign-in together: what belongs to the service rather than to one bank.
+pub struct Service {
+    pub name: &'static str,
     pub plaid: bool,
+    /// The link its forms act on (any of Plaid's: they apply to all of them).
+    pub id: Uuid,
     pub sub: String,
     pub messages: Vec<(bool, String)>,
-    pub paused: Option<String>,
+    pub paused: Vec<String>,
+    /// How far back it has reached.
     pub history: Option<String>,
     pub history_running: bool,
-    /// A sync or history download is fetching this connection right now (a live claim).
+    /// A sync or history download is fetching it right now (a live claim).
     pub syncing: bool,
-    /// How far back its downloaded history reaches.
-    pub history_end: Option<DateTime<Utc>>,
     /// Done, and more than it has could still be loaded.
     pub history_more: bool,
-    /// The oldest transaction this link has actually delivered.
-    pub oldest: Option<chrono::NaiveDate>,
-    /// Why history stops where it does, when the bank sent less than was asked for.
+    /// Why history stops where it does, when the banks sent less than was asked for.
     pub history_note: Option<String>,
-    /// Its accounts, grouped by the institution they came from.
-    pub institutions: Vec<InstAccounts>,
-    pub account_count: usize,
-    pub has_duplicates: bool,
-}
-
-pub struct InstAccounts {
-    pub name: String,
-    pub accounts: Vec<AcctLine>,
-}
-
-pub struct AcctLine {
-    pub name: String,
-    /// Set for a hidden copy: a short tag, and what it means.
-    pub tag: Option<(&'static str, String)>,
-    /// A hidden second copy of another account.
-    pub dup: bool,
+    pub banks: usize,
 }
 
 /// What a past sync's note says, short and without "try again in 15 minutes" (which means nothing
@@ -108,30 +92,25 @@ pub struct RunView {
 #[template(path = "connections.html")]
 struct ConnectionsPage {
     l: Layout,
-    connections: Vec<ConnView>,
-    /// Every Plaid link, shown together in one card.
-    plaid_links: Vec<ConnView>,
-    plaid_accounts: usize,
-    plaid_has_dups: bool,
-    /// All Plaid links together: the least history any of them has, whether one is still downloading, and whether more can be asked for.
-    plaid_history: Option<String>,
-    plaid_note: Option<String>,
-    plaid_running: bool,
-    /// Some Plaid link is being fetched right now.
-    plaid_syncing: bool,
-    plaid_more: bool,
-    plaid_last: String,
+    banks: Vec<Bank>,
+    /// Banks that sync, and how many of those are fine.
+    synced: usize,
+    current: usize,
+    services: Vec<Service>,
     has_simplefin: bool,
+    /// SimpleFIN stopped accepting the saved access: only a new setup token helps.
+    simplefin_ended: bool,
+    simplefin_empty: bool,
+    /// "Chase, Fidelity": already linked through Plaid.
+    plaid_names: String,
+    /// Plaid's keys are set up.
     plaid: bool,
+    /// "Add a bank" is open.
+    adding: bool,
     runs: Vec<RunView>,
-    institutions: Vec<InstitutionCoverage>,
-    verified: usize,
 }
 
 impl ConnectionsPage {
-    fn when(&self, t: &Option<DateTime<Utc>>) -> String {
-        ui::time_label(*t, self.l.tz)
-    }
     fn short(&self, d: &chrono::NaiveDate) -> String {
         ui::short_date(*d, self.l.today)
     }
@@ -164,99 +143,78 @@ fn history_note(plaid: bool, asked: chrono::NaiveDate, oldest: Option<chrono::Na
     })
 }
 
-/// A bank whose balances stopped moving while the link around it kept syncing.
-fn stuck_note(plaid: bool, bank: &str, since: &str) -> String {
-    if plaid {
-        return format!("{bank} hasn't sent Plaid anything newer than {since}. If it stays this way, use Add more accounts to sign in to it again");
-    }
-    format!("{bank}: SimpleFIN has had nothing newer since {since}, so syncing here can't bring more. Open SimpleFIN's website and reconnect {bank} there")
+/// The day a finished download was meant to reach. Its last window can start earlier than that.
+fn asked_for(b: &Backfill, st: &AppState) -> chrono::NaiveDate {
+    st.cfg.local_date(b.next_end.max(b.started_at - chrono::Duration::days(b.target_days)))
 }
 
-pub async fn connections_page(State(st): State<AppState>, ctx: Ctx) -> Res {
-    let mut conn = st.db.acquire().await?;
-    let rows: Vec<(Uuid, String, String, Option<DateTime<Utc>>, Value, Option<DateTime<Utc>>)> =
-        sqlx::query_as("SELECT id, provider, label, last_success_at, last_messages, backoff_until FROM connections ORDER BY created_at")
-            .fetch_all(&mut *conn)
-            .await?;
-    let accounts = Account::all(&mut conn).await?;
-    let syncing = runner::syncing_connections(&mut conn).await?;
-    let oldest_by_link: std::collections::HashMap<Uuid, chrono::NaiveDate> = sqlx::query_as::<_, (Uuid, chrono::NaiveDate)>(
-        "SELECT a.connection_id, min(t.posted_date) FROM transactions t JOIN accounts a ON a.id = t.account_id WHERE a.connection_id IS NOT NULL AND t.merged_from IS NULL GROUP BY 1",
+/// One service's card line: its links' history together (the least any of them has, whether one is still downloading,
+/// and whether more can be asked for), and what they say that isn't about one bank in the list.
+async fn service(conn: &mut sqlx::PgConnection, st: &AppState, ctx: &Ctx, links: Vec<&Link>, banks: &[Bank], syncing: &std::collections::HashSet<Uuid>) -> sqlx::Result<Option<Service>> {
+    let Some(first) = links.first() else { return Ok(None) };
+    let plaid = first.plaid;
+    let ids: Vec<Uuid> = links.iter().map(|l| l.id).collect();
+    let oldest: Option<chrono::NaiveDate> = sqlx::query_scalar(
+        "SELECT min(t.posted_date) FROM transactions t JOIN accounts a ON a.id = t.account_id WHERE a.connection_id = ANY($1) AND t.merged_from IS NULL",
     )
-    .fetch_all(&mut *conn)
-    .await?
-    .into_iter()
-    .collect();
-    let mut views = vec![];
-    let last_ok: Vec<(String, Option<DateTime<Utc>>)> = rows.iter().map(|r| (r.1.clone(), r.3)).collect();
-    for (id, provider, label, last_success, messages, backoff) in rows {
-        let mine: Vec<&Account> = accounts.iter().filter(|a| a.connection_id == Some(id)).collect();
-        let mut by_inst: Vec<InstAccounts> = vec![];
-        for a in &mine {
-            let inst = if a.institution.trim().is_empty() { label.clone() } else { a.institution.clone() };
-            // A second copy of an account another link already brings in is kept out of sight; say so.
-            let shown = match a.duplicate_of.and_then(|d| accounts.iter().find(|x| x.id == d)) {
-                Some(main) => AcctLine { name: a.name(), tag: Some(("Duplicate", format!("Hidden so it isn't counted twice. Same account as {}", main.name()))), dup: true },
-                None if a.hidden => AcctLine { name: a.name(), tag: Some(("Hidden", "Hidden from your accounts and totals".into())), dup: false },
-                None => AcctLine { name: a.name(), tag: None, dup: false },
-            };
-            match by_inst.iter_mut().find(|g| g.name == inst) {
-                Some(g) => g.accounts.push(shown),
-                None => by_inst.push(InstAccounts { name: inst, accounts: vec![shown] }),
-            }
-        }
-        let mut stuck: Vec<(String, chrono::NaiveDate)> = vec![];
-        for g in &by_inst {
-            let dates: Vec<chrono::NaiveDate> = mine.iter().filter(|a| a.institution == g.name).filter_map(|a| a.balance_date).collect();
-            if let Some(d) = dates.iter().max().filter(|d| (ctx.today - **d).num_days() > crate::models::STALE_DAYS) {
-                stuck.push((g.name.clone(), *d));
-            }
-        }
-        by_inst.sort_by_key(|g| g.name.to_lowercase());
-        let names = mine.len();
-        let backfill: Option<Backfill> = settings::get(&mut conn, &backfill_key(id)).await?.and_then(|v| serde_json::from_value(v).ok());
-        let mut msgs: Vec<(bool, String)> = messages
-            .as_array()
-            .map(|a| {
-                a.iter()
-                    .map(|m| {
-                        let code = m["code"].as_str().unwrap_or("");
-                        let inst = m["institution"].as_str().map(|i| format!("{i}: ")).unwrap_or_default();
-                        (code.starts_with("error"), format!("{inst}{}", m["message"].as_str().unwrap_or("")))
-                    })
-                    .collect()
+    .bind(&ids)
+    .fetch_one(&mut *conn)
+    .await?;
+    let mut downloads: Vec<Backfill> = vec![];
+    for id in &ids {
+        downloads.extend(settings::get(&mut *conn, &backfill_key(*id)).await?.and_then(|v| serde_json::from_value(v).ok()));
+    }
+    let running = downloads.iter().any(Backfill::running);
+    let count = banks.iter().filter(|b| if plaid { !b.plaid.is_empty() } else { b.simplefin }).count();
+    let note = downloads.iter().map(|b| asked_for(b, st)).max().filter(|_| !running && count > 0).and_then(|asked| history_note(plaid, asked, oldest));
+    let last = links.iter().filter_map(|l| l.last_success).max();
+    let listed = |n: &str| banks.iter().any(|b| crate::sync::dedupe::same_institution(&b.name, n));
+    Ok(Some(Service {
+        name: first.service(),
+        plaid,
+        id: first.id,
+        sub: format!("{} · Last success {}", pluralize(count as i64, "bank"), ui::within(ui::time_label(last, ctx.tz))),
+        // A Plaid link's messages are on its bank's row.
+        messages: links
+            .iter()
+            .filter(|l| !l.plaid)
+            .flat_map(|l| &l.messages)
+            .filter(|m| m.code != "error.auth" && !m.institution.as_deref().is_some_and(listed))
+            .map(|m| (m.code.starts_with("error"), m.institution.as_deref().map(|i| format!("{i}: ")).unwrap_or_default() + &banks::plain(&m.text, m.institution.as_deref())))
+            .collect(),
+        paused: links
+            .iter()
+            .filter_map(|l| {
+                let until = ui::within(ui::time_label(Some(l.paused_until.filter(|p| *p > Utc::now())?), ctx.tz));
+                Some(format!("{} asked us to slow down, so syncing is paused until {until}", if l.plaid { format!("Plaid ({})", l.name) } else { l.name.clone() }))
             })
-            .unwrap_or_default();
-        let plaid = provider == "plaid";
-        // The link itself is fine, so nothing else says this: one bank behind it has stopped updating. When the whole
-        // link is failing, its own error covers it.
-        if last_success.is_some_and(|t| Utc::now() - t < chrono::Duration::days(2)) {
-            for (bank, since) in &stuck {
-                msgs.push((false, stuck_note(plaid, bank, &since.format("%b %-d").to_string())));
-            }
-        }
-        let oldest = oldest_by_link.get(&id).copied();
-        let note = backfill.as_ref().filter(|b| !b.running()).and_then(|b| history_note(plaid, st.cfg.local_date(b.next_end), oldest));
-        views.push(ConnView {
-            id,
-            plaid,
-            syncing: syncing.contains(&id),
-            sub: format!("{} · Last success {}", pluralize(names as i64, "account"), ui::within(ui::time_label(last_success, ctx.tz))),
-            messages: msgs,
-            paused: backoff.filter(|b| *b > Utc::now()).map(|b| ui::within(ui::time_label(Some(b), ctx.tz))),
-            history_running: backfill.as_ref().is_some_and(|b| b.running()),
-            history_end: backfill.as_ref().map(|b| b.next_end),
-            // Only Plaid can be asked for more than the year already loaded, and only up to two years; and
-            // not when the banks already sent less than was asked for (there is nothing older to load).
-            history_more: plaid && note.is_none() && backfill.as_ref().is_some_and(|b| !b.running() && b.target_days < PLAID_MAX_YEARS * 365),
-            oldest,
-            history_note: note,
-            history: backfill.map(|b| history_text(b.running(), oldest, ctx.today)),
-            institutions: by_inst,
-            account_count: names,
-            has_duplicates: mine.iter().any(|a| a.duplicate_of.is_some()),
-            label,
-        });
+            .collect(),
+        history: (!downloads.is_empty() && count > 0).then(|| history_text(running, oldest, ctx.today)),
+        history_running: running,
+        syncing: ids.iter().any(|i| syncing.contains(i)),
+        // Only Plaid can be asked for more than the year already loaded, and only up to two years; and not when the
+        // banks already sent less than was asked for (there is nothing older to load).
+        history_more: plaid && note.is_none() && downloads.iter().any(|b| !b.running() && b.target_days < PLAID_MAX_YEARS * 365),
+        history_note: note,
+        banks: count,
+    }))
+}
+
+#[derive(Deserialize, Default)]
+pub struct PageQuery {
+    add: Option<String>,
+}
+
+pub async fn connections_page(State(st): State<AppState>, ctx: Ctx, Query(q): Query<PageQuery>) -> Res {
+    let mut conn = st.db.acquire().await?;
+    let links = banks::links(&mut conn).await?;
+    let watched = coverage::load_watched(&mut conn).await?;
+    let facts = coverage::load(&mut conn).await?;
+    let syncing = runner::syncing_connections(&mut conn).await?.into_iter().collect();
+    let banks = banks::build(&links, facts, &watched, ctx.today, Utc::now(), ctx.tz);
+    let mut services = vec![];
+    for plaid in [false, true] {
+        services.extend(service(&mut conn, &st, &ctx, links.iter().filter(|l| l.plaid == plaid).collect(), &banks, &syncing).await?);
     }
     let runs: Vec<(DateTime<Utc>, String, String, Option<String>, Value, i32)> =
         sqlx::query_as("SELECT started_at, trigger, status, note, errors_list, txns_added FROM sync_runs ORDER BY started_at DESC LIMIT 10")
@@ -305,37 +263,22 @@ pub async fn connections_page(State(st): State<AppState>, ctx: Ctx) -> Res {
             }
         })
         .collect();
-    let institutions = coverage::institutions(&mut conn, ctx.today).await?;
-    let verified = institutions.iter().filter(|i| i.status == Status::Verified).count();
-    let plaid_last = last_ok.iter().filter(|(p, _)| p == "plaid").filter_map(|(_, t)| *t).max();
-    let has_simplefin = views.iter().any(|c| !c.plaid);
-    let (plaid_links, connections): (Vec<ConnView>, Vec<ConnView>) = views.into_iter().partition(|c| c.plaid);
-    let plaid_note = plaid_links
-        .iter()
-        .filter_map(|c| c.history_end)
-        .max()
-        .filter(|_| !plaid_links.iter().any(|c| c.history_running))
-        .and_then(|end| history_note(true, st.cfg.local_date(end), plaid_links.iter().filter_map(|c| c.oldest).min()));
+    let simplefin = links.iter().find(|l| !l.plaid);
+    let mut names: Vec<&str> = links.iter().filter(|l| l.plaid).map(|l| l.name.as_str()).collect();
+    names.dedup();
+    let follows = |b: &&Bank| !b.by_hand;
     render(ConnectionsPage {
         l: ctx.layout("Connections"),
-        institutions,
-        verified,
-        has_simplefin,
-        plaid_accounts: plaid_links.iter().map(|c| c.account_count).sum(),
-        plaid_has_dups: plaid_links.iter().any(|c| c.has_duplicates),
-        plaid_history: plaid_links
-            .iter()
-            .filter_map(|c| c.history_end)
-            .max()
-            .map(|_| history_text(plaid_links.iter().any(|c| c.history_running), plaid_links.iter().filter_map(|c| c.oldest).min(), ctx.today)),
-        plaid_note: plaid_note.clone(),
-        plaid_running: plaid_links.iter().any(|c| c.history_running),
-        plaid_syncing: plaid_links.iter().any(|c| c.syncing),
-        plaid_more: plaid_links.iter().any(|c| c.history_more) && plaid_note.is_none(),
-        plaid_last: ui::within(ui::time_label(plaid_last, ctx.tz)),
-        plaid_links,
-        connections,
+        synced: banks.iter().filter(follows).count(),
+        current: banks.iter().filter(follows).filter(|b| b.tone == "ok").count(),
+        has_simplefin: simplefin.is_some(),
+        simplefin_ended: simplefin.is_some_and(Link::refused),
+        simplefin_empty: simplefin.is_some_and(|l| l.last_success.is_some()) && !banks.iter().any(|b| b.simplefin),
+        plaid_names: names.join(", "),
         plaid: st.cfg.plaid_configured(),
+        adding: q.add.is_some() || (links.is_empty() && banks.iter().all(|b| b.by_hand)),
+        banks,
+        services,
         runs,
     })
 }
@@ -373,9 +316,11 @@ async fn connect_and_download(
     Ok(done?)
 }
 
+const NONE_SHARED: &str = "Press Add accounts next to it to choose some";
+
 /// What connecting says once the first download has run, and whether it's an alert: the link can be
 /// saved while its download failed or never ran, and "0 accounts found" alone would hide that.
-fn connect_message(connected: &str, check: &str, r: &RunResult) -> (bool, String) {
+fn connect_message(connected: &str, check: &str, empty: &str, r: &RunResult) -> (bool, String) {
     let note = r.note.clone().unwrap_or_default();
     let parts = match r.status.as_str() {
         "error" => {
@@ -389,20 +334,21 @@ fn connect_message(connected: &str, check: &str, r: &RunResult) -> (bool, String
             return (true, crate::util::sentences(&[connected.to_string(), "Another sync is running, so nothing was downloaded yet. Press Sync now once it's done".into()]));
         }
         "skipped" => return (true, crate::util::sentences(&[format!("{connected}, but nothing was downloaded yet"), note])),
+        _ if r.accounts_seen == 0 => vec![format!("{connected}, but no accounts came with it"), empty.to_string(), note],
         _ => vec![format!("{connected}. {} found. {check}", pluralize(r.accounts_seen, "account")), note],
     };
     (false, crate::util::sentences(&parts))
 }
 
-/// Claims a SimpleFIN setup token, then downloads history.
+/// Claims a SimpleFIN setup token (however it was wrapped when copied), then downloads history.
 pub async fn connect_simplefin(State(st): State<AppState>, ctx: Ctx, Form(f): Form<SetupTokenForm>) -> Res {
-    let token = f.setup_token.unwrap_or_default().trim().to_string();
+    let token = f.setup_token.unwrap_or_default().split_whitespace().collect::<String>();
     let s = st.clone();
     let result = match connect_and_download(&st, async move { connections::connect_simplefin(&s.db, &s.cfg, s.http.as_ref(), &token).await }).await? {
         Ok(r) => r,
         Err(e) => return Ok(ctx.redirect_alert("/settings/connections", &e)),
     };
-    let (alert, text) = connect_message("SimpleFIN connected", "Check each institution below", &result);
+    let (alert, text) = connect_message("SimpleFIN connected", "Check each bank below", "Add your banks on SimpleFIN's website, then press Sync now", &result);
     Ok(if alert { ctx.redirect_alert("/settings/connections", &text) } else { ctx.redirect_notice("/settings/connections", &text) })
 }
 
@@ -447,7 +393,7 @@ pub async fn backfill(State(st): State<AppState>, ctx: Ctx, Path(id): Path<Uuid>
         conn.commit().await?;
     }
     let downloading: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM sync_runs WHERE status = 'running' AND trigger IN ('backfill', 'connect') AND started_at > now() - make_interval(mins => $1))",
+        "SELECT EXISTS (SELECT 1 FROM sync_runs WHERE status = 'running' AND trigger IN ('backfill', 'connect', 'reconnect') AND started_at > now() - make_interval(mins => $1))",
     )
     .bind(policy::LOCK_STALE_MIN as i32)
     .fetch_one(&st.db)
@@ -507,15 +453,15 @@ pub async fn plaid_exchange(State(st): State<AppState>, ctx: Ctx, Json(b): Json<
         Ok(r) => r,
         Err(e) => return Ok(json_error(StatusCode::UNPROCESSABLE_ENTITY, &e)),
     };
-    let (alert, msg) = connect_message(&format!("{institution} connected"), "Check it below", &result);
+    let (alert, msg) = connect_message(&format!("{institution} connected"), "Check it below", NONE_SHARED, &result);
     Ok(with_flash_kind(Json(json!({ "ok": true, "redirect": "/settings/connections" })).into_response(), &msg, alert, ctx.secure))
 }
 
 pub async fn reconnected(State(st): State<AppState>, ctx: Ctx, Path(id): Path<Uuid>) -> Res {
     connections::mark_reconnected(&st.db, id).await?;
     // Fetch this link now, so accounts just added show up right away.
-    let result = runner(&st).run_detached(Trigger::Connect, Some(vec![id])).await?;
-    let (alert, msg) = connect_message("Updated", "Check them below", &result);
+    let result = runner(&st).run_detached(Trigger::Reconnect, Some(vec![id])).await?;
+    let (alert, msg) = connect_message("Updated", "Check them below", NONE_SHARED, &result);
     Ok(with_flash_kind(Json(json!({ "ok": true, "redirect": "/settings/connections" })).into_response(), &msg, alert, ctx.secure))
 }
 

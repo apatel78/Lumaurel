@@ -34,11 +34,11 @@ fn too_many() -> Response {
 }
 
 /// Starts a session and replies to the passkey script with where to go next.
-async fn signed_in_reply(st: &AppState, ctx: &Ctx, restricted: bool, trusted: bool, to: &str) -> Res {
+async fn signed_in_reply(st: &AppState, ctx: &Ctx, passkey: uuid::Uuid, trusted: bool, to: &str) -> Res {
     let mut conn = st.db.acquire().await?;
-    let token = sessions::start(&mut conn, &st.keys.sessions, ctx.user_agent.as_deref(), restricted, trusted).await?;
+    let token = sessions::start(&mut conn, &st.keys.sessions, ctx.user_agent.as_deref(), false, trusted, Some(passkey)).await?;
     let mut r = Json(json!({ "ok": true, "redirect": to })).into_response();
-    add_cookie(&mut r, &session_cookie(&token, ctx.secure, trusted && !restricted));
+    add_cookie(&mut r, &session_cookie(&token, ctx.secure, trusted));
     Ok(r)
 }
 
@@ -90,11 +90,11 @@ pub async fn login(State(st): State<AppState>, ctx: Ctx, headers: axum::http::He
     }
     let ok = passkeys::complete_authentication(&mut conn, &st.webauthn, body.credential, &ceremony_id(&headers)).await?;
     rate_limit::record(&mut conn, &ctx.ip, "login", ok.is_some()).await?;
-    if ok.is_none() {
-        return Ok(json_error(StatusCode::UNAUTHORIZED, "That passkey was not accepted"));
-    }
+    let Some(passkey) = ok else {
+        return Ok(json_error(StatusCode::UNAUTHORIZED, "That passkey was not accepted. If it was removed, use another one or a recovery code"));
+    };
     drop(conn);
-    signed_in_reply(&st, &ctx, false, body.remember, "/").await
+    signed_in_reply(&st, &ctx, passkey, body.remember, "/").await
 }
 
 pub async fn logout(State(st): State<AppState>, ctx: Ctx) -> Res {
@@ -190,7 +190,7 @@ pub async fn setup_create(State(st): State<AppState>, ctx: Ctx, headers: axum::h
     rate_limit::record(&mut tx, &ctx.ip, "setup", true).await?;
     sqlx::query("DELETE FROM owner_sessions").execute(&mut *tx).await?;
     let codes = owner::replace_recovery_codes(&mut tx, &st.keys.recovery).await?;
-    let token = sessions::start(&mut tx, &st.keys.sessions, ctx.user_agent.as_deref(), false, body.remember).await?;
+    let token = sessions::start(&mut tx, &st.keys.sessions, ctx.user_agent.as_deref(), false, body.remember, Some(added)).await?;
     tx.commit().await?;
     let mut r = Json(json!({ "ok": true, "redirect": "/setup/done" })).into_response();
     add_cookie(&mut r, &session_cookie(&token, ctx.secure, body.remember));
@@ -238,14 +238,23 @@ struct SetupDonePage {
     codes: Vec<String>,
 }
 
-pub async fn setup_done(State(st): State<AppState>, ctx: Ctx, headers: axum::http::HeaderMap) -> Res {
+/// Pages showing new codes keep them (for ten minutes) until you say you saved them, so a reload doesn't lose them.
+#[derive(Deserialize)]
+pub struct SavedQuery {
+    pub saved: Option<String>,
+}
+
+pub async fn setup_done(State(st): State<AppState>, ctx: Ctx, Query(q): Query<SavedQuery>, headers: axum::http::HeaderMap) -> Res {
     if !ctx.signed_in() {
         return Ok(redirect("/login"));
     }
     let Some(codes) = take_codes(&st, &headers) else { return Ok(redirect("/")) };
-    let mut r = render(SetupDonePage { l: ctx.layout("Recovery codes"), codes })?;
-    add_cookie(&mut r, &clear_codes_cookie(ctx.secure));
-    Ok(r)
+    if q.saved.is_some() {
+        let mut r = redirect("/");
+        add_cookie(&mut r, &clear_codes_cookie(ctx.secure));
+        return Ok(r);
+    }
+    render(SetupDonePage { l: ctx.layout("Recovery codes"), codes })
 }
 
 // ---- Recovery ---------------------------------------------------------------------
@@ -280,7 +289,7 @@ pub async fn recover(State(st): State<AppState>, ctx: Ctx, Form(f): Form<CodeFor
             RecoverPage { l: ctx.layout("Recovery code"), error: Some("That recovery code is not valid or was already used".into()) },
         );
     }
-    let token = sessions::start(&mut conn, &st.keys.sessions, ctx.user_agent.as_deref(), true, false).await?;
+    let token = sessions::start(&mut conn, &st.keys.sessions, ctx.user_agent.as_deref(), true, false, None).await?;
     let mut r = redirect("/recover/passkey");
     add_cookie(&mut r, &session_cookie(&token, ctx.secure, false));
     Ok(r)
@@ -332,10 +341,10 @@ pub async fn enroll(State(st): State<AppState>, ctx: Ctx, Form(f): Form<EnrollFo
     if !ok {
         return render_status(
             StatusCode::UNPROCESSABLE_ENTITY,
-            page("That link has expired or was already used. Make a new one on your signed-in device: More → Security"),
+            page("That link has expired or was already used. Make a new one on your signed-in device, under Settings → Security"),
         );
     }
-    let token = sessions::start(&mut conn, &st.keys.sessions, ctx.user_agent.as_deref(), true, false).await?;
+    let token = sessions::start(&mut conn, &st.keys.sessions, ctx.user_agent.as_deref(), true, false, None).await?;
     let mut r = redirect("/recover/passkey");
     add_cookie(&mut r, &session_cookie(&token, ctx.secure, false));
     Ok(r)
@@ -343,9 +352,11 @@ pub async fn enroll(State(st): State<AppState>, ctx: Ctx, Form(f): Form<EnrollFo
 
 // ---- Adding a passkey (signed in, or with a recovery session) ----------------------------
 
+const TOOK_TOO_LONG: &str = "This took too long, so you were signed out. Use another recovery code or a new link";
+
 pub async fn passkey_options(State(st): State<AppState>, ctx: Ctx) -> Res {
     if ctx.session.is_none() {
-        return Ok(json_error(StatusCode::UNAUTHORIZED, "Not signed in"));
+        return Ok(json_error(StatusCode::UNAUTHORIZED, TOOK_TOO_LONG));
     }
     if ctx.session.as_ref().is_some_and(|s| s.demo_locked) {
         return Ok(json_error(StatusCode::FORBIDDEN, "Leave demo mode with your passkey first"));
@@ -356,23 +367,25 @@ pub async fn passkey_options(State(st): State<AppState>, ctx: Ctx) -> Res {
 }
 
 pub async fn add_passkey(State(st): State<AppState>, ctx: Ctx, headers: axum::http::HeaderMap, Json(body): Json<CredentialBody>) -> Res {
-    let Some(session) = &ctx.session else { return Ok(json_error(StatusCode::UNAUTHORIZED, "Not signed in")) };
+    let Some(session) = &ctx.session else { return Ok(json_error(StatusCode::UNAUTHORIZED, TOOK_TOO_LONG)) };
     if session.demo_locked {
         return Ok(json_error(StatusCode::FORBIDDEN, "Leave demo mode with your passkey first"));
     }
     let label = body.device_label.clone().filter(|l| !l.trim().is_empty()).unwrap_or_else(|| policy::device_label(ctx.user_agent.as_deref()).into());
     let mut conn = st.db.acquire().await?;
-    if passkeys::complete_registration(&mut conn, &st.webauthn, body.credential, &ceremony_id(&headers), &label).await?.is_none() {
+    let Some(added) = passkeys::complete_registration(&mut conn, &st.webauthn, body.credential, &ceremony_id(&headers), &label).await? else {
         return Ok(json_error(StatusCode::UNPROCESSABLE_ENTITY, "Passkey could not be verified. Please try again"));
-    }
+    };
     let mut r = Json(json!({ "ok": true, "redirect": "/settings/security" })).into_response();
     if session.restricted {
         // Swap the limited session for a new full one (new token), rather than upgrading it in place.
         sqlx::query("DELETE FROM owner_sessions WHERE id = $1").bind(&session.id).execute(&mut *conn).await?;
-        let token = sessions::start(&mut conn, &st.keys.sessions, ctx.user_agent.as_deref(), false, false).await?;
-        add_cookie(&mut r, &session_cookie(&token, ctx.secure, false));
+        let token = sessions::start(&mut conn, &st.keys.sessions, ctx.user_agent.as_deref(), false, body.remember, Some(added)).await?;
+        add_cookie(&mut r, &session_cookie(&token, ctx.secure, body.remember));
     }
-    Ok(with_flash(r, "Passkey added", ctx.secure))
+    // After a recovery code or a new device is when an old one may be lost.
+    let said = if session.restricted { "Passkey added. If you lost a device, remove its passkey here: that signs it out too" } else { "Passkey added" };
+    Ok(with_flash(r, said, ctx.secure))
 }
 
 // ---- Demo mode lock ----------------------------------------------------------
@@ -426,7 +439,12 @@ pub async fn demo_lock_settings(State(st): State<AppState>, ctx: Ctx, headers: a
         }
     }
     crate::models::settings::set(&mut conn, DEMO_LOCK_SETTING, &json!(body.required)).await?;
-    Ok(Json(json!({ "ok": true, "required": body.required })).into_response())
+    // Turned on from inside demo mode: that's the session about to be handed over, so it's locked now.
+    let locked = body.required && ctx.demo && session_id(&ctx).is_some();
+    if locked {
+        sqlx::query("UPDATE owner_sessions SET demo_locked = true WHERE id = $1").bind(session_id(&ctx)).execute(&mut *conn).await?;
+    }
+    Ok(Json(json!({ "ok": true, "required": body.required, "locked": locked })).into_response())
 }
 
 /// POST: demo mode was just turned on. With the setting on, this session is locked into it.

@@ -36,6 +36,21 @@ pub struct RangeQuery {
     to: Option<String>,
 }
 
+/// GET /settings/export/backup: everything in one file.
+pub async fn download_backup(State(st): State<AppState>, ctx: Ctx) -> Res {
+    let mut conn = st.db.acquire().await?;
+    let body = crate::backup::make(&mut conn, chrono::Utc::now()).await?;
+    Ok((
+        [
+            (header::CONTENT_TYPE, "application/octet-stream".to_string()),
+            (header::CONTENT_DISPOSITION, format!("attachment; filename=\"lumaurel-backup-{}.gz\"", ctx.today)),
+            (header::CACHE_CONTROL, "no-store".to_string()),
+        ],
+        body,
+    )
+        .into_response())
+}
+
 fn dec(c: Option<i64>) -> String {
     c.map(money::to_decimal).unwrap_or_default()
 }
@@ -50,6 +65,7 @@ pub async fn export_download(State(st): State<AppState>, ctx: Ctx, Path(kind): P
     let (Ok(from), Ok(to)) = (parse(&q.from), parse(&q.to)) else { return Ok(ctx.redirect_alert("/settings/export", "Dates are YYYY-MM-DD")) };
     let mut conn = st.db.acquire().await?;
     let mut w = csv::Writer::from_writer(vec![]);
+    let mut any = false;
     match kind.as_str() {
         // A split transaction is one row per piece.
         "transactions" => {
@@ -70,6 +86,7 @@ pub async fn export_download(State(st): State<AppState>, ctx: Ctx, Path(kind): P
             .fetch_all(&mut *conn)
             .await?;
             w.write_record(["Date", "Account", "Institution", "Payee", "Bank description", "Amount", "Category", "Kind", "Note", "Pending", "Split", "Source", "Id", "Also in"])?;
+            any |= !rows.is_empty();
             for r in rows {
                 w.write_record([
                     r.1.to_string(),
@@ -102,6 +119,7 @@ pub async fn export_download(State(st): State<AppState>, ctx: Ctx, Path(kind): P
             .fetch_all(&mut *conn)
             .await?;
             w.write_record(["Date", "Account", "Institution", "Type", "Balance", "Available", "Source"])?;
+            any |= !rows.is_empty();
             for r in rows {
                 w.write_record([
                     r.0.to_string(),
@@ -128,6 +146,7 @@ pub async fn export_download(State(st): State<AppState>, ctx: Ctx, Path(kind): P
             .fetch_all(&mut *conn)
             .await?;
             w.write_record(["Date", "Account", "Institution", "Symbol", "Name", "Type", "Shares", "Price", "Value", "Cost basis"])?;
+            any |= !rows.is_empty();
             for r in rows {
                 w.write_record([
                     r.0.to_string(),
@@ -144,6 +163,9 @@ pub async fn export_download(State(st): State<AppState>, ctx: Ctx, Path(kind): P
             }
         }
         _ => return Err(AppError::NotFound),
+    }
+    if !any {
+        return Ok(ctx.redirect_alert("/settings/export", "There's nothing to download for those dates"));
     }
     let body = w.into_inner().map_err(|e| anyhow::anyhow!(e.to_string()))?;
     let filename = format!("lumaurel-{kind}-{}.csv", ctx.today);

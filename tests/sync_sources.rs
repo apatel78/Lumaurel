@@ -203,7 +203,7 @@ async fn app(db: PgPool) -> App {
     let state = AppState::new(db, cfg, banks.clone()).unwrap();
     let mut a = App { router: web::router(state.clone(), "static"), state, banks, cookie: None };
     let mut conn = a.state.db.acquire().await.unwrap();
-    let token = sessions::start(&mut conn, &a.state.keys.sessions, Some("test"), false, false).await.unwrap();
+    let token = sessions::start(&mut conn, &a.state.keys.sessions, Some("test"), false, false, None).await.unwrap();
     a.cookie = Some(format!("lumaurel_session={token}"));
     a
 }
@@ -362,7 +362,8 @@ async fn both_sources_sync_and_each_waits_only_for_itself(db: PgPool) {
     assert_eq!(source(&r, sf).requests, a.requests(sf).await);
     assert_eq!(source(&r, chase).requests, a.requests(chase).await);
 
-    // Both just fetched: each names its own wait.
+    // Right after connecting, asking again is fine (banks are still being added); after that each names its own wait.
+    sqlx::query("UPDATE connections SET created_at = now() - interval '2 hours'").execute(&a.state.db).await.unwrap();
     let r = a.runner().run(Trigger::Manual).await.unwrap();
     assert_eq!(r.status, "skipped");
     assert_eq!(r.note.as_deref(), Some("SimpleFIN is already up to date. Try again in 15 minutes. Plaid is already up to date. Try again in 2 minutes"));
@@ -876,7 +877,7 @@ async fn messages_point_at_settings_and_name_plaid_in_our_own_words(db: PgPool) 
     a.banks.plaid.fail(Some(429));
     let r = a.runner().run(Trigger::Cron).await.unwrap();
     assert_eq!(r.status, "error");
-    assert_eq!(a.conn_row(sf).await.1[0]["message"], "SimpleFIN rejected the saved access. Reconnect SimpleFIN on Settings → Connections");
+    assert_eq!(a.conn_row(sf).await.1[0]["message"], "SimpleFIN rejected the saved access. It needs a new setup token: paste one on the Connections page");
     let plaid = a.conn_row(chase).await.1;
     assert_eq!(plaid[0]["message"], "Plaid (Chase) asked us to slow down (too many requests); this link pauses for a day");
     let page = a.page().await;
@@ -965,7 +966,7 @@ async fn approving_investments_later_brings_holdings_without_another_sync(db: Pg
     let id = a.plaid("Fidelity").await;
     a.runner().run_only(Trigger::Connect, Some(&[id])).await.unwrap();
     assert_eq!(a.scalar::<i64>("SELECT count(*) FROM holding_snapshots").await, 0);
-    assert!(a.conn_row(id).await.1.to_string().contains("approve investments"), "linking says what is missing: {}", a.conn_row(id).await.1);
+    assert!(a.conn_row(id).await.1.to_string().contains("Allow investments"), "linking says what is missing: {}", a.conn_row(id).await.1);
     a.banks.refuse.lock().unwrap().clear();
     let r = a.send(a.post(&format!("/settings/connections/{id}/reconnected")).header(header::CONTENT_TYPE, "application/json").body(Body::from("{}")).unwrap()).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);

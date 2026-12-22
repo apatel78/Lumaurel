@@ -189,7 +189,7 @@ fn pick(header: &[String], taken: &mut HashSet<String>, patterns: &[&str]) -> Op
 /// A first guess from the header row.
 pub fn guess_txn(header: &[String]) -> TxnMapping {
     let mut taken = HashSet::new();
-    let date = pick(header, &mut taken, &["^post(ed|ing)? date$", "^(transaction |trans )?date$", "date", "^(fecha|datum|buchungstag|buchungsdatum|data|datum)( .*)?$"]);
+    let date = pick(header, &mut taken, &["^post(ed|ing)? date$", "^(transaction |trans )?date$", "date", "^(fecha|datum|buchungstag|buchungsdatum|buchung|data|valuta|wertstellung)( .*)?$"]);
     let balance = pick(header, &mut taken, &["balance", r"\bbal\b", "^(saldo|solde|kontostand)( .*)?$"]);
     let debit = pick(header, &mut taken, &["^(debit|withdrawal|withdrawals|money out|charge|charges)( amount)?$", "^(cargo|cargos|debe|soll|debit|retrait|retraits|dare|addebito|addebiti|uscite)( .*)?$"]);
     let credit = pick(header, &mut taken, &["^(credit|deposit|deposits|money in|payment|payments)( amount)?$", "^(abono|abonos|haber|haben|credit|depot|depots|avere|accredito|accrediti|entrate)( .*)?$"]);
@@ -197,7 +197,7 @@ pub fn guess_txn(header: &[String]) -> TxnMapping {
     let description = pick(
         header,
         &mut taken,
-        &["^description$", "^(transaction )?(description|details)$", "^(action|transaction|type)$", "description|details|narrative", "^(concepto|descripcion|beschreibung|verwendungszweck|buchungstext|libelle|descrizione|descricao)$", "^name$", "merchant", "payee", "memo"],
+        &["^description$", "^(transaction )?(description|details)$", "^(action|transaction|type)$", "description|details|narrative", "^(auftraggeber|empfanger|beguenstigter|begunstigter)( .*)?$", "^(concepto|descripcion|beschreibung|verwendungszweck|buchungstext|libelle|descrizione|descricao)$", "^name$", "merchant", "payee", "memo"],
     );
     let payee = pick(header, &mut taken, &["^(payee|merchant)( name)?$", "^security( description| name)?$"]);
     let memo = pick(header, &mut taken, &["^memo$|^notes?$"]);

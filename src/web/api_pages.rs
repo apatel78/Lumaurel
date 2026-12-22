@@ -530,6 +530,11 @@ pub async fn accounts(State(st): State<AppState>, ctx: Ctx) -> Res {
             v["kept"] = k;
             Some(v)
         }).collect::<Vec<_>>(),
+        // Pairs that look like one account, for you to decide.
+        "same_maybe": crate::sync::dedupe::suggestions(&mut conn).await?.iter().filter_map(|(kept, dup, why)| {
+            let find = |id: &Uuid| all.iter().find(|a| a.id == *id).map(|a| account_json(a, now, ctx.tz));
+            Some(json!({ "kept": find(kept)?, "duplicate": find(dup)?, "why": why }))
+        }).collect::<Vec<_>>(),
         "types": types_json(),
         "last_sync_label": ui::time_label(last_sync, ctx.tz),
         "today": ctx.today,
@@ -548,7 +553,7 @@ pub async fn account(State(st): State<AppState>, ctx: Ctx, Path(id): Path<Uuid>,
     .fetch_all(&mut *conn)
     .await?;
     // Syncs only know today's balance, so the days before the first sync are worked out from the transactions
-    // (up to a year back): each day's balance is the first known one with the later transactions taken back off.
+    // (all the way back): each day's balance is the first known one with the later transactions taken back off.
     // The ones on record, to change or delete (yours only: a bank's come back with the next sync).
     let recorded: Vec<(NaiveDate, i64)> = if a.is_manual { rows.iter().rev().map(|(d, c)| (*d, display_balance(&a.account_type, *c))).collect() } else { vec![] };
     let mut raw = rows;
@@ -556,7 +561,7 @@ pub async fn account(State(st): State<AppState>, ctx: Ctx, Path(id): Path<Uuid>,
     // Not for investment accounts: buying something there only moves money between cash and the holding, so the
     // transactions say nothing about the total.
     if let Some(&(first_day, first_balance)) = raw.first().filter(|_| !a.investment()) {
-        let floor = ctx.today - Duration::days(365);
+        let floor = ctx.today - Duration::days(super::api_v1::MOST_DAYS);
         let daily: Vec<(NaiveDate, i64)> = sqlx::query_as(
             "SELECT posted_date, sum(amount_cents)::bigint FROM transactions
              WHERE account_id = $1 AND NOT pending AND posted_date <= $2 AND posted_date >= $3 GROUP BY 1 ORDER BY 1 DESC",
@@ -597,12 +602,20 @@ pub async fn account(State(st): State<AppState>, ctx: Ctx, Path(id): Path<Uuid>,
     let apy = if a.account_type == "hysa" { crate::apy::for_id(&mut conn, id, &a.name(), ctx.today).await? } else { None };
     let holdings = if a.investment() { report::holdings(&mut conn, &[id], ctx.today - Duration::days(30)).await? } else { vec![] };
     let last_sync = last_sync_success(&mut conn).await?;
+    let sources: Vec<String> = sqlx::query_scalar(
+        "SELECT DISTINCT c.provider FROM accounts x JOIN connections c ON c.id = x.connection_id WHERE x.id = $1 OR x.duplicate_of = $1 ORDER BY 1 DESC",
+    )
+    .bind(id)
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut page_account = account_json(&a, chrono::Utc::now(), ctx.tz);
+    page_account["sources"] = json!(sources.iter().map(|p| models::provider_label(p)).collect::<Vec<_>>());
     Ok(Json(json!({
         "last_sync_label": ui::time_label(last_sync, ctx.tz),
         "loan": loan,
         "apy": apy,
         "holdings": holdings.iter().map(holding_json).collect::<Vec<_>>(),
-        "account": account_json(&a, chrono::Utc::now(), ctx.tz),
+        "account": page_account,
         "history": series(&history),
         "balances": series(&recorded),
         "txn_count": txn_count,
@@ -622,8 +635,16 @@ pub async fn account(State(st): State<AppState>, ctx: Ctx, Path(id): Path<Uuid>,
 
 /// A loan's typed terms, and what's been paid a month lately.
 async fn loan_json(conn: &mut sqlx::PgConnection, id: Uuid, today: NaiveDate) -> sqlx::Result<Value> {
-    let (rate, payment): (Option<i32>, Option<i64>) =
-        sqlx::query_as("SELECT interest_rate_bps, monthly_payment_cents FROM accounts WHERE id = $1").bind(id).fetch_one(&mut *conn).await?;
+    // Typed ones win; otherwise what the bank sent (through either copy of the account).
+    let (rate, payment, bank_rate, bank_payment): (Option<i32>, Option<i64>, Option<i32>, Option<i64>) = sqlx::query_as(
+        "SELECT a.interest_rate_bps, a.monthly_payment_cents, round((l.terms->>'interest_rate_percent')::numeric * 100)::int, (l.terms->>'minimum_payment_cents')::bigint
+         FROM accounts a LEFT JOIN LATERAL (SELECT x.extra->'liability' AS terms FROM accounts x
+           WHERE (x.id = a.id OR x.duplicate_of = a.id) AND x.extra->'liability' IS NOT NULL ORDER BY x.id = a.id DESC LIMIT 1) l ON true
+         WHERE a.id = $1",
+    )
+    .bind(id)
+    .fetch_one(&mut *conn)
+    .await?;
     let paid: Option<i64> = sqlx::query_scalar(
         "SELECT (sum(amount_cents) / greatest(count(DISTINCT date_trunc('month', posted_date)), 1))::bigint FROM transactions
          WHERE account_id = $1 AND amount_cents > 0 AND NOT pending AND posted_date > $2",
@@ -632,7 +653,7 @@ async fn loan_json(conn: &mut sqlx::PgConnection, id: Uuid, today: NaiveDate) ->
     .bind(today - Duration::days(92))
     .fetch_one(conn)
     .await?;
-    Ok(json!({ "rate_bps": rate, "payment_cents": payment, "average_payment_cents": paid }))
+    Ok(json!({ "rate_bps": rate.or(bank_rate), "payment_cents": payment.or(bank_payment), "from_bank": rate.is_none() && bank_rate.is_some(), "average_payment_cents": paid }))
 }
 
 // ---- Categories ----------------------------------------------------------------

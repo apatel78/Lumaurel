@@ -26,8 +26,8 @@ export function SettingsPage({ version }: PageProps) {
     ["#/settings/categories", "Categories", "Categorize spending and income"],
     ["#/rules", "Autocategorize", "Categorize transactions when they appear"],
     ["/settings/connections", "Connections", "Manage financial institutions"],
-    ["/settings/import", "Import Data", "Add CSV files from unsupported financial institutions"],
-    ["/settings/export", "Export Data", "Download your data as a CSV file"],
+    ["/settings/import", "Import Data", "Add CSV files from other institutions, or restore a backup"],
+    ["/settings/export", "Export Data", "Download a full backup or CSV files"],
     ["/settings/security", "Security", "Manage passkeys, devices, and recovery codes"],
   ]
   return (
@@ -113,7 +113,7 @@ export function GeneralPage({ run }: PageProps) {
                       return
                     }
                   }
-                  if (await run(api.setDemoLockRequired(required, credential))) setLock({ required, locked: lock?.locked ?? false })
+                  if (await run(api.setDemoLockRequired(required, credential))) api.demoLock().then(setLock, () => setLock({ required, locked: false }))
                 }}
               />
               <span />

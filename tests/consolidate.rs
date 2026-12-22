@@ -572,3 +572,137 @@ async fn your_latest_edits_and_each_accounts_own_name_survive_switching_copies(d
     assert_eq!(of(dup), (Some("Second name".into()), Some(385)));
     assert_eq!(of(kept), (None, None), "it never had one of its own");
 }
+
+// ---- Edits on pending charges ---------------------------------------------------
+
+fn bank_txn(id: &str, date: NaiveDate, cents: i64, what: &str, pending: bool) -> lumaurel::providers::Txn {
+    lumaurel::providers::Txn {
+        source_txn_id: id.into(),
+        posted_date: Some(date),
+        transacted_date: None,
+        amount_cents: cents,
+        description: what.into(),
+        payee: None,
+        memo: None,
+        pending,
+        raw: None,
+    }
+}
+
+async fn ingest(db: &PgPool, account: Uuid, txns: &[lumaurel::providers::Txn], with_pending: bool) {
+    let mut conn = db.acquire().await.unwrap();
+    lumaurel::sync::txn_ingest::ingest(&mut conn, account, "simplefin", txns, day(-10), day(0), with_pending, day(0), Utc::now()).await.unwrap();
+}
+
+/// Name, note, whether it's in a trip, amount, and how many splits.
+async fn edits(db: &PgPool, account: Uuid) -> Vec<(Option<String>, Option<String>, bool, i64, i64)> {
+    sqlx::query_as(
+        "SELECT display_name, note, trip_id IS NOT NULL, amount_cents, (SELECT count(*) FROM transaction_splits s WHERE s.transaction_id = t.id)
+         FROM transactions t WHERE account_id = $1 ORDER BY amount_cents",
+    )
+    .bind(account)
+    .fetch_all(db)
+    .await
+    .unwrap()
+}
+
+async fn edit_all(db: &PgPool) {
+    sqlx::query("WITH t AS (INSERT INTO trips (name, start_date, end_date) VALUES ('Away', '2026-12-01', '2026-12-31') RETURNING id) UPDATE transactions SET display_name = 'Dinner', note = 'with friends', trip_id = (SELECT id FROM t)")
+        .execute(db)
+        .await
+        .unwrap();
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn what_you_set_on_a_pending_charge_stays_when_it_posts_even_with_a_tip(db: PgPool) {
+    let card = account(&db, connection(&db, "simplefin").await, "Card", "credit_card").await;
+    ingest(&db, card, &[bank_txn("p1", day(-2), -4_200, "OSTERIA ROMA", true), bank_txn("p2", day(-2), -1_000, "CORNER SHOP", true)], true).await;
+    edit_all(&db).await;
+    sqlx::query("INSERT INTO transaction_splits (transaction_id, amount_cents, category_id, position) SELECT id, -500, (SELECT min(id) FROM categories), n FROM transactions, generate_series(0, 1) n WHERE amount_cents = -1000").execute(&db).await.unwrap();
+    ingest(&db, card, &[bank_txn("a", day(-1), -5_040, "OSTERIA ROMA", false), bank_txn("b", day(-1), -1_000, "CORNER SHOP", false), bank_txn("c", day(-1), -5_100, "ANOTHER PLACE", false)], true).await;
+    let (name, note) = (Some("Dinner".to_string()), Some("with friends".to_string()));
+    assert_eq!(edits(&db, card).await, vec![(None, None, false, -5_100, 0), (name.clone(), note.clone(), true, -5_040, 0), (name, note, true, -1_000, 2)]);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_history_download_leaves_pending_charges_alone(db: PgPool) {
+    let card = account(&db, connection(&db, "plaid").await, "Card", "credit_card").await;
+    ingest(&db, card, &[bank_txn("p1", day(-2), -4_200, "OSTERIA ROMA", true)], true).await;
+    edit_all(&db).await;
+    ingest(&db, card, &[bank_txn("old", day(-9), -900, "CORNER SHOP", false)], false).await;
+    assert_eq!(edits(&db, card).await.len(), 2);
+    assert_eq!(edits(&db, card).await[0].1.as_deref(), Some("with friends"));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_pending_charge_only_the_other_source_has_outlives_a_sync(db: PgPool) {
+    let (kept, dup) = linked_pair(&db, "credit_card").await;
+    txn(&db, dup, "plaid", day(-1), -4_200, "OSTERIA ROMA", true).await;
+    merge(&db).await;
+    edit_all(&db).await;
+    ingest(&db, kept, &[], true).await;
+    merge(&db).await;
+    assert_eq!(edits(&db, kept).await[0].1.as_deref(), Some("with friends"));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_charge_pending_on_one_side_and_posted_with_a_tip_on_the_other_counts_once(db: PgPool) {
+    let (kept, dup) = linked_pair(&db, "credit_card").await;
+    for (account, cents, pending) in [(kept, -5_040, false), (dup, -4_200, true)] {
+        let t = txn(&db, account, "x", day(-1), cents, "OSTERIA ROMA", pending).await;
+        sqlx::query("UPDATE transactions SET payee_normalized = 'OSTERIA ROMA' WHERE id = $1").bind(t).execute(&db).await.unwrap();
+    }
+    merge(&db).await;
+    assert_eq!(counted(&db).await.iter().map(|t| t.1).collect::<Vec<_>>(), [-5_040]);
+}
+
+// ---- Which accounts are one -----------------------------------------------------
+
+#[sqlx::test(migrations = "./migrations")]
+async fn an_account_kept_by_hand_follows_the_banks_balance_once_combined(db: PgPool) {
+    let bank = account(&db, connection(&db, "simplefin").await, "Checking", "checking").await;
+    let mine: Uuid = sqlx::query_scalar("INSERT INTO accounts (source_account_id, institution, source_name, account_type, is_manual) VALUES ('m', 'Fidelity', 'My checking', 'checking', true) RETURNING id").fetch_one(&db).await.unwrap();
+    balance(&db, mine, "manual", day(-7), 100_000).await;
+    balance(&db, bank, "simplefin", day(0), 90_000).await;
+    let mut conn = db.acquire().await.unwrap();
+    dedupe::mark(&mut conn, mine, bank).await.unwrap().unwrap();
+    assert_eq!(latest_balance(&db, mine).await, 90_000);
+    balance(&db, bank, "simplefin", day(1), 80_000).await;
+    merge(&db).await;
+    assert_eq!(latest_balance(&db, mine).await, 80_000);
+    // One you type for a later day is yours.
+    balance(&db, mine, "manual", day(2), 70_000).await;
+    merge(&db).await;
+    assert_eq!(latest_balance(&db, mine).await, 70_000);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn accounts_that_only_share_a_balance_are_asked_about_not_combined(db: PgPool) {
+    let a = account(&db, connection(&db, "simplefin").await, "Total Checking", "checking").await;
+    let b = account(&db, connection(&db, "plaid").await, "College Checking", "checking").await;
+    balance(&db, a, "simplefin", day(0), 500_000).await;
+    balance(&db, b, "plaid", day(0), 504_000).await;
+    let mut conn = db.acquire().await.unwrap();
+    assert_eq!(dedupe::link(&mut conn).await.unwrap(), 0);
+    assert_eq!(dedupe::suggestions(&mut conn).await.unwrap().len(), 1);
+    dedupe::not_same(&mut conn, b, a).await.unwrap();
+    dedupe::not_same(&mut conn, a, b).await.unwrap();
+    assert!(dedupe::suggestions(&mut conn).await.unwrap().is_empty(), "asked once");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn the_same_transactions_under_another_bank_name_are_suggested(db: PgPool) {
+    let a = account(&db, connection(&db, "simplefin").await, "Checking", "checking").await;
+    let b = account(&db, connection(&db, "plaid").await, "Everyday", "checking").await;
+    sqlx::query("UPDATE accounts SET institution = 'Riverbend' WHERE id = $1").bind(a).execute(&db).await.unwrap();
+    let today = Utc::now().date_naive();
+    for n in 1..=8 {
+        for x in [a, b] {
+            txn(&db, x, "x", today - Duration::days(n * 3), -1_000 - n * 37, "SHOP", false).await;
+        }
+    }
+    let mut conn = db.acquire().await.unwrap();
+    assert_eq!(dedupe::link(&mut conn).await.unwrap(), 0);
+    let s = dedupe::suggestions(&mut conn).await.unwrap();
+    assert_eq!((s.len(), s[0].2), (1, "Nearly all their recent transactions are the same"));
+}

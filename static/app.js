@@ -85,7 +85,7 @@
       const result = await postJSON(box.dataset.verifyUrl, body)
       window.location.assign(result.redirect || "/")
     } catch (e) {
-      if (e.name === "NotAllowedError") fail("Cancelled or timed out. Try again")
+      if (e.name === "NotAllowedError") fail(box.dataset.mode === "create" ? "Cancelled or timed out. Try again" : "Cancelled, timed out, or this device has no passkey for this app. Try again, or use a recovery code")
       else if (e.name === "InvalidStateError") fail("This device already has a passkey for this app")
       else fail(e.message || "Something went wrong")
     } finally {
@@ -106,57 +106,81 @@
     })
   }
 
-  async function startPlaid(box, token, receivedRedirectUri) {
-    const fail = (m) => { const e = $("[data-plaid-error]", box); if (e) e.textContent = m }
+  // Which link Plaid's window was opened for. Some banks sign you in on their own site and come back to another page
+  // (templates/plaid_oauth.html), so it's kept for that page too.
+  const PLAID_KEY = "plaidLink"
+  const savedPlaid = () => { try { return JSON.parse(sessionStorage.getItem(PLAID_KEY)) } catch (_) { return null } }
+  const linkedPlaid = () => $$("[data-plaid][data-connection]").map((b) => ({ connection: b.dataset.connection, doneUrl: b.dataset.doneUrl, institution: b.dataset.institution }))
+
+  // `box` shows what happens; `link` is what it's for: { token, tokenUrl, doneUrl, connection, linked }.
+  async function startPlaid(box, link, receivedRedirectUri) {
+    const back = $("[data-oauth]") === box
+    const fail = (m) => { const e = $("[data-plaid-error]", box); if (e) { e.className = "danger"; e.textContent = m } }
     await loadPlaid()
+    // A bank that already has a Plaid link: linking it again makes a second copy of every account, so offer to add
+    // accounts to that one instead (a second sign-in at the bank can still go ahead).
+    let asked = false
+    const again = async (name) => {
+      const existing = !link.connection && !asked && name && (link.linked || []).find((l) => l.institution === name)
+      if (!existing) return false
+      asked = true
+      const msg = `${name} is already linked through Plaid. Linking it again adds a second copy of its accounts.\nTo share accounts you left out, add them to the link you have.`
+      const answer = window.lumaurelConfirm
+        ? await window.lumaurelConfirm(msg, { confirm: "Add accounts", danger: false, alt: "Link again anyway" })
+        : window.confirm(msg)
+      if (answer === "alt") return false
+      if (answer === true) await openPlaid(box, { ...link, connection: existing.connection, doneUrl: existing.doneUrl })
+      else if (back) window.location.assign("/settings/connections")
+      return true
+    }
     const handler = window.Plaid.create({
-      token,
+      token: link.token,
       receivedRedirectUri,
+      // Ask as soon as the bank is picked, before you sign in to it.
+      onEvent: async (event, metadata) => {
+        const name = metadata?.institution_name
+        if (event !== "SELECT_INSTITUTION" || asked || link.connection || !(link.linked || []).some((l) => l.institution === name)) return
+        handler.exit({ force: true })
+        if (!(await again(name))) handler.open()
+      },
       onSuccess: async (publicToken, metadata) => {
-        // A bank that already has a Plaid link: linking it again makes a second copy of every account,
-        // so offer "Add more accounts" on the existing link instead (a second login can still go ahead).
         const name = metadata?.institution?.name || ""
-        if (!box.dataset.connection && name) {
-          const existing = $$("[data-plaid][data-connection]").find((b) => b.dataset.institution === `${name} (Plaid)`)
-          if (existing) {
-            const msg = `${name} is already linked through Plaid. Linking it again adds a second copy of its accounts.\nTo add accounts you left out, use Add more accounts on the existing link instead.`
-            const answer = window.lumaurelConfirm
-              ? await window.lumaurelConfirm(msg, { confirm: "Add more accounts", danger: false, alt: "Link again anyway" })
-              : window.confirm(msg)
-            if (answer === true) return openPlaid(existing)
-            if (answer !== "alt") return
-          }
-        }
+        if (await again(name)) return
         // Saving the link and downloading its accounts takes a while: say so, and keep the other
         // buttons from starting something on top of it.
-        const button = $("[data-plaid-open]", box)
         const note = $("[data-plaid-error]", box)
-        markBusy(button, "Connecting…")
+        markBusy($("[data-plaid-open]", box), "Connecting…")
         if (note) { note.className = "muted"; note.textContent = "Downloading your accounts from Plaid. This can take a minute" }
         try {
           // keepalive: leaving the page now doesn't stop the link from being saved.
-          const res = await postJSON(box.dataset.doneUrl, { public_token: publicToken, institution: metadata?.institution?.name }, true)
-          sessionStorage.removeItem("plaidLinkToken")
+          const res = await postJSON(link.doneUrl, { public_token: publicToken, institution: name || undefined }, true)
+          sessionStorage.removeItem(PLAID_KEY)
           window.location.assign(res.redirect || "/settings/connections")
         } catch (e) {
           idle()
-          if (note) note.className = "danger"
           fail(e.message)
         }
       },
-      onExit: (err) => err && fail(err.display_message || err.error_message || "Plaid closed"),
+      onExit: (err) => {
+        if (err) return fail(err.display_message || err.error_message || "Plaid closed")
+        // Closed without finishing: the page you came back to has nothing else on it.
+        if (back && !asked) window.location.assign("/settings/connections")
+      },
     })
     handler.open()
   }
 
-  async function openPlaid(box) {
-    const fail = (m) => { const e = $("[data-plaid-error]", box); if (e) e.textContent = m }
+  async function openPlaid(box, link) {
+    link = link || { tokenUrl: box.dataset.tokenUrl, doneUrl: box.dataset.doneUrl, connection: box.dataset.connection, linked: linkedPlaid() }
+    const note = $("[data-plaid-error]", box)
+    if (note) note.textContent = ""
     try {
-      const { linkToken } = await postJSON(box.dataset.tokenUrl, { connection_id: box.dataset.connection || undefined })
-      try { sessionStorage.setItem("plaidLinkToken", linkToken) } catch (_) {}
-      await startPlaid(box, linkToken)
+      const { linkToken } = await postJSON(link.tokenUrl, { connection_id: link.connection || undefined })
+      link = { ...link, token: linkToken }
+      try { sessionStorage.setItem(PLAID_KEY, JSON.stringify(link)) } catch (_) {}
+      await startPlaid(box, link)
     } catch (e) {
-      fail(e.message)
+      if (note) { note.className = "danger"; note.textContent = e.message }
     }
   }
 
@@ -181,6 +205,13 @@
     if (plaid) {
       e.preventDefault()
       return openPlaid(plaid.closest("[data-plaid]"))
+    }
+    const show = t.closest("[data-show]")
+    const target = show && document.getElementById(show.dataset.show)
+    if (target) {
+      e.preventDefault()
+      target.hidden = false
+      return target.scrollIntoView({ behavior: "smooth", block: "start" })
     }
     if (t.closest("[data-toast-close]")) return t.closest(".toast")?.remove()
     const copy = t.closest("[data-copy]")
@@ -228,8 +259,11 @@
       e.stopImmediatePropagation()
       return
     }
+    keepTyped(form)
     const busy = e.submitter?.dataset.busy && e.submitter
     if (busy) {
+      // At once, not with the button below: a second press in between would send it twice (a setup token works once).
+      document.body.dataset.busy = "1"
       setTimeout(() => markBusy(busy, busy.dataset.busy), 0)
       if (form.hasAttribute("data-keepalive")) {
         e.preventDefault()
@@ -316,20 +350,6 @@
     if (document.body.classList.contains("is-offline")) window.location.reload()
   })
 
-  // "Hide duplicates" on Connections: one choice for every list on the page, kept on this device.
-  function hideDuplicates() {
-    const boxes = [...document.querySelectorAll(".hide-dups")]
-    if (!boxes.length) return
-    let on = false
-    try { on = localStorage.getItem("lumaurel-hide-dups") === "1" } catch (_) {}
-    const apply = (v) => { document.body.classList.toggle("hide-dups-on", v); boxes.forEach((b) => (b.checked = v)) }
-    apply(on)
-    boxes.forEach((b) => b.addEventListener("change", () => {
-      apply(b.checked)
-      try { localStorage.setItem("lumaurel-hide-dups", b.checked ? "1" : "0") } catch (_) {}
-    }))
-  }
-
   // Cards that fold away stay open or closed the way you left them.
   function rememberFolds() {
     document.querySelectorAll("details[data-remember]").forEach((d) => {
@@ -341,19 +361,46 @@
     })
   }
 
+  // What you typed comes back when it was refused: the page is loaded again, and typing (or finding a long setup
+  // token) twice is no fun. Never a file, and only until the next page.
+  const TYPED = "typed-form"
+  function keepTyped(form) {
+    if (!form.matches("[data-token-form], [data-keep-typed]")) return
+    const typed = $$("input, select, textarea", form).filter((f) => f.name && !["file", "hidden", "checkbox"].includes(f.type) && (f.type !== "radio" || f.checked)).map((f) => [f.name, f.value])
+    try { sessionStorage.setItem(TYPED, JSON.stringify({ action: form.getAttribute("action"), typed })) } catch (_) {}
+  }
+  function restoreTyped() {
+    let kept = null
+    try { kept = JSON.parse(sessionStorage.getItem(TYPED)); sessionStorage.removeItem(TYPED) } catch (_) {}
+    if (!kept || !$(".toast.error, .toast.danger, .toast.alert")) return
+    const form = $$("[data-token-form], [data-keep-typed]").find((f) => f.getAttribute("action") === kept.action)
+    if (!form) return
+    for (const [name, value] of kept.typed) {
+      const field = form.elements[name]
+      if (!field || !value) continue
+      field.value = value
+      const one = field instanceof RadioNodeList ? [...field].find((f) => f.checked) : field
+      one?.dispatchEvent(new Event("change", { bubbles: true }))
+    }
+    const hidden = form.closest("[hidden]")
+    if (hidden) hidden.hidden = false
+    const fold = form.closest("details")
+    if (fold) fold.open = true
+  }
+
   document.addEventListener("DOMContentLoaded", () => {
     armToasts()
-    hideDuplicates()
+    restoreTyped()
     rememberFolds()
     // On the sign-in page: the home screen app is on your own phone, so suggest staying signed in.
     const remember = $("[data-passkey-remember]")
     if (remember && standalone) remember.checked = true
     const oauth = $("[data-plaid][data-oauth]")
     if (oauth) {
-      let token = null
-      try { token = sessionStorage.getItem("plaidLinkToken") } catch (_) {}
-      if (!token) { const e = $("[data-plaid-error]", oauth); if (e) e.textContent = "Start again from Connections" }
-      else startPlaid(oauth, token, window.location.href).catch((err) => { const e = $("[data-plaid-error]", oauth); if (e) e.textContent = err.message })
+      const link = savedPlaid()
+      const fail = (m) => { const e = $("[data-plaid-error]", oauth); if (e) e.textContent = m }
+      if (!link?.token) fail("Start again from Connections")
+      else startPlaid(oauth, link, window.location.href).catch((err) => fail(err.message))
     }
   })
 })()

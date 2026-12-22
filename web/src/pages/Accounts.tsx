@@ -234,20 +234,59 @@ function EditAccounts({ d, run, onDone }: { d: Data; run: PageProps["run"]; onDo
   )
 }
 
+/** Where a copy comes from. A removed connection's copies are told apart by the bank, or their last day. */
+function sourceName(a: AccountFull, other: AccountFull): string {
+  if (a.source !== "Disconnected") return a.source
+  const last = a.balance_date ? `until ${txnDate(a.balance_date)}` : "disconnected"
+  return a.institution && a.institution !== other.institution ? `${a.institution}, ${last}` : `Disconnected, ${last}`
+}
+
+/** Two accounts that look like one: you say which it is. */
+function SameMaybe({ pairs, run }: { pairs: NonNullable<Data["same_maybe"]>; run: PageProps["run"] }) {
+  return (
+    <section className="card">
+      <h2>Are these the same account?</h2>
+      <ul className="rec-list">
+        {pairs.map(({ kept, duplicate, why }) => (
+          <li key={kept.id + duplicate.id} className="rec dup-row">
+            <div className="grow dup-names">
+              {[kept, duplicate].map((a) => (
+                <div key={a.id}>
+                  <span className="dup-src">{a.source}</span>
+                  <span className="t">{a.name}</span>
+                  <span className="num">{a.balance_cents == null ? "" : money(a.balance_cents)}</span>
+                </div>
+              ))}
+              <div className="s">{why}</div>
+            </div>
+            <button className="btn-accent" onClick={() => run(api.markDuplicate(kept.id, duplicate.id))}>
+              Combine
+            </button>
+            <button className="btn-ghost" onClick={() => run(api.differentAccounts(kept.id, duplicate.id))}>
+              Different accounts
+            </button>
+          </li>
+        ))}
+      </ul>
+    </section>
+  )
+}
+
 const sourcesNote = (dups: AccountFull[]) => {
-  const names = [...new Set(dups.flatMap((x) => [x.source, (x as AccountFull & { kept: AccountFull }).kept.source]))]
-  return names.length ? `These accounts are seen by ${names.join(" and ")}.` : "An account seen by two sources counts once."
+  const names = [...new Set(dups.flatMap((x) => [x.source, (x as AccountFull & { kept: AccountFull }).kept.source]))].filter((n) => n !== "Disconnected")
+  return names.length > 1 ? `These accounts are seen by ${names.join(" and ")}.` : "An account seen by two sources counts once."
 }
 
 /** One account seen through two sources: the name each calls it, and which one counts. */
 function DuplicatePair({ x, run }: { x: AccountFull & { kept: AccountFull }; run: PageProps["run"] }) {
   // The same order on every row; the copy that counts now is marked, and picking it changes nothing.
   const sides = [x.kept, x].sort((p, q) => p.source.localeCompare(q.source))
+  const label = (a: AccountFull) => sourceName(a, a.id === x.id ? x.kept : x)
   const [choice, setChoice] = useState<string | null>(null)
   const save = async () => {
     const pick = sides.find((a) => a.id === choice)
     if (!pick) return
-    const ok = await confirmDialog(`Make ${pick.source} the main copy of ${x.kept.name}?\n\nTransactions from both stay combined.`, { confirm: "Save", danger: false })
+    const ok = await confirmDialog(`Make ${label(pick)} the main copy of ${x.kept.name}?\n\nTransactions from both stay combined.`, { confirm: "Save", danger: false })
     if (!ok) return setChoice(null)
     if (await run(api.useThisCopy(x.id))) setChoice(null)
   }
@@ -256,7 +295,7 @@ function DuplicatePair({ x, run }: { x: AccountFull & { kept: AccountFull }; run
       <div className="grow dup-names">
         {sides.map((a) => (
           <div key={a.id}>
-            <span className="dup-src">{a.source}</span>
+            <span className="dup-src">{label(a)}</span>
             <span className="t">{a.name}</span>
             {a.id === x.kept.id && <span className="pending-tag">Main copy</span>}
           </div>
@@ -265,7 +304,7 @@ function DuplicatePair({ x, run }: { x: AccountFull & { kept: AccountFull }; run
       <div className="seg dup-seg" role="group" aria-label={`Main copy of ${x.kept.name}`}>
         {sides.map((a) => (
           <button key={a.id} type="button" aria-pressed={(choice ?? x.kept.id) === a.id} onClick={() => setChoice(choice === a.id || a.id === x.kept.id ? null : a.id)}>
-            {a.source}
+            {label(a)}
           </button>
         ))}
       </div>
@@ -274,7 +313,10 @@ function DuplicatePair({ x, run }: { x: AccountFull & { kept: AccountFull }; run
           Save
         </button>
       )}
-      <button className="btn-ghost" onClick={() => run(api.notADuplicate(x.id))}>
+      <button className="btn-ghost" onClick={async () => {
+          const ok = await confirmDialog(`Count both copies of ${x.kept.name}?\n\n${label(x)} becomes an account of its own, so its balance and transactions are added to your totals.`, { confirm: "Not a duplicate", danger: false })
+          if (ok) run(api.notADuplicate(x.id))
+        }}>
         Not a duplicate
       </button>
     </li>
@@ -293,12 +335,12 @@ function Row({ a, action, grip }: { a: AccountFull; action?: ReactNode; grip?: H
       {grip && <Grip {...grip} />}
       <a className="grow acct-link" href={`#/accounts/${a.id}`}>
         <div className="t">
-          {a.name} {a.is_manual && <span className="pending-tag">Manual</span>} {a.stale && !a.closed_on && <span className="pending-tag warn-tag">{staleNote(a)}</span>}
+          {a.name} {a.is_manual && <span className="pending-tag">Manual</span>} {a.source === "Disconnected" && !a.closed_on ? <span className="pending-tag warn-tag">Disconnected</span> : a.stale && !a.closed_on && <span className="pending-tag warn-tag">{staleNote(a)}</span>}
         </div>
         <div className="s">
           {a.institution || "—"} · {a.type_label}
           {a.apy && ` · ${a.apy.percent.toFixed(2)}% ${a.account_type === "loan" ? "interest" : "APY"}${a.apy.source === "estimated" ? " (est.)" : ""}`}
-          {a.closed_on ? ` · Closed ${within(longDate(a.closed_on))}` : a.updated_on && ` · Updated ${within(longDate(a.updated_on))}`}
+          {a.closed_on ? ` · Closed ${within(longDate(a.closed_on))}` : a.updated_on && (!a.stale || a.source === "Disconnected") && ` · Updated ${within(longDate(a.updated_on))}`}
         </div>
       </a>
       <div className="num amt">{a.balance_cents == null ? "—" : money(a.balance_cents)}</div>
@@ -357,6 +399,7 @@ export function AccountsPage({ version, run }: PageProps) {
         <Stat label="Owed" value={dollars(owed)} sub="Cards and loans" />
         <Stat label="Accounts" value={String(d.groups.reduce((s, g) => s + g.accounts.length, 0))} sub={d.hidden.length ? `${d.hidden.length} hidden` : "none hidden"} />
       </div>
+      {!editing && !!d.same_maybe?.length && <SameMaybe pairs={d.same_maybe} run={run} />}
       {editing && <EditAccounts d={d} run={run} onDone={() => setEditing(false)} />}
       {!editing && (
         <Columns
@@ -847,10 +890,10 @@ export function AccountPage({ id, o, version, run }: PageProps & { id: string })
       </PageHead>
       {trouble}
       <div className="kpis">
-        <Stat label={a.group === "credit" || a.group === "loans" ? "Owed" : "Balance"} value={shownBalance == null ? "—" : money(shownBalance)} sub={d.month.current ? (a.updated_on ? `Updated ${within(longDate(a.updated_on))}` : "No balance yet") : shownBalance == null ? `No balance for ${monthName}` : `End of ${monthName}`} />
+        <Stat label={a.group === "credit" || a.group === "loans" ? "Owed" : "Balance"} value={shownBalance == null ? "—" : money(shownBalance)} sub={d.month.current ? (a.stale && a.balance_date ? `As of ${within(longDate(a.balance_date))}` : a.updated_on ? `Updated ${within(longDate(a.updated_on))}` : "No balance yet") : shownBalance == null ? `No balance for ${monthName}` : `End of ${monthName}`} />
         <Stat label="Change" value={change == null ? "—" : signed(change, dollars)} tone={change == null || change === 0 ? undefined : change > 0 !== owed ? "good" : "bad"} sub={change == null ? "Not enough balances to tell" : d.month.current ? `So far in ${monthName}` : `In ${monthName}`} />
         <Stat label="Transactions" value={d.month_count.toLocaleString()} sub={d.month.current ? `So far in ${monthName}` : `In ${monthName}`} />
-        <Stat label="Source" value={a.is_manual ? "Manual" : "Synced"} sub={a.is_manual ? "You enter balances" : a.stale ? staleNote(a) : d.last_sync_label} />
+        <Stat label="Source" value={a.is_manual ? "Manual" : a.sources?.length ? a.sources.join(" + ") : "Disconnected"} sub={a.is_manual ? "You enter balances" : !a.sources?.length ? "Connect its bank again to update it" : a.stale ? staleNote(a) : d.last_sync_label} />
       </div>
       <div className="row">
         <Card title="Balance history" style={{ flex: "2 1 520px" }} head={<>{d.history.length > 1 && (

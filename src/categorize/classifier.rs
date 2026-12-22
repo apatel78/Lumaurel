@@ -61,7 +61,15 @@ pub async fn load_context(db: &mut PgConnection) -> sqlx::Result<Context> {
         sqlx::query_as("SELECT payee_normalized, category_id FROM income_sources WHERE status = 'confirmed' AND category_id IS NOT NULL")
             .fetch_all(&mut *db)
             .await?;
-    Ok(Context::new(categories, rules, memory.into_iter().collect(), sources.into_iter().collect()))
+    let own: Vec<(Uuid, String, bool, NaiveDate)> = sqlx::query_as(
+        "SELECT a.id, a.institution, a.account_type = 'credit_card', min(t.posted_date) FROM accounts a JOIN transactions t ON t.account_id = a.id
+         WHERE a.duplicate_of IS NULL AND a.account_type NOT IN ('checking', 'loan', 'other') GROUP BY 1, 2, 3",
+    )
+    .fetch_all(&mut *db)
+    .await?;
+    let mut ctx = Context::new(categories, rules, memory.into_iter().collect(), sources.into_iter().collect());
+    ctx.own = own.into_iter().map(|(id, institution, card, since)| engine::OwnAccount { id, institution, card, since }).collect();
+    Ok(ctx)
 }
 
 #[derive(Debug, Default)]

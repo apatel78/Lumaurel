@@ -1,14 +1,14 @@
 //! Settings → Security: passkeys, sessions, enrollment links and recovery codes.
 
 use askama::Template;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderMap};
 use axum::Form;
 use chrono::Utc;
 use serde::Deserialize;
 use uuid::Uuid;
 
-use crate::web::auth::{clear_codes_cookie, codes_cookie, take_codes};
+use crate::web::auth::{clear_codes_cookie, codes_cookie, take_codes, SavedQuery};
 use crate::web::core::*;
 use crate::auth::{owner, passkeys, policy, sessions};
 use crate::state::AppState;
@@ -37,7 +37,12 @@ struct SecurityPage {
     codes_left: i64,
 }
 
-pub async fn security(State(st): State<AppState>, ctx: Ctx, headers: HeaderMap) -> Res {
+pub async fn security(State(st): State<AppState>, ctx: Ctx, Query(q): Query<SavedQuery>, headers: HeaderMap) -> Res {
+    if q.saved.is_some() {
+        let mut r = redirect("/settings/security");
+        add_cookie(&mut r, &clear_codes_cookie(ctx.secure));
+        return Ok(r);
+    }
     let mut conn = st.db.acquire().await?;
     let pks = passkeys::all(&mut conn).await?;
     let current_id = ctx.session.as_ref().map(|s| s.id.clone()).unwrap_or_default();
@@ -64,7 +69,8 @@ pub async fn security(State(st): State<AppState>, ctx: Ctx, headers: HeaderMap) 
                 id: s.id.clone(),
                 description: policy::describe_user_agent(s.user_agent.as_deref()),
                 sub: format!(
-                    "Signed in {} · Active {}{}",
+                    "{}Signed in {} · Active {}{}",
+                    s.passkey_id.and_then(|id| pks.iter().find(|p| p.id == id)).map(|p| format!("Passkey: {} · ", p.device_label)).unwrap_or_default(),
                     ui::within(ui::short_date(st.cfg.local_date(s.created_at), ctx.today)),
                     ui::within(ui::time_label(Some(s.last_seen_at), ctx.tz)),
                     if s.trusted { " · Kept signed in" } else { "" }
@@ -73,13 +79,9 @@ pub async fn security(State(st): State<AppState>, ctx: Ctx, headers: HeaderMap) 
             })
             .collect(),
         codes_left: owner::recovery_codes_remaining(&mut conn).await?,
-        new_codes: new_codes.clone(),
+        new_codes,
     };
-    let mut r = render(page)?;
-    if new_codes.is_some() {
-        add_cookie(&mut r, &clear_codes_cookie(ctx.secure));
-    }
-    Ok(r)
+    render(page)
 }
 
 #[derive(Deserialize)]
@@ -90,17 +92,19 @@ pub struct LabelForm {
 pub async fn rename_passkey(State(st): State<AppState>, ctx: Ctx, Path(id): Path<Uuid>, Form(f): Form<LabelForm>) -> Res {
     let mut conn = st.db.acquire().await?;
     let label = f.device_label.unwrap_or_default();
-    passkeys::rename(&mut conn, id, if label.trim().is_empty() { "Passkey" } else { &label }).await?;
-    Ok(ctx.redirect_notice("/settings/security", "Renamed"))
+    let ok = passkeys::rename(&mut conn, id, if label.trim().is_empty() { "Passkey" } else { &label }).await?;
+    Ok(if ok { ctx.redirect_notice("/settings/security", "Renamed") } else { ctx.redirect_alert("/settings/security", "That passkey no longer exists") })
 }
 
 pub async fn remove_passkey(State(st): State<AppState>, ctx: Ctx, Path(id): Path<Uuid>) -> Res {
     let mut conn = st.db.acquire().await?;
-    if passkeys::remove(&mut conn, id).await? {
-        Ok(ctx.redirect_notice("/settings/security", "Passkey removed"))
-    } else {
-        Ok(ctx.redirect_alert("/settings/security", "You can't remove your last passkey"))
-    }
+    let current = ctx.session.as_ref().map(|s| s.id.clone()).unwrap_or_default();
+    Ok(match passkeys::remove(&mut conn, id, &current).await? {
+        passkeys::Removed::Yes(0) => ctx.redirect_notice("/settings/security", "Passkey removed"),
+        passkeys::Removed::Yes(_) => ctx.redirect_notice("/settings/security", "Passkey removed, and what it had signed in is signed out"),
+        passkeys::Removed::Last => ctx.redirect_alert("/settings/security", "You can't remove your last passkey"),
+        passkeys::Removed::Missing => ctx.redirect_alert("/settings/security", "That passkey no longer exists"),
+    })
 }
 
 pub async fn revoke_session(State(st): State<AppState>, ctx: Ctx, Path(id): Path<String>) -> Res {

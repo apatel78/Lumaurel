@@ -115,6 +115,9 @@ struct Conn {
     secret_encrypted: String,
     last_success_at: Option<DateTime<Utc>>,
     backoff_until: Option<DateTime<Utc>>,
+    created_at: DateTime<Utc>,
+    /// The last attempt didn't work.
+    last_failed: bool,
 }
 
 #[derive(Clone)]
@@ -151,7 +154,9 @@ const ACCOUNT_UPSERT: &str = "INSERT INTO accounts (connection_id, source_accoun
   VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
   ON CONFLICT (connection_id, source_account_id) DO UPDATE SET source_conn_id = excluded.source_conn_id,
     institution = excluded.institution, source_name = excluded.source_name, currency = excluded.currency,
-    last_seen_at = excluded.last_seen_at, extra = excluded.extra,
+    last_seen_at = excluded.last_seen_at,
+    -- A history download brings no loan terms; the ones on record stay.
+    extra = coalesce(accounts.extra, '{}'::jsonb) || coalesce(excluded.extra, '{}'::jsonb),
     account_type = CASE WHEN accounts.type_locked THEN accounts.account_type ELSE excluded.account_type END
   RETURNING id, (xmax = 0)";
 
@@ -163,7 +168,8 @@ pub async fn ingest_snapshot(
     source: &str,
     snap: &Snapshot,
     now: DateTime<Utc>,
-    window: Option<Window>,
+    // The days asked for, and whether pending ones were asked for too.
+    asked: Option<(Window, bool)>,
 ) -> sqlx::Result<Ingested> {
     let today = cfg.local_date(now);
     let mut next_order: i32 = sqlx::query_scalar::<_, Option<i32>>("SELECT max(display_order) FROM accounts").fetch_one(&mut *db).await?.unwrap_or(0) + 1;
@@ -210,7 +216,7 @@ pub async fn ingest_snapshot(
         .await?;
         holdings_ingest::ingest(&mut *db, account_id, a.balance_date, &a.holdings, source, now).await?;
         let mut got_new = false;
-        if let Some(w) = window {
+        if let Some((w, with_pending)) = asked {
             // Loan servicers send junk through aggregators: payments on loans paid off long ago, and rows
             // that are really a payoff date. Neither is a transaction, so they are left out (and cleaned up).
             let is_loan: bool = sqlx::query_scalar("SELECT account_type = 'loan' FROM accounts WHERE id = $1").bind(account_id).fetch_one(&mut *db).await?;
@@ -223,7 +229,7 @@ pub async fn ingest_snapshot(
             } else {
                 &a.transactions
             };
-            let t = txn_ingest::ingest(&mut *db, account_id, source, txns, cfg.local_date(w.start), cfg.local_date(w.finish), today, now).await?;
+            let t = txn_ingest::ingest(&mut *db, account_id, source, txns, cfg.local_date(w.start), cfg.local_date(w.finish), with_pending, today, now).await?;
             r.txn_count += txns.len() as i64;
             r.added += t.added;
             r.updated += t.updated;
@@ -391,7 +397,7 @@ impl Runner {
         let mut tx = self.db.begin().await?;
         // Writes from two connections take turns: classifying matches transfers across every account.
         sqlx::query("SELECT pg_advisory_xact_lock($1)").bind(WRITE_LOCK).execute(&mut *tx).await?;
-        let r = ingest_snapshot(&mut tx, &self.cfg, c.id, &c.provider, &snap, now, Some(w)).await?;
+        let r = ingest_snapshot(&mut tx, &self.cfg, c.id, &c.provider, &snap, now, Some((w, pending))).await?;
         // Transfers, categories and kinds for what just arrived.
         classifier::classify_range(&mut tx, Some(self.cfg.local_date(w.start)), Some(self.cfg.local_date(w.finish))).await?;
         // A window the source wasn't ready to answer isn't done: it is asked for again next time.
@@ -511,7 +517,8 @@ impl Runner {
     async fn run_inner(&self, trigger: Trigger, only: Option<&[Uuid]>, now: DateTime<Utc>, run_id: Uuid, guard: &mut RunGuard) -> sqlx::Result<RunResult> {
         let deadline = Instant::now() + self.backfill_time_budget;
         let conns: Vec<Conn> = sqlx::query_as(
-            "SELECT id, provider, label, secret_encrypted, last_success_at, backoff_until FROM connections
+            "SELECT id, provider, label, secret_encrypted, last_success_at, backoff_until, created_at,
+               EXISTS (SELECT 1 FROM jsonb_array_elements(last_messages) m WHERE m->>'code' LIKE 'error.%') AS last_failed FROM connections
              WHERE $1::uuid[] IS NULL OR id = ANY($1) ORDER BY created_at",
         )
         .bind(only.map(<[Uuid]>::to_vec))
@@ -650,7 +657,19 @@ impl Runner {
             "error"
         };
         let accounts_seen: i64 = outcomes.iter().map(|o| o.accounts_seen).sum();
-        let added: i64 = outcomes.iter().map(|o| o.source.txns_added).sum();
+        let mut added: i64 = outcomes.iter().map(|o| o.source.txns_added).sum();
+        if added > 0 {
+            // One that came from both sources, or that the account already had from the other one, is new once or not at all.
+            let counted: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM transactions t JOIN accounts a ON a.id = t.account_id
+                 LEFT JOIN transactions o ON t.merged_from IS NOT NULL AND o.account_id = t.merged_from AND t.source_txn_id = 'merged:' || o.id
+                 WHERE a.duplicate_of IS NULL AND coalesce(o.created_at, t.created_at) = $1",
+            )
+            .bind(now)
+            .fetch_one(&self.db)
+            .await?;
+            added = added.min(counted);
+        }
         let updated: i64 = outcomes.iter().map(|o| o.updated).sum();
         let note = if notes.is_empty() { None } else { Some(crate::util::sentences(&notes)) };
         sqlx::query(
@@ -706,6 +725,10 @@ impl Runner {
         .await?;
         // A made-up bank (demo mode) is never rationed.
         let pretend = self.http.pretend();
+        // An answer that couldn't be read got nothing, so it's fine to ask again.
+        let last_at = last_at.filter(|_| !c.last_failed);
+        // Just connected: banks are still being added on the source's site, so asking again soon is expected.
+        let last_at = last_at.filter(|t| now - c.created_at > Duration::hours(1) || now - *t < Duration::minutes(1));
         if let Some(blocked) = policy::blocked_reason(&o.source.name, trigger, now, c.backoff_until, self.cfg.tz).filter(|_| !pretend) {
             o.notes.push(blocked);
             o.held_back = true;
@@ -759,7 +782,7 @@ impl Runner {
                 None => Some(policy::advance_backfill(&policy::start_backfill(now), r.txn_count, now)),
                 Some(b) if r.new_accounts > 0 && !b.running() => Some(policy::start_backfill(now)),
                 // Signed in again or approved more: what's newly shared has a history of its own.
-                Some(b) if trigger == Trigger::Connect && !b.running() => Some(policy::start_backfill(now)),
+                Some(b) if matches!(trigger, Trigger::Connect | Trigger::Reconnect) && !b.running() => Some(policy::start_backfill(now)),
                 Some(b) => policy::resume_to_a_year(&b, now).or(Some(b)),
             };
             waiting = not_ready(&snap);

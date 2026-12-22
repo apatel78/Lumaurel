@@ -3,7 +3,7 @@
 <header class="page-head"><div class="head-title"><a class="back-link" href="/app/#/settings" aria-label="Back to settings" title="Back to settings"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg></a><h1>Import Data</h1></div></header>
 <p class="muted">For institutions SimpleFIN and Plaid can't reach. Download a CSV from the institution's website, then import it into a manual account. Re-importing overlapping files never creates duplicates.</p>
 
-<form method="post" action="/settings/import/inspect" enctype="multipart/form-data" class="card form-grid import-form">
+<form method="post" action="/settings/import/inspect" enctype="multipart/form-data" class="card form-grid import-form" data-keep-typed>
   <fieldset class="field">
     <legend>Which account is the file for?</legend>
     <div class="choices">
@@ -11,7 +11,7 @@
         <span><strong>+ New manual account</strong><small>For an institution you don't have yet</small></span></label>
       {% for a in accounts %}
         <label class="choice"><input type="radio" name="account_id" value="{{ a.id }}" required{% if let Some(s) = selected %}{% if s.to_string() == a.id.to_string() %} checked{% endif %}{% endif %}>
-          <span><strong>{{ a.name }}</strong><small>{{ a.brief }}</small></span></label>
+          <span><strong>{{ a.name }}</strong><small>{{ a.sub }}</small></span></label>
       {% endfor %}
     </div>
   </fieldset>
@@ -40,13 +40,13 @@
   </section>
   {% endif %}
 
-  {% if !accounts.is_empty() %}
-  <section class="card flush">
-    <div class="card-head"><h2>Manual accounts</h2></div>
-    <ul class="list">
-      {% for a in accounts %}<li class="item"><div class="item-main"><strong>{{ a.name }}</strong><span class="item-sub">{{ a.sub }}</span></div></li>{% endfor %}
-    </ul>
-  </section>
-{% endif %}
-
+<section class="card">
+  <h2>Restore a backup</h2>
+  <p class="muted">Puts back a file made with <a href="/settings/export">Download a backup</a>. It replaces everything here, so download a backup of this first if you might want it. Your sign-in and connected banks stay; a bank that isn't connected here has to be connected again</p>
+  <form method="post" action="/settings/import/restore" enctype="multipart/form-data" class="form-grid" data-confirm="Replace everything here with this backup?">
+    <label class="field"><span>Backup file</span><input type="file" name="file" accept=".gz,application/gzip" required></label>
+    <label class="check"><input type="checkbox" name="sure" value="1" required> Replace everything that's here now</label>
+    <div><button class="btn danger" data-busy="Restoring…">Restore</button></div>
+  </form>
+</section>
 {% endblock %}

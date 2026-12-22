@@ -67,7 +67,7 @@ impl App {
     /// Starts an owner session without a passkey ceremony (WebAuthn verification itself is webauthn-rs's).
     async fn sign_in(&mut self) {
         let mut conn = self.state.db.acquire().await.unwrap();
-        let token = sessions::start(&mut conn, &self.state.keys.sessions, Some("test"), false, false).await.unwrap();
+        let token = sessions::start(&mut conn, &self.state.keys.sessions, Some("test"), false, false, None).await.unwrap();
         self.cookie = Some(format!("lumaurel_session={token}"));
     }
 
@@ -341,6 +341,7 @@ async fn a_login_out_of_requests_gives_one_message_with_the_real_wait(db: PgPool
     a.load_fake_bank().await;
     // The first login used all 16 requests, the oldest 20 hours ago; a second one synced 5 minutes ago.
     sqlx::query("INSERT INTO connections (provider, label, secret_encrypted) SELECT provider, label, secret_encrypted FROM connections").execute(&a.state.db).await.unwrap();
+    sqlx::query("UPDATE connections SET created_at = created_at - interval '2 days'").execute(&a.state.db).await.unwrap();
     sqlx::query("DELETE FROM provider_requests").execute(&a.state.db).await.unwrap();
     sqlx::query(
         "WITH c AS (SELECT id, row_number() OVER (ORDER BY created_at) AS n FROM connections)
@@ -968,7 +969,7 @@ async fn demo_mode_shows_only_made_up_data(db: PgPool) {
     let o = a.get("/api/v1/overview").await.json();
     assert!(o["uncategorized"].is_number() && !o["accounts"].as_array().unwrap().is_empty());
     assert!(a.get("/settings/connections").await.body.contains("Demo mode: everything here is made up"));
-    assert!(!a.get("/settings/connections").await.body.contains(r#"pill warn">Stale"#), "demo balances are current");
+    assert!(!a.get("/settings/connections").await.body.contains(r#"pill warn">"#), "demo balances are current");
     assert!(a.get("/settings/security").await.body.contains("Turn off demo mode"));
     // Changes made while in the demo stay there.
     assert_eq!(a.post_form("/settings/coverage/watch", &[("name", "Demo Only Bank".to_string())]).await.status, StatusCode::SEE_OTHER);
@@ -1117,8 +1118,8 @@ async fn csv_upload_in_the_app_checks_columns_then_imports(db: PgPool) {
 async fn kept_signed_in_sessions_last_90_days_but_recovery_sessions_never_do(db: PgPool) {
     let a = app(db);
     let mut conn = a.state.db.acquire().await.unwrap();
-    sessions::start(&mut conn, &a.state.keys.sessions, None, false, true).await.unwrap();
-    sessions::start(&mut conn, &a.state.keys.sessions, None, true, true).await.unwrap();
+    sessions::start(&mut conn, &a.state.keys.sessions, None, false, true, None).await.unwrap();
+    sessions::start(&mut conn, &a.state.keys.sessions, None, true, true, None).await.unwrap();
     let rows: Vec<(bool, bool, i64)> = sqlx::query_as(
         "SELECT restricted, trusted, round(extract(epoch FROM expires_at - created_at) / 86400)::bigint FROM owner_sessions ORDER BY restricted",
     )
@@ -1189,7 +1190,7 @@ async fn coverage_lists_what_arrived_and_watched_institutions(db: PgPool) {
     let r = a.get("/settings/connections").await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
     assert!(r.body.contains("Wealthfront"), "synced institutions show without being listed");
-    assert!(r.body.contains("institutions verified"));
+    assert!(r.body.contains(" up to date</span>"));
     const NOT_LINKED: &str = r#"pill danger">Not linked"#;
     assert!(!r.body.contains(NOT_LINKED));
     let accounts: i64 = a.scalar("SELECT count(*) FROM accounts WHERE NOT hidden").await;
@@ -1210,7 +1211,7 @@ async fn coverage_lists_what_arrived_and_watched_institutions(db: PgPool) {
     // Watching one that did sync groups its accounts under the watched name.
     a.post_form("/settings/coverage/watch", &[("name", "wealth front".to_string())]).await;
     let body = a.get("/settings/connections").await.body;
-    assert!(body.contains("On your watch list"));
+    assert!(body.contains("Stop watching") && body.matches("<b>wealth front</b>").count() == 1 && !body.contains("<b>Wealthfront</b>"));
 
     let id: i64 = a.scalar("SELECT id FROM watched_institutions WHERE name = 'Nelnet Student Loans'").await;
     a.post_form(&format!("/settings/coverage/watch/{id}/remove"), &[]).await;
@@ -2568,14 +2569,13 @@ async fn connections_group_plaid_links_and_transactions_name_their_institution(d
             .bind(id).bind(inst).bind(format!("ext-{label}")).execute(&a.state.db).await.unwrap();
     }
     let page = a.get("/settings/connections").await.body;
-    assert_eq!(page.matches("<h2>Plaid</h2>").count(), 1, "one Plaid card");
-    assert!(page.contains("2 institutions") && page.contains("Chase</h3>") && page.contains("Fidelity</h3>"));
-    assert_eq!(page.matches("data-plaid-open>Add more accounts").count(), 2, "each link still has its own button");
+    assert!(page.contains("<b>Fidelity</b>") && page.contains("2 banks"), "{page}");
+    assert_eq!(page.matches("data-plaid-open>Add accounts").count(), 2, "each link has its own button");
 
     // A copy another link already brings in is labelled, not silently counted.
     sqlx::query("UPDATE accounts SET hidden = true, duplicate_of = (SELECT id FROM accounts WHERE institution <> 'Chase' LIMIT 1) WHERE institution = 'Chase'").execute(&a.state.db).await.unwrap();
     let page = a.get("/settings/connections").await.body;
-    assert!(page.contains(">Duplicate</span>") && page.contains("Same account as"), "{page}");
+    assert!(page.contains("SimpleFIN + Plaid") && page.contains("Counted once"), "{page}");
     assert!(!page.contains("90-day"), "history is described by date, not by windows");
 
     let t = a.get_api("/api/v1/transactions").await;
@@ -2722,7 +2722,7 @@ async fn export_starts_with_the_last_month_and_leaves_out_duplicate_accounts(db:
     let today = a.state.cfg.today();
     let month_ago = today.checked_sub_months(chrono::Months::new(1)).unwrap();
     assert!(page.contains(&format!(r#"name="from" value="{month_ago}""#)) && page.contains(&format!(r#"name="to" value="{today}""#)), "{page}");
-    assert!(page.contains("Download your data as a CSV file"));
+    assert!(page.contains("Download a backup") && page.contains("CSV files to open in"));
 
     let all = a.get("/settings/export/transactions").await.body;
     let before = all.lines().count();
@@ -2889,7 +2889,7 @@ async fn a_later_successful_download_clears_an_old_could_not_reach_error(db: PgP
         .await
         .unwrap();
     let page = a.get("/settings/connections").await.body;
-    assert!(page.contains("Could not reach SimpleFIN: timed out"));
+    assert!(page.contains("Could not reach SimpleFIN: timed out") && page.contains("Last sync failed"));
     let fake = Arc::new(FakeSimpleFin::new(a.state.cfg.today(), 120, a.state.cfg.tz));
     let r = Runner::new(a.state.db.clone(), a.state.cfg.clone(), fake).run(Trigger::Backfill).await.unwrap();
     assert_ne!(r.status, "error", "{r:?}");
@@ -3705,4 +3705,85 @@ async fn investment_lines_are_named_after_the_security_and_what_happened(db: PgP
     // Your own name still wins.
     sqlx::query("UPDATE transactions SET display_name = 'First buy' WHERE source_txn_id = 'n1'").execute(&a.state.db).await.unwrap();
     assert!(titles(hsa).await.contains(&"First buy".to_string()));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn removing_a_passkey_signs_out_what_it_had_signed_in(db: PgPool) {
+    use lumaurel::auth::passkeys::{self, Removed};
+    let a = app(db);
+    let mut conn = a.state.db.acquire().await.unwrap();
+    let mut ids = vec![];
+    for n in ["laptop", "phone"] {
+        ids.push(sqlx::query_scalar::<_, Uuid>("INSERT INTO passkeys (credential_id, passkey, device_label) VALUES ($1, '{}', $1) RETURNING id").bind(n).fetch_one(&mut *conn).await.unwrap());
+    }
+    let key = &a.state.keys.sessions;
+    let mut tokens = vec![];
+    for p in [Some(ids[0]), Some(ids[0]), Some(ids[1]), None] {
+        tokens.push(sessions::start(&mut conn, key, None, false, false, p).await.unwrap());
+    }
+    let me = sessions::id_for(key, &tokens[0]);
+    assert_eq!(passkeys::remove(&mut conn, Uuid::new_v4(), &me).await.unwrap(), Removed::Missing);
+    assert_eq!(passkeys::remove(&mut conn, ids[1], &me).await.unwrap(), Removed::Yes(2), "the phone, and one from before this was recorded");
+    assert!(sessions::from_token(&mut conn, key, &tokens[2]).await.unwrap().is_none());
+    assert!(sessions::from_token(&mut conn, key, &tokens[1]).await.unwrap().is_some(), "the laptop's other browser stays");
+    assert_eq!(passkeys::remove(&mut conn, ids[0], &me).await.unwrap(), Removed::Last);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_backup_puts_everything_back_exactly(db: PgPool) {
+    use lumaurel::backup::{self, BackupError};
+    let a = app(db);
+    a.load_fake_bank().await;
+    let mut conn = a.state.db.acquire().await.unwrap();
+    lumaurel::demo::sample_extras(&a.state.db, a.state.cfg.today()).await.unwrap();
+    sqlx::query("UPDATE transactions SET note = E'two\\nlines \"é\"', category_locked = true WHERE id = (SELECT id FROM transactions ORDER BY id LIMIT 1)").execute(&mut *conn).await.unwrap();
+    sqlx::query("INSERT INTO passkeys (credential_id, passkey, device_label) VALUES ('secret-key', '{}', 'x')").execute(&mut *conn).await.unwrap();
+    const ALL: &str = "SELECT md5(string_agg(x, '|' ORDER BY x)) FROM (SELECT t::text x FROM transactions t UNION ALL SELECT a::text FROM accounts a UNION ALL SELECT h::text FROM holding_snapshots h
+        UNION ALL SELECT r::text FROM category_rules r UNION ALL SELECT r::text FROM trips r UNION ALL SELECT b::text FROM balance_snapshots b UNION ALL SELECT c::text FROM categories c) z";
+    let before: String = a.scalar(ALL).await;
+    let file = backup::make(&mut conn, chrono::Utc::now()).await.unwrap();
+    let mut text = String::new();
+    std::io::Read::read_to_string(&mut flate2::read::GzDecoder::new(&file[..]), &mut text).unwrap();
+    assert!(!text.contains("secret-key") && !text.contains("secret_encrypted"), "no sign-in or bank keys");
+
+    // A file that isn't whole changes nothing.
+    for bad in [&b"hello"[..], &file[..file.len() / 2]] {
+        assert!(matches!(backup::restore(&mut conn, bad).await, Err(BackupError::Refused(_))));
+    }
+    sqlx::query("DELETE FROM trips").execute(&mut *conn).await.unwrap();
+    sqlx::query("UPDATE transactions SET note = 'gone', amount_cents = 1").execute(&mut *conn).await.unwrap();
+    let r = backup::restore(&mut conn, &file).await.unwrap();
+    assert_eq!(a.scalar::<String>(ALL).await, before);
+    assert!(r.transactions > 100 && r.accounts > 5);
+    assert_eq!(a.scalar::<i64>("SELECT count(*) FROM passkeys").await, 1);
+    // New rows get numbers of their own.
+    sqlx::query("INSERT INTO trips (name, start_date, end_date) VALUES ('New', '2026-01-01', '2026-01-02')").execute(&mut *conn).await.unwrap();
+    // In a copy without the bank link, the accounts are kept, disconnected.
+    sqlx::query("DELETE FROM connections").execute(&mut *conn).await.unwrap();
+    backup::restore(&mut conn, &file).await.unwrap();
+    assert_eq!(a.scalar::<i64>("SELECT count(*) FROM accounts WHERE connection_id IS NOT NULL").await, 0);
+    assert_eq!(a.scalar::<i64>("SELECT count(*) FROM accounts WHERE duplicate_of IS NULL").await, r.accounts);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn odd_bank_files_are_read_right_or_say_so(db: PgPool) {
+    let a = app(db);
+    let make = |kind: &'static str| sqlx::query_scalar::<_, Uuid>("INSERT INTO accounts (source_account_id, institution, source_name, account_type, is_manual) VALUES ($1, 'Bank', $1, $1, true) RETURNING id").bind(kind);
+    let (checking, broker) = (make("checking").fetch_one(&a.state.db).await.unwrap(), make("brokerage").fetch_one(&a.state.db).await.unwrap());
+    let run = async |account: Uuid, kind: &str, csv: &str| {
+        let req = ImportRequest { account_id: account, kind: kind.into(), csv: csv.into(), mapping: None, as_of_date: None, balance: None, balance_from_holdings: true, dry_run: true, save_mapping: false, file_name: None };
+        importer::run(&a.state.db, &a.state.cfg, req).await.unwrap()
+    };
+    // Balances on one day, newest first; a refund among the debits; a total at the bottom; the file's own line numbers.
+    let r = run(checking, "transactions", "My bank\n\nDate,Description,Debit,Credit,Balance\n12/10/2026,Shop,20.00,,980.00\n12/10/2026,Refund,-5.00,,1000.00\n12/10/2026,Shop two,5.00,,995.00\n12/10/2026,Total,25.00,,\n").await;
+    assert_eq!(r.preview.iter().map(|p| p.amount_cents).collect::<Vec<_>>(), [-2_000, 500, -500]);
+    assert_eq!(r.balance.unwrap().cents, 98_000);
+    assert_eq!((r.errors.len(), r.errors[0].row), (1, 7));
+    // No header.
+    let r = run(checking, "transactions", "\"12/01/2026\",\"-25.10\",\"*\",\"\",\"CORNER SHOP\"\n\"12/02/2026\",\"100.00\",\"*\",\"\",\"PAY\"\n").await;
+    assert_eq!((r.added, r.preview[0].amount_cents), (2, -2_510));
+    // Our own holdings export: several days, two accounts.
+    let r = run(broker, "holdings", "Date,Account,Symbol,Name,Shares,Value\n2026-12-18,One,VTI,Total Market,10,2500.00\n2026-12-20,One,VTI,Total Market,10,2600.00\n2026-12-20,Two,VOO,S&P 500,1,600.00\n").await;
+    assert_eq!((r.holdings, r.balance.unwrap().cents), (2, 320_000), "the newest day only");
+    assert!(r.warnings.iter().any(|w| w.contains("2 accounts")) && r.warnings.iter().any(|w| w.contains("2 days")), "{:?}", r.warnings);
 }

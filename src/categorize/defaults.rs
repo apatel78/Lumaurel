@@ -72,6 +72,11 @@ pub fn not_income(text: &str) -> Option<&'static str> {
     }
 }
 
+/// Paying a card from the bank's side: "DISCOVER E-PAYMENT", "CHASE CREDIT CRD AUTOPAY".
+pub static TO_A_CARD: LazyLock<Regex> = LazyLock::new(|| re(r"\b(AUTOPAY|AUTO PAY|E-?PAYMENT|EPAY|CREDIT CA?RD|CARDMEMBER|CARD (PAYMENT|PYMT|PMT)|CRCARDPMT|ONLINE PMT)\b"));
+/// Moving money to another account, as banks word it.
+pub static MOVED: LazyLock<Regex> = LazyLock::new(|| re(r"\b(TRANSFER|XFER|EDI|ACH PMT|BROKERAGE)\b"));
+
 pub static TRANSFER_WORDS: LazyLock<Regex> = LazyLock::new(|| {
     re(r"\b(TRANSFER|XFER|PAYMENT|AUTOPAY|AUTO PAY|ACH|ZELLE|ONLINE PMT|EPAY|E-PAYMENT|MOBILE PMT|THANK YOU|DEPOSIT FROM|WITHDRAWAL TO)\b")
 });

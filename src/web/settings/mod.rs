@@ -2,6 +2,7 @@
 //! category and rule form endpoints the React app (web/) posts to.
 
 mod connections;
+pub mod banks;
 mod categories;
 mod rules;
 mod security;

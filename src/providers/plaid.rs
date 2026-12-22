@@ -72,8 +72,7 @@ static RETIREMENT: LazyLock<Regex> = LazyLock::new(|| {
 fn investments_note(institution: &str, what: &str, code: Option<&str>) -> Message {
     let message = match code {
         Some("ADDITIONAL_CONSENT_REQUIRED") => format!(
-            "{institution}: Plaid needs your permission to share {what}. On Settings → Connections press Add more accounts next to it and approve investments ({})",
-            "ADDITIONAL_CONSENT_REQUIRED"
+            "{institution}: Plaid needs your permission to share {what}. Press Allow investments next to it on the Connections page"
         ),
         Some("PRODUCT_NOT_READY") => format!("{institution}: Plaid is still loading {what}; it will arrive on a later sync"),
         Some(code) => format!("{institution}: Plaid isn't providing {what} for this login ({code})"),
@@ -441,7 +440,7 @@ impl Provider for Plaid {
                 (self.on_request)(e.status as i32);
                 if LOGIN_CODES.contains(&e.code.as_str()) {
                     return Err(ProviderError::with_status(
-                        format!("{} needs you to sign in again: on Settings → Connections, press Add more accounts next to it", self.item.institution),
+                        format!("{} needs you to sign in again. Press Sign in again next to it on the Connections page", self.item.institution),
                         ErrorKind::Auth,
                         e.status,
                     ));
@@ -467,7 +466,7 @@ mod tests {
     #[test]
     fn says_why_there_are_no_holdings() {
         let consent = investments_note("Fidelity", "holdings", Some("ADDITIONAL_CONSENT_REQUIRED"));
-        assert!(consent.message.contains("Fidelity") && consent.message.contains("permission") && consent.message.contains("Add more accounts"), "{}", consent.message);
+        assert!(consent.message.contains("Fidelity") && consent.message.contains("permission") && consent.message.contains("Allow investments"), "{}", consent.message);
         assert!(investments_note("Fidelity", "holdings", Some("PRODUCT_NOT_ENABLED")).message.contains("PRODUCT_NOT_ENABLED"));
         assert!(investments_note("Fidelity", "holdings", None).message.contains("sent no holdings"));
         assert!(!consent.code.starts_with("error"), "a heads-up, not a failure");

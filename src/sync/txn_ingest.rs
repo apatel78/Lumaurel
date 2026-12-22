@@ -23,6 +23,44 @@ pub struct IngestResult {
     pub pending_resolved: i64,
 }
 
+/// Pairs what's left over from `match_pending_to_posted` by merchant: a tip, or a gas station's hold, posts with another amount.
+/// Each is (key, date, amount, merchant), and only one amount near the other counts (between half and double).
+pub fn match_changed_amounts<P: Copy + Eq + std::hash::Hash, Q: Clone + Eq + std::hash::Hash>(pending: &[(P, NaiveDate, i64, &str)], posted: &[(Q, NaiveDate, i64, &str)]) -> HashMap<P, Q> {
+    let mut pairs = vec![];
+    for (i, (_, pdate, pamt, pwho)) in pending.iter().enumerate() {
+        for (j, (_, qdate, qamt, qwho)) in posted.iter().enumerate() {
+            let (gap, off) = ((*pdate - *qdate).num_days().abs(), (pamt - qamt).abs());
+            if gap <= PENDING_MATCH_DAYS && near_amounts(*pamt, *qamt) && same_merchant(pwho, qwho) {
+                pairs.push((off, gap, i, j));
+            }
+        }
+    }
+    pairs.sort_unstable();
+    let (mut used_p, mut used_q) = (HashSet::new(), HashSet::new());
+    let mut out = HashMap::new();
+    for (_, _, i, j) in pairs {
+        if !used_p.contains(&i) && !used_q.contains(&j) {
+            used_p.insert(i);
+            used_q.insert(j);
+            out.insert(pending[i].0, posted[j].0.clone());
+        }
+    }
+    out
+}
+
+/// The same direction, and neither more than twice the other.
+fn near_amounts(a: i64, b: i64) -> bool {
+    a.signum() == b.signum() && a != 0 && a.abs() <= b.abs() * 2 && b.abs() <= a.abs() * 2
+}
+
+/// Merchant names as two feeds write them: the same, or one the start of the other ("BLUE BOTTLE", "BLUE BOTTLE COFFEE").
+fn same_merchant(a: &str, b: &str) -> bool {
+    let key = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<String>();
+    let (a, b) = (key(a), key(b));
+    let (short, long) = if a.len() <= b.len() { (&a, &b) } else { (&b, &a) };
+    !short.is_empty() && (a == b || (short.len() >= 5 && long.starts_with(short.as_str())))
+}
+
 /// Pairs vanished pending rows with posted ones: same amount, at most 5 days apart, closest first.
 pub fn match_pending_to_posted(pending: &[(Uuid, NaiveDate, i64)], posted: &[(String, NaiveDate, i64)]) -> HashMap<Uuid, String> {
     let mut pairs = vec![];
@@ -99,6 +137,8 @@ pub async fn ingest(
     txns: &[Txn],
     window_start: NaiveDate,
     window_end: NaiveDate,
+    // Whether pending ones were asked for. If not, one that's missing says nothing: it hasn't gone.
+    with_pending: bool,
     today: NaiveDate,
     now: DateTime<Utc>,
 ) -> sqlx::Result<IngestResult> {
@@ -152,22 +192,24 @@ pub async fn ingest(
         }
     }
 
-    // Pending rows in the covered window that the provider stopped reporting.
+    if !with_pending {
+        return Ok(r);
+    }
+
+    // Pending rows in the covered window that the provider stopped reporting. Copies from the account's other source
+    // (merged_from) aren't this one's to report: they follow the row they came from.
     #[derive(sqlx::FromRow)]
     struct Vanished {
         id: Uuid,
         posted_date: NaiveDate,
         amount_cents: i64,
-        category_id: Option<i64>,
-        category_locked: bool,
-        also_category_ids: Vec<i64>,
-        kind: String,
-        kind_locked: bool,
-        note: Option<String>,
+        payee_normalized: String,
+        source_txn_id: String,
+        created_at: DateTime<Utc>,
     }
     let vanished: Vec<Vanished> = sqlx::query_as(
-        "SELECT id, posted_date, amount_cents, category_id, category_locked, also_category_ids, kind, kind_locked, note FROM transactions
-         WHERE account_id = $1 AND pending AND posted_date BETWEEN $2 AND $3 AND NOT (source_txn_id = ANY($4))",
+        "SELECT id, posted_date, amount_cents, payee_normalized, source_txn_id, created_at FROM transactions
+         WHERE account_id = $1 AND pending AND merged_from IS NULL AND posted_date BETWEEN $2 AND $3 AND NOT (source_txn_id = ANY($4))",
     )
     .bind(account_id)
     .bind(window_start)
@@ -177,31 +219,44 @@ pub async fn ingest(
     .await?;
     if !vanished.is_empty() {
         let pending: Vec<_> = vanished.iter().map(|v| (v.id, v.posted_date, v.amount_cents)).collect();
-        let matches = match_pending_to_posted(&pending, &posted_seen);
+        // Plaid says which pending charge a posted one was.
+        let mut matches: HashMap<Uuid, String> = HashMap::new();
+        for t in txns.iter().filter(|t| !t.pending) {
+            if let Some(was) = t.raw.as_ref().and_then(|r| r["pending_transaction_id"].as_str())
+                && let Some(p) = vanished.iter().find(|p| p.source_txn_id == was)
+            {
+                matches.insert(p.id, t.source_txn_id.clone());
+            }
+        }
+        let taken: HashSet<String> = matches.values().cloned().collect();
+        let left: Vec<_> = pending.iter().filter(|p| !matches.contains_key(&p.0)).copied().collect();
+        let open: Vec<_> = posted_seen.iter().filter(|p| !taken.contains(&p.0)).cloned().collect();
+        matches.extend(match_pending_to_posted(&left, &open));
+        // The rest may have posted with another amount. Only a row that came after the pending one can be it.
+        let rows: Vec<(String, NaiveDate, i64, String, DateTime<Utc>)> = sqlx::query_as(
+            "SELECT source_txn_id, posted_date, amount_cents, payee_normalized, created_at FROM transactions
+             WHERE account_id = $1 AND NOT pending AND merged_from IS NULL AND source_txn_id = ANY($2)",
+        )
+        .bind(account_id)
+        .bind(&seen)
+        .fetch_all(&mut *db)
+        .await?;
+        let taken: HashSet<String> = matches.values().cloned().collect();
+        let since = vanished.iter().map(|p| p.created_at).min().unwrap_or(now);
+        let left: Vec<_> = vanished.iter().filter(|p| !matches.contains_key(&p.id)).map(|p| (p.id, p.posted_date, p.amount_cents, p.payee_normalized.as_str())).collect();
+        let open: Vec<_> = rows.iter().filter(|x| x.4 > since && !taken.contains(&x.0)).map(|x| (x.0.clone(), x.1, x.2, x.3.as_str())).collect();
+        matches.extend(match_changed_amounts(&left, &open));
         for p in &vanished {
             if let Some(posted_id) = matches.get(&p.id) {
-                sqlx::query(
-                    "UPDATE transactions SET
-                       category_id = CASE WHEN $3 THEN $4 ELSE category_id END,
-                       category_locked = category_locked OR $3,
-                       also_category_ids = CASE WHEN $3 THEN $9 ELSE also_category_ids END,
-                       kind = CASE WHEN $5 THEN $6 ELSE kind END,
-                       kind_locked = kind_locked OR $5,
-                       note = coalesce($7, note),
-                       updated_at = $8
-                     WHERE account_id = $1 AND source_txn_id = $2",
-                )
-                .bind(account_id)
-                .bind(posted_id)
-                .bind(p.category_locked)
-                .bind(p.category_id)
-                .bind(p.kind_locked)
-                .bind(&p.kind)
-                .bind(&p.note)
-                .bind(now)
-                .bind(&p.also_category_ids)
-                .execute(&mut *db)
-                .await?;
+                let to: Option<Uuid> = sqlx::query_scalar("SELECT id FROM transactions WHERE account_id = $1 AND source_txn_id = $2")
+                    .bind(account_id)
+                    .bind(posted_id)
+                    .fetch_optional(&mut *db)
+                    .await?;
+                // Everything you set on it: category, kind, note, name, trip and splits.
+                if let Some(to) = to {
+                    super::dedupe::carry_edits(&mut *db, p.id, to).await?;
+                }
             }
             // Either replaced by its posted version, or voided by the bank. Archive, then drop
             // it from the ledger so it isn't counted twice.

@@ -137,11 +137,11 @@ pub fn base_name(institution: &str, name: &str) -> String {
 }
 
 /// Words that say what kind of company it is rather than which one.
-const INSTITUTION_FILLER: [&str; 46] = [
+const INSTITUTION_FILLER: [&str; 47] = [
     "the", "of", "by", "and", "from", "at", "bank", "banks", "banking", "investments", "investment", "invest", "investing", "financial", "finance",
     "credit", "card", "cards", "usa", "na", "inc", "corp", "corporation", "co", "company", "group", "services", "service", "online", "direct",
     "loan", "loans", "servicing", "lending", "mortgage", "llc", "ltd", "securities", "brokerage", "wealth", "management", "markets", "national",
-    "association", "fcu", "account",
+    "association", "fcu", "cu", "account",
 ];
 /// Words too common to say which institution it is on their own ("One", "First", "Citizens").
 const GENERIC: [&str; 34] = [
@@ -150,7 +150,7 @@ const GENERIC: [&str; 34] = [
     "merchants", "liberty", "premier", "members", "health", "us",
 ];
 /// Names providers spell differently for the same company.
-const INSTITUTION_PHRASES: [(&str, &str); 24] = [
+const INSTITUTION_PHRASES: [(&str, &str); 25] = [
     ("bank of america", "bankofamerica"),
     ("bofa", "bankofamerica"),
     ("boa", "bankofamerica"),
@@ -175,7 +175,16 @@ const INSTITUTION_PHRASES: [(&str, &str); 24] = [
     ("fidelity netbenefits", "fidelity"),
     ("health equity", "healthequity"),
     ("fifth third", "fifththird"),
+    ("credit union", "cu"),
 ];
+
+/// Whether a bank transaction's text names this institution ("WEALTHFRONT EDI PYMNTS", "CHASE CREDIT CRD AUTOPAY").
+pub(crate) fn names_institution(text: &str, institution: &str) -> bool {
+    let inst = institution_words(institution);
+    let said = joined(words(text), &INSTITUTION_PHRASES);
+    // A word that names no one ("First", "Bank") isn't enough.
+    inst.iter().any(|w| w.len() >= 3 && !GENERIC.contains(&w.as_str()) && !INSTITUTION_FILLER.contains(&w.as_str()) && said.contains(w))
+}
 
 fn institution_words(s: &str) -> Vec<String> {
     let all = joined(words(s), &INSTITUTION_PHRASES);
@@ -290,13 +299,103 @@ pub fn evidence(a: &Candidate, b: &Candidate) -> Option<Evidence> {
     if !a.is_manual && !b.is_manual && balances_disagree(a, b) {
         return None;
     }
+    // Both have a run of transactions over the same weeks and not one in common: two accounts.
+    if shared == 0 && busy_together(&a.recent, &b.recent) {
+        return None;
+    }
     let (x, y) = (name_words(&a.institution, &a.source_name), name_words(&b.institution, &b.source_name));
     let (short, long) = if x.len() <= y.len() { (&x, &y) } else { (&y, &x) };
     // The same name, or one name inside the other ("401(k)" and "ACME 401(K) Plan") with the same balance.
     if !short.is_empty() && (x == y || (short.iter().all(|w| long.contains(w)) && balances_agree(a, b))) {
         return Some(Evidence::Name);
     }
+    // "Total Checking" and "College Checking" with about the same balance are more likely two accounts: `suggestions`
+    // asks about those. A name that only says what kind of account it is ("Investment") gives nothing to go against.
+    if named_apart(&x, &y) {
+        return None;
+    }
     balance_gap(a, b).map(|_| Evidence::Balance)
+}
+
+/// Words that say what kind of account it is, not which one.
+const KIND_WORDS: [&str; 34] = [
+    "checking", "savings", "saving", "cash", "card", "credit", "visa", "mastercard", "brokerage", "investment", "investments", "individual", "joint", "roth",
+    "traditional", "ira", "hsa", "retirement", "plan", "loan", "student", "auto", "mortgage", "crypto", "cd", "moneymarket", "management", "tod", "high", "yield",
+    "deposit", "acct", "spending", "interest",
+];
+
+/// Each name has a word of its own that the other doesn't, beyond the kind of account.
+fn named_apart(a: &[String], b: &[String]) -> bool {
+    let own = |x: &[String]| -> Vec<String> { x.iter().filter(|w| !KIND_WORDS.contains(&w.as_str())).cloned().collect() };
+    let (a, b) = (own(a), own(b));
+    !a.is_empty() && !b.is_empty() && !a.iter().any(|w| b.contains(w))
+}
+
+/// Whether both have five or more transactions in the stretch of days the two cover together.
+fn busy_together(a: &[(NaiveDate, i64)], b: &[(NaiveDate, i64)]) -> bool {
+    let span = |x: &[(NaiveDate, i64)]| Some((x.iter().map(|t| t.0).min()?, x.iter().map(|t| t.0).max()?));
+    let (Some((a0, a1)), Some((b0, b1))) = (span(a), span(b)) else { return false };
+    let (from, to) = (a0.max(b0), a1.min(b1));
+    let n = |x: &[(NaiveDate, i64)]| x.iter().filter(|t| t.0 >= from && t.0 <= to).count();
+    n(a) >= 5 && n(b) >= 5
+}
+
+/// Why two accounts might be one, when that isn't sure enough to combine them without asking.
+fn maybe_same(a: &Candidate, b: &Candidate) -> Option<(i64, &'static str)> {
+    let different_source = (a.is_manual != b.is_manual) || (!a.is_manual && a.connection_id != b.connection_id);
+    let digits = (last4(&a.source_name, a.mask.as_deref()), last4(&b.source_name, b.mask.as_deref()));
+    if a.id == b.id || !different_source || !compatible(&a.account_type, &b.account_type) || matches!(&digits, (Some(x), Some(y)) if x != y) {
+        return None;
+    }
+    let (shared, of) = shared_transactions(&a.recent, &b.recent);
+    if shared >= 5 && shared * 10 >= of * 8 {
+        return Some((shared as i64, "Nearly all their recent transactions are the same"));
+    }
+    let same_bank = same_institution(&a.institution, &b.institution);
+    if same_bank && !(shared == 0 && busy_together(&a.recent, &b.recent)) && balance_gap(a, b).is_some() {
+        return Some((0, "About the same balance at the same bank"));
+    }
+    None
+}
+
+/// Two accounts that look like one, for you to decide: (id, id, why).
+pub async fn suggestions(db: &mut PgConnection) -> sqlx::Result<Vec<(Uuid, Uuid, &'static str)>> {
+    let all = candidates(&mut *db).await?;
+    let no: Vec<String> = sqlx::query_scalar("SELECT jsonb_array_elements_text(value) FROM app_settings WHERE key = $1").bind(NOT_SAME).fetch_all(&mut *db).await?;
+    let mut found = vec![];
+    for (i, a) in all.iter().enumerate() {
+        for b in &all[i + 1..] {
+            if let Some((score, why)) = maybe_same(a, b).filter(|_| !no.contains(&pair_key(a.id, b.id))) {
+                let (dup, kept) = if keep_first(a, b) { (b, a) } else { (a, b) };
+                found.push((score, kept.id, dup.id, why));
+            }
+        }
+    }
+    found.sort_by_key(|f| std::cmp::Reverse(f.0));
+    // Each account is asked about once at a time.
+    let mut used = HashSet::new();
+    Ok(found.into_iter().filter(|(_, k, d, _)| !used.contains(k) && !used.contains(d) && used.insert(*k) && used.insert(*d)).map(|(_, k, d, why)| (k, d, why)).collect())
+}
+
+/// Pairs you said are different accounts.
+const NOT_SAME: &str = "not_same_accounts";
+
+fn pair_key(a: Uuid, b: Uuid) -> String {
+    let (a, b) = if a < b { (a, b) } else { (b, a) };
+    format!("{a}:{b}")
+}
+
+/// "They're different accounts": this pair isn't asked about again.
+pub async fn not_same(db: &mut PgConnection, a: Uuid, b: Uuid) -> sqlx::Result<()> {
+    sqlx::query(
+        "INSERT INTO app_settings (key, value) VALUES ($1, jsonb_build_array($2::text))
+         ON CONFLICT (key) DO UPDATE SET value = CASE WHEN app_settings.value ? $2 THEN app_settings.value ELSE app_settings.value || to_jsonb($2::text) END, updated_at = now()",
+    )
+    .bind(NOT_SAME)
+    .bind(pair_key(a, b))
+    .execute(db)
+    .await?;
+    Ok(())
 }
 
 /// Whether two accounts are the same real account, on any evidence.
@@ -553,12 +652,14 @@ pub async fn link(db: &mut PgConnection) -> sqlx::Result<u64> {
 pub const SAME_TXN_DAYS: i64 = 3;
 
 /// A transaction as the cross-source matcher sees it.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct TxnRow {
     pub id: Uuid,
     pub date: NaiveDate,
     pub amount: i64,
     pub pending: bool,
+    /// The merchant, as this source names it.
+    pub payee: String,
 }
 
 /// Pairs each of `a`'s transactions with the same one in `b`: the same amount, at most 3 days apart (5 when either
@@ -590,6 +691,14 @@ pub fn same_transactions(a: &[TxnRow], b: &[TxnRow]) -> HashMap<Uuid, Uuid> {
             used_b[j] = true;
             out.insert(a[i].id, b[j].id);
         }
+    }
+    // Still pending on one side at one amount, posted on the other at another (a tip): one charge, not two.
+    for waiting_a in [true, false] {
+        fn left<'r>(rows: &'r [TxnRow], used: &[bool], pending: bool) -> Vec<(Uuid, NaiveDate, i64, &'r str)> {
+            rows.iter().zip(used).filter(|(r, u)| !**u && r.pending == pending).map(|(r, _)| (r.id, r.date, r.amount, r.payee.as_str())).collect()
+        }
+        let (x, y) = (left(a, &used_a, waiting_a), left(b, &used_b, !waiting_a));
+        out.extend(super::txn_ingest::match_changed_amounts(&x, &y));
     }
     out
 }
@@ -648,7 +757,7 @@ const EDITED: &str = "(t.category_locked OR t.kind_locked OR t.note IS NOT NULL 
     OR EXISTS (SELECT 1 FROM transaction_splits s WHERE s.transaction_id = t.id))";
 
 /// Gives `to` what you set on `from` (category, kind, note, name, trip, splits) wherever `to` has nothing of its own.
-async fn carry_edits(db: &mut PgConnection, from: Uuid, to: Uuid) -> sqlx::Result<()> {
+pub(super) async fn carry_edits(db: &mut PgConnection, from: Uuid, to: Uuid) -> sqlx::Result<()> {
     sqlx::query(
         "UPDATE transactions t SET
            category_id = CASE WHEN f.category_locked AND NOT t.category_locked THEN f.category_id ELSE t.category_id END,
@@ -701,13 +810,13 @@ fn origin(source_txn_id: &str) -> Option<Uuid> {
     source_txn_id.strip_prefix("merged:").and_then(|s| Uuid::parse_str(s).ok())
 }
 
-type Loaded = (Uuid, NaiveDate, i64, bool, bool);
+type Loaded = (Uuid, NaiveDate, i64, bool, bool, String);
 
 /// An account's transactions, oldest first, and which of them you changed: only its own (`native_only`), or all but
 /// the copies from `not_from`.
 async fn load_txns(db: &mut PgConnection, account: Uuid, not_from: Option<Uuid>, native_only: bool) -> sqlx::Result<(Vec<TxnRow>, HashSet<Uuid>)> {
     let rows: Vec<Loaded> = sqlx::query_as(&format!(
-        "SELECT t.id, t.posted_date, t.amount_cents, t.pending, {EDITED} FROM transactions t
+        "SELECT t.id, t.posted_date, t.amount_cents, t.pending, {EDITED}, t.payee_normalized FROM transactions t
          WHERE t.account_id = $1 AND ($2::uuid IS NULL OR t.merged_from IS DISTINCT FROM $2) AND (NOT $3 OR t.merged_from IS NULL)
          ORDER BY t.posted_date, t.id"
     ))
@@ -717,7 +826,7 @@ async fn load_txns(db: &mut PgConnection, account: Uuid, not_from: Option<Uuid>,
     .fetch_all(&mut *db)
     .await?;
     let edited = rows.iter().filter(|r| r.4).map(|r| r.0).collect();
-    Ok((rows.into_iter().map(|(id, date, amount, pending, _)| TxnRow { id, date, amount, pending }).collect(), edited))
+    Ok((rows.into_iter().map(|(id, date, amount, pending, _, payee)| TxnRow { id, date, amount, pending, payee }).collect(), edited))
 }
 
 /// The counted account gets a copy of each transaction only its duplicate has; one both have counts once.
@@ -936,7 +1045,7 @@ pub async fn merge(db: &mut PgConnection) -> sqlx::Result<()> {
     }
     let pairs: Vec<(Uuid, Uuid, bool)> = sqlx::query_as(
         // An investment's balance has to go with its holdings, so only plain balances jump ahead when a source is stuck.
-        "SELECT d.id, k.id, NOT k.is_manual AND (k.connection_id IS NULL OR coalesce(k.last_seen_at < d.last_seen_at - interval '7 days', false)
+        "SELECT d.id, k.id, (NOT k.is_manual OR d.connection_id IS NOT NULL) AND (k.connection_id IS NULL OR coalesce(k.last_seen_at < d.last_seen_at - interval '7 days', false)
            OR (k.account_type NOT IN ('brokerage', 'retirement', 'hsa') AND coalesce(
              (SELECT max(b.as_of_date) FROM balance_snapshots b WHERE b.account_id = k.id AND b.merged_from IS NULL)
              < (SELECT max(b.as_of_date) FROM balance_snapshots b WHERE b.account_id = d.id AND b.merged_from IS NULL) - 1, false)))

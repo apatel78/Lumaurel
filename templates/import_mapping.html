@@ -3,7 +3,7 @@
 <header class="page-head"><div><div class="head-title"><a class="back-link" href="/settings/import" aria-label="Back to Import Data" title="Back to Import Data"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg></a><h1>Check columns</h1></div>
   <p class="muted">{{ account_name }} · {{ crate::ui::capitalize(kind) }} · {{ crate::ui::plural(info.row_count as i64, "row") }}{% if info.saved %} · Using your saved columns{% endif %}</p></div></header>
 
-{% if let Some(e) = error %}<div class="banner">{{ e }}</div>{% endif %}
+{% if let Some(e) = error %}<div class="banner"{% if result.is_none() %} id="result"{% endif %}>{{ e }}</div>{% endif %}
 
 <section class="card">
   <h2>First rows</h2>
@@ -13,7 +13,7 @@
   </table></div>
 </section>
 
-<form method="post" action="/settings/import" class="card form-grid">
+<form method="post" action="/settings/import#result" class="card form-grid">
   <button class="sr-only" tabindex="-1" aria-hidden="true" name="commit_action" value="preview">Preview</button>
   <div class="detected">
     <span>We read this as a <strong>{% if kind == "transactions" %}transactions{% else %}holdings{% endif %}</strong> file</span>
@@ -63,7 +63,7 @@
   {% endif %}
 
   {% if let Some(r) = result %}
-    <div class="stack">
+    <div class="stack" id="result">
       <h3>Preview</h3>
       <table class="plain"><tbody>
         {% for p in r.preview %}<tr><td>{{ self.short(p.date) }}</td><td>{{ p.description }}</td><td class="r"><span class="amount">{{ l.money(p.amount_cents) }}</span></td></tr>{% endfor %}

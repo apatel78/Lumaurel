@@ -28,6 +28,8 @@ static QTY: LazyLock<Regex> = LazyLock::new(|| re(r"\A-?\d*(\.\d+)?\z"));
 pub struct Table {
     pub header: Vec<String>,
     pub data: Vec<Vec<String>>,
+    /// The line of the file each data row starts on.
+    pub lines: Vec<usize>,
 }
 
 /// A small RFC 4180 parser: quoted fields, "" escapes, separators and line
@@ -35,6 +37,11 @@ pub struct Table {
 /// and tab-separated files are detected from the first few lines, so a
 /// one-line bank preamble doesn't hide the separator.
 pub fn parse(text: &str) -> Vec<Vec<String>> {
+    parse_lines(text).into_iter().map(|(_, r)| r).collect()
+}
+
+/// As `parse`, with the line each row starts on.
+pub fn parse_lines(text: &str) -> Vec<(usize, Vec<String>)> {
     let src = text.strip_prefix('\u{feff}').unwrap_or(text);
     let first_lines: String = src.lines().take(5).collect::<Vec<_>>().join("\n");
     let mut counts = [(',', 0usize), (';', 0), ('\t', 0)];
@@ -54,7 +61,8 @@ pub fn parse(text: &str) -> Vec<Vec<String>> {
     let sep = if best.1 > 0 { best.0 } else { ',' };
 
     let chars: Vec<char> = src.chars().collect();
-    let mut rows: Vec<Vec<String>> = vec![];
+    let mut rows: Vec<(usize, Vec<String>)> = vec![];
+    let (mut line, mut started) = (1, 1);
     let mut row: Vec<String> = vec![];
     let mut field = String::new();
     let mut in_quotes = false;
@@ -70,6 +78,7 @@ pub fn parse(text: &str) -> Vec<Vec<String>> {
                     in_quotes = false;
                 }
             } else {
+                line += (ch == '\n') as usize;
                 field.push(ch);
             }
         } else if ch == '"' && field.is_empty() {
@@ -81,7 +90,9 @@ pub fn parse(text: &str) -> Vec<Vec<String>> {
                 i += 1;
             }
             row.push(std::mem::take(&mut field));
-            rows.push(std::mem::take(&mut row));
+            rows.push((started, std::mem::take(&mut row)));
+            line += 1;
+            started = line;
         } else {
             field.push(ch);
         }
@@ -89,28 +100,64 @@ pub fn parse(text: &str) -> Vec<Vec<String>> {
     }
     if !(field.is_empty() && row.is_empty()) {
         row.push(field);
-        rows.push(row);
+        rows.push((started, row));
     }
-    rows.into_iter().filter(|r| r.iter().any(|c| !c.trim().is_empty())).collect()
+    rows.into_iter().filter(|(_, r)| r.iter().any(|c| !c.trim().is_empty())).collect()
 }
 
 /// The header is the first row with 2+ non-empty cells followed by data, so bank preamble lines
 /// are skipped. A row followed by one with a date in it wins, so a summary block above the
 /// transactions (Bank of America) isn't taken for the header.
 pub fn split_header(rows: Vec<Vec<String>>) -> Table {
+    split_numbered(rows.into_iter().enumerate().map(|(i, r)| (i + 1, r)).collect())
+}
+
+pub fn split_numbered(numbered: Vec<(usize, Vec<String>)>) -> Table {
+    let (lines, rows): (Vec<usize>, Vec<Vec<String>>) = numbered.into_iter().unzip();
     let fits = |i: usize| {
         let filled = rows[i].iter().filter(|c| !c.trim().is_empty()).count();
         let next = rows.get(i + 1).map(|r| r.len()).unwrap_or(0);
         filled >= 2 && next + 1 >= rows[i].len()
     };
     let dated = |i: usize| rows.get(i + 1).is_some_and(|r| r.iter().any(|c| DATE_ORDERS.iter().any(|o| parse_date(c, o).is_some())));
-    let at = (0..rows.len()).find(|&i| fits(i) && dated(i)).or_else(|| (0..rows.len()).find(|&i| fits(i))).unwrap_or(0);
+    // A row with a date and an amount of its own is a transaction, not a header.
+    let is_data = |r: &Vec<String>| {
+        r.iter().any(|c| DATE_ORDERS.iter().any(|o| parse_date(c, o).is_some())) && r.iter().any(|c| c.contains(['.', ',']) && matches!(parse_money(c), Ok(Some(_))))
+    };
+    let titled = (0..rows.len()).find(|&i| fits(i) && dated(i) && !is_data(&rows[i]));
+    if titled.is_none()
+        && let Some(first) = rows.iter().position(is_data)
+    {
+        // No header at all (Wells Fargo): the columns are named after what's in them.
+        let data = rows[first..].to_vec();
+        return Table { header: names_for(&data), data, lines: lines[first..].to_vec() };
+    }
+    let at = titled.or_else(|| (0..rows.len()).find(|&i| fits(i))).unwrap_or(0);
     if rows.is_empty() {
-        return Table { header: vec![], data: vec![] };
+        return Table { header: vec![], data: vec![], lines: vec![] };
     }
     let header = rows[at].iter().map(|h| h.trim().to_string()).collect();
     let data = rows.into_iter().skip(at + 1).collect();
-    Table { header, data }
+    Table { header, data, lines: lines.into_iter().skip(at + 1).collect() }
+}
+
+/// Names for the columns of a file that has none: the first dates, the first amounts, and the longest text.
+fn names_for(data: &[Vec<String>]) -> Vec<String> {
+    let width = data.iter().map(Vec::len).max().unwrap_or(0);
+    let cells = |i: usize| data.iter().filter_map(move |r| r.get(i)).map(|c| c.trim()).filter(|c| !c.is_empty());
+    let all = |i: usize, test: &dyn Fn(&str) -> bool| cells(i).next().is_some() && cells(i).all(test);
+    let is_date = |c: &str| DATE_ORDERS.iter().any(|o| parse_date(c, o).is_some());
+    let date = (0..width).find(|&i| all(i, &is_date));
+    let amount = (0..width).find(|&i| Some(i) != date && all(i, &|c| c.contains(['.', ',']) && matches!(parse_money(c), Ok(Some(_)))));
+    let text = (0..width).filter(|&i| Some(i) != date && Some(i) != amount).max_by_key(|&i| cells(i).map(|c| c.chars().filter(|c| c.is_alphabetic()).count()).sum::<usize>());
+    (0..width)
+        .map(|i| match Some(i) {
+            x if x == date => "Date".to_string(),
+            x if x == amount => "Amount".to_string(),
+            x if x == text => "Description".to_string(),
+            _ => format!("Column {}", i + 1),
+        })
+        .collect()
 }
 
 /// Only two-digit years are short for 19xx or 20xx; "0001" is a mistake, not 2001.
@@ -274,6 +321,13 @@ mod tests {
         assert_eq!(t.header, vec!["Date", "Description", "Amount"]);
         assert_eq!(t.data[0][1], "Coffee; large");
         assert_eq!(parse_money(&t.data[0][2]), Ok(Some(-450)), "a European amount");
+    }
+
+    #[test]
+    fn a_file_with_no_header_keeps_its_first_row() {
+        let t = split_numbered(parse_lines("\"12/01/2026\",\"-25.10\",\"*\",\"\",\"CORNER SHOP\"\n\n\"12/02/2026\",\"100.00\",\"*\",\"\",\"PAY\"\n"));
+        assert_eq!(t.header, ["Date", "Amount", "Column 3", "Column 4", "Description"]);
+        assert_eq!((t.data.len(), t.lines), (2, vec![1, 3]));
     }
 
     #[test]

@@ -23,6 +23,9 @@ pub struct AccountFacts {
     pub account_type: String,
     pub hidden: bool,
     pub source: String,
+    pub connection_id: Option<Uuid>,
+    /// The account this is a second copy of.
+    pub duplicate_of: Option<Uuid>,
     pub last_success_at: Option<DateTime<Utc>>,
     pub balance_cents: Option<i64>,
     pub balance_date: Option<NaiveDate>,
@@ -88,32 +91,6 @@ impl AccountCoverage {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Status {
-    Verified,
-    Partial,
-    Stale,
-    NotLinked,
-}
-
-impl Status {
-    pub fn label(&self) -> &'static str {
-        match self {
-            Status::Verified => "Verified",
-            Status::Partial => "Partly there",
-            Status::Stale => "Stale",
-            Status::NotLinked => "Not linked",
-        }
-    }
-    pub fn css(&self) -> &'static str {
-        match self {
-            Status::Verified => "ok",
-            Status::Partial | Status::Stale => "warn",
-            Status::NotLinked => "danger",
-        }
-    }
-}
-
 /// An institution on the watch list: matched by name, ignoring case, spaces
 /// and punctuation ("Capital One" matches "CAPITALONE"), on whole words only
 /// ("Chase" doesn't match "Purchase").
@@ -136,23 +113,10 @@ impl Watched {
     }
 }
 
-#[derive(Debug, Clone)]
-pub struct InstitutionCoverage {
-    pub name: String,
-    /// Set when it's on the watch list (so it can be removed).
-    pub watched_id: Option<i64>,
-    pub status: Status,
-    pub accounts: Vec<AccountCoverage>,
-}
-
-impl InstitutionCoverage {
-    /// Nothing here comes from a bank: it was all typed in or imported.
-    pub fn by_hand(&self) -> bool {
-        !self.accounts.is_empty() && self.accounts.iter().all(|a| a.facts.source == "manual / CSV")
-    }
-}
-
 impl AccountFacts {
+    pub fn by_hand(&self) -> bool {
+        self.source == "manual / CSV"
+    }
     /// Where its data comes from, as a name.
     pub fn source_label(&self) -> &'static str {
         match self.source.as_str() {
@@ -201,57 +165,10 @@ pub fn evaluate_account(f: AccountFacts, today: NaiveDate) -> AccountCoverage {
     AccountCoverage { facts: f, balance, fresh, transactions, holdings }
 }
 
-fn status_of(accounts: &[AccountCoverage]) -> Status {
-    if accounts.is_empty() {
-        Status::NotLinked
-    } else if accounts.iter().any(|a| !a.complete()) {
-        Status::Partial
-    } else if accounts.iter().any(|a| !a.fresh) {
-        Status::Stale
-    } else {
-        Status::Verified
-    }
-}
-
 /// Which watched institution an account belongs to (first match wins).
 pub fn match_watched(list: &[Watched], institution: &str, name: &str) -> Option<usize> {
     let hay = format!("{institution} {name}");
     list.iter().position(|w| w.pattern.is_match(&hay))
-}
-
-/// Groups accounts under the watched institutions, then lists the rest by their own institution.
-pub fn evaluate(list: &[Watched], facts: Vec<AccountFacts>, today: NaiveDate) -> Vec<InstitutionCoverage> {
-    let mut watched: Vec<InstitutionCoverage> = list
-        .iter()
-        .map(|w| InstitutionCoverage { name: w.name.clone(), watched_id: Some(w.id), status: Status::NotLinked, accounts: vec![] })
-        .collect();
-    let mut others: Vec<InstitutionCoverage> = vec![];
-    for f in facts.into_iter().filter(|f| !f.hidden) {
-        let cov = evaluate_account(f, today);
-        match match_watched(list, &cov.facts.institution, &cov.facts.name) {
-            Some(i) => watched[i].accounts.push(cov),
-            None => {
-                let inst = cov.facts.institution.clone();
-                match others.iter_mut().find(|o| o.name == inst) {
-                    Some(o) => o.accounts.push(cov),
-                    None => others.push(InstitutionCoverage { name: inst, watched_id: None, status: Status::NotLinked, accounts: vec![cov] }),
-                }
-            }
-        }
-    }
-    let mut all = watched;
-    all.extend(others);
-    for i in &mut all {
-        i.status = status_of(&i.accounts);
-    }
-    // Problems first, so nothing that needs attention is buried below the fine ones.
-    all.sort_by_key(|i| match i.status {
-        Status::NotLinked => 0,
-        Status::Partial => 1,
-        Status::Stale => 2,
-        Status::Verified => 3,
-    });
-    all
 }
 
 pub async fn load_watched(db: &mut sqlx::PgConnection) -> sqlx::Result<Vec<Watched>> {
@@ -259,7 +176,7 @@ pub async fn load_watched(db: &mut sqlx::PgConnection) -> sqlx::Result<Vec<Watch
     Ok(rows.iter().map(|(id, name)| Watched::new(*id, name)).collect())
 }
 
-const FACTS_SQL: &str = "SELECT a.id, a.institution, coalesce(nullif(a.display_name, ''), a.source_name) AS name, coalesce(a.display_name, '') = '' AS unnamed, a.coverage_skipped AS skipped, a.account_type, (a.hidden OR a.closed_on IS NOT NULL) AS hidden,
+const FACTS_SQL: &str = "SELECT a.id, a.institution, coalesce(nullif(a.display_name, ''), a.source_name) AS name, coalesce(a.display_name, '') = '' AS unnamed, a.coverage_skipped AS skipped, a.account_type, (a.hidden OR a.closed_on IS NOT NULL) AS hidden, a.connection_id, a.duplicate_of,
     CASE WHEN a.is_manual THEN 'manual / CSV' ELSE coalesce(c.provider, 'disconnected') END AS source,
     c.last_success_at,
     b.balance_cents, b.as_of_date AS balance_date,
@@ -280,12 +197,6 @@ pub async fn load(db: &mut sqlx::PgConnection) -> sqlx::Result<Vec<AccountFacts>
         f.name = crate::models::tidy_name(&f.name);
     }
     Ok(rows)
-}
-
-/// Every institution and how completely it came through, for the Connections page.
-pub async fn institutions(conn: &mut sqlx::PgConnection, today: NaiveDate) -> sqlx::Result<Vec<InstitutionCoverage>> {
-    let watched = load_watched(&mut *conn).await?;
-    Ok(evaluate(&watched, load(conn).await?, today))
 }
 
 /// The old Coverage page is now part of Connections.
@@ -341,10 +252,10 @@ pub async fn unwatch(State(st): State<AppState>, ctx: Ctx, Path(id): Path<i64>) 
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    fn facts(institution: &str, name: &str, t: &str) -> AccountFacts {
+    pub(crate) fn facts(institution: &str, name: &str, t: &str) -> AccountFacts {
         AccountFacts {
             id: Uuid::new_v4(),
             institution: institution.into(),
@@ -352,6 +263,8 @@ mod tests {
             account_type: t.into(),
             hidden: false,
             source: "simplefin".into(),
+            connection_id: None,
+            duplicate_of: None,
             last_success_at: None,
             balance_cents: Some(100),
             balance_date: Some(NaiveDate::from_ymd_opt(2026, 12, 7).unwrap()),
@@ -387,44 +300,15 @@ mod tests {
     }
 
     #[test]
-    fn statuses_reflect_what_actually_arrived() {
+    fn checks_reflect_what_actually_arrived() {
         let today = NaiveDate::from_ymd_opt(2026, 12, 8).unwrap();
-        let mut brokerage = facts("Big Broker", "Individual", "brokerage");
-        brokerage.txn_count = 0;
-        let mut card = facts("Card Co", "Rewards", "credit_card");
-        card.txn_count = 0;
-        let mut hysa = facts("Sky Bank", "High Yield Savings", "savings");
-        hysa.txn_count = 0;
-        let mut old = facts("Town Credit Union", "Checking", "checking");
-        old.balance_date = Some(NaiveDate::from_ymd_opt(2026, 11, 1).unwrap());
-        let mut loan = facts("Nelnet", "Student Loan", "loan");
-        loan.txn_count = 0;
-        let mut ira = facts("Big Broker", "Roth IRA", "retirement");
-        ira.holdings = 4;
-        let out = evaluate(&list(), vec![card, hysa, old, loan, ira, facts("Other Bank", "Savings", "savings")], today);
-        let get = |n: &str| out.iter().find(|i| i.name == n).unwrap();
-        assert_eq!(get("Card Co").status, Status::Partial, "card without transactions");
-        assert_eq!(get("Town Credit Union").status, Status::Stale);
-        assert_eq!(get("Sky Bank").status, Status::Verified, "a HYSA needs only a balance");
-        assert_eq!(get("Nelnet").status, Status::Verified, "loans need only a balance");
-        assert_eq!(get("Big Broker").status, Status::Verified);
-        assert_eq!(get("Rival").status, Status::NotLinked);
-        let other = get("Other Bank");
-        assert!(other.watched_id.is_none(), "unwatched institutions are listed too");
-        assert_eq!(other.status, Status::Verified);
-        assert_eq!(out[0].status, Status::NotLinked, "problems come first");
-        let out = evaluate(&list(), vec![brokerage], today);
-        assert_eq!(out.iter().find(|i| i.name == "Big Broker").unwrap().status, Status::Partial, "brokerage without holdings");
-    }
-
-    #[test]
-    fn skipped_checks_stop_counting_as_missing() {
-        let today = NaiveDate::from_ymd_opt(2026, 12, 8).unwrap();
-        let mut card = facts("Card Co", "Rewards", "credit_card");
-        card.txn_count = 0;
-        card.skipped = vec!["transactions".into()];
-        let out = evaluate(&[], vec![card], today);
-        assert_eq!(out[0].status, Status::Verified);
-        assert_eq!(out[0].accounts[0].transactions, Check::Skipped);
+        let eval = |t: &str, txns: i64, holdings: i64| evaluate_account(AccountFacts { txn_count: txns, holdings, ..facts("Bank", "x", t) }, today).complete();
+        assert!(!eval("credit_card", 0, 0), "a card without transactions");
+        assert!(eval("hysa", 0, 0) && eval("loan", 0, 0), "savings and loans need only a balance");
+        assert!(!eval("brokerage", 0, 0) && eval("retirement", 0, 4), "investments need holdings");
+        let old = AccountFacts { balance_date: NaiveDate::from_ymd_opt(2026, 11, 1), ..facts("Bank", "x", "checking") };
+        assert!(!evaluate_account(old, today).fresh);
+        let skipped = evaluate_account(AccountFacts { txn_count: 0, skipped: vec!["transactions".into()], ..facts("Bank", "x", "credit_card") }, today);
+        assert!(skipped.complete() && skipped.transactions == Check::Skipped);
     }
 }
