@@ -3679,3 +3679,30 @@ async fn balances_worked_out_from_your_transactions_follow_the_recorded_ones(db:
     a.post_api(&format!("/accounts/{jar}/balances"), &[("date", day(5)), ("balance", "200.00".into())]).await;
     assert_eq!(display_balance(&a, jar).await, Some(17_500));
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn investment_lines_are_named_after_the_security_and_what_happened(db: PgPool) {
+    let a = signed_in_with_bank(db).await;
+    let hsa = manual_account(&a, "hsa", "HSA").await;
+    let bank = manual_account(&a, "checking", "Joint").await;
+    // Stored before the names existed: nothing is synced again.
+    put(&a, hsa, "n1", 1, -10_000, "buy 0.5 shares of VTI for $200.00 each - PURCHASED", "investment").await;
+    sqlx::query("UPDATE transactions SET payee_normalized = 'VTI' WHERE source_txn_id = 'n1'").execute(&a.state.db).await.unwrap();
+    put(&a, hsa, "n2", 40, 321, "VANGUARD S&P 500 ETF", "investment").await;
+    put(&a, hsa, "n3", 40, -321, "VANGUARD S&P 500 ETF", "investment").await;
+    put(&a, hsa, "n4", 2, 400, "VANGUARD S&P 500 ETF", "investment").await;
+    put(&a, hsa, "n5", 3, 90_000, "VANGUARD S&P 500 ETF", "investment").await;
+    put(&a, bank, "n6", 1, -500, "Dividend Coffee", "expense").await;
+    let titles = async |account: Uuid| -> Vec<String> {
+        let v = a.get_api(&format!("/api/v1/transactions?account={account}")).await;
+        let mut t: Vec<String> = v["rows"].as_array().unwrap().iter().map(|r| r["title"].as_str().unwrap().to_string()).collect();
+        t.sort();
+        t
+    };
+    let fund = |what: &str| format!("Vanguard S&P 500 ETF - {what}");
+    assert_eq!(titles(hsa).await, vec!["VTI - Buy".to_string(), fund("Dividend"), fund("Dividend"), fund("Reinvestment"), fund("Sell")]);
+    assert_eq!(titles(bank).await, vec!["Dividend Coffee"], "only in investment accounts");
+    // Your own name still wins.
+    sqlx::query("UPDATE transactions SET display_name = 'First buy' WHERE source_txn_id = 'n1'").execute(&a.state.db).await.unwrap();
+    assert!(titles(hsa).await.contains(&"First buy".to_string()));
+}

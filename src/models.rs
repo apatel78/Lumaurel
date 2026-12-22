@@ -291,15 +291,23 @@ pub struct TxnRow {
     pub trip_name: Option<String>,
     /// You typed it in here (no bank or file sent it), so you can change or delete it.
     pub by_hand: bool,
+    /// A fund's name and nothing else, beside a matching amount that shows it's a dividend or its reinvestment.
+    pub repaid: bool,
 }
 
-pub const TXN_ROW_SELECT: &str = "SELECT t.id, t.account_id, coalesce(a.display_name, a.source_name) AS account_name, a.institution AS account_institution, a.account_type, t.posted_date,
+pub const TXN_ROW_SELECT: &str = r"SELECT t.id, t.account_id, coalesce(a.display_name, a.source_name) AS account_name, a.institution AS account_institution, a.account_type, t.posted_date,
     t.amount_cents, t.description_raw, t.payee_normalized, t.pending, t.category_id, t.category_locked, t.kind, t.note,
     array_remove(t.also_category_ids, t.category_id) AS also_category_ids,
     (SELECT min(r.id) FROM category_rules r WHERE r.field = 'payee' AND r.match = 'equals' AND r.enabled AND r.pattern = t.payee_normalized AND r.set_category_id = t.category_id) AS merchant_rule,
     (SELECT count(*) FROM transaction_splits s WHERE s.transaction_id = t.id) AS split_count,
     t.display_name, al.display_name AS alias, t.trip_id, tr.name AS trip_name,
-    t.source_txn_id LIKE 'by-hand:%' AS by_hand
+    t.source_txn_id LIKE 'by-hand:%' AS by_hand,
+    -- The same fund, in and out by the same amount on one day: a dividend put straight back in. One that comes in on its
+    -- own is taken for a dividend when it's about the size of an earlier one, not of a sale.
+    (t.kind = 'investment' AND a.account_type IN ('brokerage', 'retirement', 'hsa') AND t.description_raw ~* '\y(ETF|FUND|INDEX)$' AND EXISTS (
+      SELECT 1 FROM transactions p JOIN transactions q ON q.account_id = p.account_id AND q.posted_date = p.posted_date AND q.description_raw = p.description_raw AND q.amount_cents = -p.amount_cents
+      WHERE p.account_id = t.account_id AND p.description_raw = t.description_raw AND p.amount_cents > 0
+        AND CASE WHEN t.amount_cents > 0 THEN t.amount_cents <= 3 * p.amount_cents ELSE p.posted_date = t.posted_date AND q.amount_cents = t.amount_cents END)) AS repaid
   FROM transactions t JOIN accounts a ON a.id = t.account_id
   LEFT JOIN payee_aliases al ON al.payee_normalized = t.payee_normalized
   LEFT JOIN trips tr ON tr.id = t.trip_id";
@@ -324,11 +332,16 @@ impl TxnRow {
     pub fn text(&self) -> String {
         casing::describe(&self.description_raw, self.investing())
     }
-    /// Your name for it if you gave one, else the cleaned-up merchant, else the bank's text.
+    /// Your name for it if you gave one, else what was traded and how ("VTI - Buy"), else the cleaned-up merchant,
+    /// else the bank's text.
     pub fn title(&self) -> String {
         if let Some(n) = self.display_name.as_ref().or(self.alias.as_ref()) {
             return n.clone();
         }
+        if self.investing() && !self.by_hand
+            && let Some(t) = crate::investments::activity::title(&self.description_raw, &self.payee_normalized, &self.kind, self.amount_cents, self.repaid) {
+                return t;
+            }
         let p = self.payee();
         if p.is_empty() { self.text() } else { p }
     }
