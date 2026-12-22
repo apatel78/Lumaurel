@@ -9,25 +9,84 @@ import { isDemo, setDemo } from "./format"
 import css from "./sidebar.css?inline"
 import confirmCss from "./confirm.css?inline"
 import { confirmDialog } from "./confirm"
+import { toastMs, useSync } from "./syncStatus"
+
+const FLASH = "lumaurel-sync-flash"
+
+/** A toast like the server's own flash (templates/toast_flash.html), in the page's #toasts. */
+function showToast(message: string, failed: boolean) {
+  const box = document.getElementById("toasts")
+  if (!box || !message) return
+  const div = document.createElement("div")
+  div.className = failed ? "toast error" : "toast"
+  div.setAttribute("role", "status")
+  const p = document.createElement("p")
+  p.textContent = message
+  const close = document.createElement("button")
+  close.type = "button"
+  close.className = "btn small ghost"
+  close.dataset.toastClose = ""
+  close.setAttribute("aria-label", "Dismiss")
+  close.textContent = "✕"
+  div.append(p, close)
+  box.append(div)
+  setTimeout(() => div.remove(), toastMs(message))
+}
+
+/** The answer to a sync pressed just before this page reloaded. */
+function takeFlash(): { message: string; failed: boolean } | null {
+  try {
+    const v = sessionStorage.getItem(FLASH)
+    sessionStorage.removeItem(FLASH)
+    return v ? JSON.parse(v) : null
+  } catch {
+    return null
+  }
+}
 
 function Shell({ page }: { page: string }) {
   // Drawn at once from this tab's last copy, then refreshed.
   const [data, setData] = useState<SidebarData | null>(() => tabCache.get<SidebarData>("sidebar"))
-  const [syncing, setSyncing] = useState(false)
-  useEffect(() => {
+  const load = () =>
     api.sidebar().then((d) => {
       setData(d)
       tabCache.set("sidebar", d)
     }, () => {})
+  useEffect(() => {
+    load()
+    const f = takeFlash()
+    if (f) showToast(f.message, f.failed)
   }, [])
-  const sync = async () => {
-    setSyncing(true)
-    try {
-      await api.sync()
-    } finally {
+  // The page shows what the sync changed (Connections lists the runs), so it reloads, and says
+  // what happened once it has. A sync this tab only watched just updates the sidebar: a reload
+  // could throw away something you were typing.
+  const { syncing: syncingNow, sync } = useSync({
+    running: data?.sync_running,
+    onDone: (message, failed) => {
+      if (message === undefined) return void load()
+      try {
+        sessionStorage.setItem(FLASH, JSON.stringify({ message, failed: !!failed }))
+      } catch {
+        // Then just reload.
+      }
       location.reload()
+    },
+  })
+  // A connect or history download submitted on this page is a sync too, and pressing Sync now
+  // on top of it would cut its page off (static/app.js marks the page busy).
+  const [pageBusy, setPageBusy] = useState(false)
+  useEffect(() => {
+    const on = () => setPageBusy(true)
+    document.addEventListener("lumaurel:busy", on)
+    // Coming back to this page with the browser's Back button shows it as it was left.
+    const back = (e: PageTransitionEvent) => e.persisted && setPageBusy(false)
+    window.addEventListener("pageshow", back)
+    return () => {
+      document.removeEventListener("lumaurel:busy", on)
+      window.removeEventListener("pageshow", back)
     }
-  }
+  }, [])
+  const syncing = syncingNow || pageBusy
   return (
     <Sidebar
       // These pages aren't the app, so "#/accounts" alone would stay here.

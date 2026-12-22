@@ -179,8 +179,17 @@ pub async fn overview(State(st): State<AppState>, ctx: Ctx, Query(q): Query<Over
         "uncategorized": uncategorized,
         "last_sync": last_sync,
         "last_sync_label": ui::time_label(last_sync, ctx.tz),
+        "sync_running": sync_running(&mut conn).await?,
     }))
     .into_response())
+}
+
+/// Whether a sync or history download is going right now (started from any tab, device or the
+/// daily job), so a page opened or reloaded mid-sync can say so. A run that never finished
+/// stops counting once the runner would treat it as abandoned.
+async fn sync_running(conn: &mut sqlx::PgConnection) -> sqlx::Result<bool> {
+    // Based on the per-connection claims the runner holds (and refreshes) while it works.
+    crate::sync::runner::sync_running(conn).await
 }
 
 /// GET /api/v1/sidebar — just what the sidebar shows (for the server-rendered settings pages).
@@ -196,6 +205,7 @@ pub async fn sidebar(State(st): State<AppState>, ctx: Ctx) -> Res {
         }).collect::<Vec<_>>(),
         "uncategorized": uncategorized,
         "last_sync_label": ui::time_label(last_sync, ctx.tz),
+        "sync_running": sync_running(&mut conn).await?,
     }))
     .into_response())
 }

@@ -162,6 +162,12 @@ describe("screens", () => {
     button("Cancel").click()
     expect(await answer).toBe(false)
   })
+  it("offers a third choice when asked (link a bank again anyway)", async () => {
+    const answer = confirmDialog("Fidelity is already linked", { confirm: "Add more accounts", danger: false, alt: "Link again anyway" })
+    expect([...document.querySelectorAll(".confirm-actions button")].map((b) => b.textContent)).toEqual(["Cancel", "Link again anyway", "Add more accounts"])
+    button("Link again anyway").click()
+    expect(await answer).toBe("alt")
+  })
 })
 
 describe("sending", () => {

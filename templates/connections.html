@@ -18,11 +18,13 @@
     {% if let Some(h) = c.history %}
       <div class="hist-row">
         <p class="muted">{{ h }}</p>
+        {% if c.syncing %}<span class="muted">Downloading now…</span>{% else %}
         {% if c.history_running %}<form method="post" action="/settings/connections/{{ c.id }}/backfill" class="inline"><button class="btn small" data-busy="Downloading…">Download now</button></form>{% endif %}
         {% if c.history_more %}<form method="post" action="/settings/connections/{{ c.id }}/backfill" class="more-history">
           <input type="hidden" name="years" value="2">
           <button class="btn small primary" data-busy="Downloading…">Load 2 years</button>
         </form>{% endif %}
+        {% endif %}
       </div>
       {% if let Some(n) = c.history_note %}<p class="muted" style="font-size:13px;margin:0 0 6px">{{ n }}</p>{% endif %}
     {% endif %}
@@ -51,12 +53,14 @@
     {% if let Some(h) = plaid_history %}
       <div class="hist-row">
         <p class="muted">{{ h }}</p>
+        {% if plaid_syncing %}<span class="muted">Downloading now…</span>{% else %}
         {% if plaid_running %}<form method="post" action="/settings/connections/{{ plaid_links[0].id }}/backfill" class="inline"><button class="btn small" data-busy="Downloading…">Download now</button></form>{% endif %}
         {% if plaid_more %}<form method="post" action="/settings/connections/{{ plaid_links[0].id }}/backfill" class="more-history">
           <input type="hidden" name="scope" value="plaid">
           <input type="hidden" name="years" value="2">
           <button class="btn small primary" data-busy="Downloading…">Load 2 years</button>
         </form>{% endif %}
+        {% endif %}
       </div>
       {% if let Some(n) = plaid_note %}<p class="muted" style="font-size:13px;margin:0 0 6px">{{ n }}</p>{% endif %}
     {% endif %}
@@ -69,7 +73,7 @@
             <h3 class="conn-inst">{{ g.name }}</h3>
             {% if loop.first %}
             <div class="row">
-              <div data-plaid data-token-url="/settings/connections/plaid_link_token" data-done-url="/settings/connections/{{ c.id }}/reconnected" data-connection="{{ c.id }}">
+              <div data-plaid data-token-url="/settings/connections/plaid_link_token" data-done-url="/settings/connections/{{ c.id }}/reconnected" data-connection="{{ c.id }}" data-institution="{{ c.label }}">
                 <button class="btn small" data-plaid-open>Add more accounts</button>
                 <p class="danger" data-plaid-error></p>
               </div>
@@ -143,7 +147,7 @@
       <li class="sync {{ r.tone }}">
         <span class="sync-dot" aria-hidden="true"></span>
         <div class="sync-main">
-          <div class="sync-title"><b>{{ r.how }} sync</b><span class="muted">{{ r.day }}, {{ r.time }}</span></div>
+          <div class="sync-title"><b>{{ r.how }}</b><span class="muted">{{ r.day }}, {{ r.time }}</span></div>
           {% if !r.detail.is_empty() %}<p class="muted sync-detail">{{ r.detail }}</p>{% endif %}
         </div>
         <div class="sync-result">
@@ -158,7 +162,7 @@
 <section class="card">
   <h2>{% if has_simplefin %}Reconnect SimpleFIN{% else %}Connect SimpleFIN{% endif %}</h2>
   <p class="muted">To add an institution to SimpleFIN, do it on <a href="https://beta-bridge.simplefin.org" rel="noreferrer" target="_blank">SimpleFIN's website</a>, not here. Then go to My Account → Apps → New Connection, create a setup token and paste it below.</p>
-  <form method="post" action="/settings/connections" class="stack">
+  <form method="post" action="/settings/connections" class="stack" data-keepalive>
     <textarea name="setup_token" rows="3" placeholder="aHR0cHM6Ly9..." required autocomplete="off" aria-label="SimpleFIN setup token"></textarea>
     <div><button class="btn primary" data-busy="Connecting…">Connect SimpleFIN</button></div>
   </form>

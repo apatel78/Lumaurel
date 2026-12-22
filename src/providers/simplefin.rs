@@ -133,7 +133,7 @@ impl Provider for SimpleFin {
         match res.status {
             403 => {
                 return Err(ProviderError::with_status(
-                    "SimpleFIN rejected the saved access. Reconnect SimpleFIN on More → Connections",
+                    "SimpleFIN rejected the saved access. Reconnect SimpleFIN on Settings → Connections",
                     ErrorKind::Auth,
                     403,
                 ));

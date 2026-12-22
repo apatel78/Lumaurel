@@ -37,6 +37,9 @@ pub async fn handle(st: AppState, app: Router, event: LambdaEvent<Value>) -> Res
         return Ok(serde_json::to_value(reply)?);
     }
     if payload == json!({ "task": "sync" }) {
+        // Awaited here, so the work is done before the invocation ends (Lambda freezes the instance
+        // after it answers). If Lambda's time limit cuts it off anyway, every window already written
+        // stays, the history download resumes from there, and its claims go stale in a few minutes.
         let result = Runner::new(st.db.clone(), st.cfg.clone(), st.http.clone()).run(Trigger::Cron).await?;
         // An error here makes Lambda retry a scheduled sync, up to twice.
         if result.status == "error" {

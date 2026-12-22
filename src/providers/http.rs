@@ -20,6 +20,11 @@ pub trait Http: Send + Sync {
         body: Option<String>,
         timeout: Duration,
     ) -> Result<Response, ProviderError>;
+
+    /// A made-up bank (demo mode): nothing real to protect, so syncs aren't rationed.
+    fn pretend(&self) -> bool {
+        false
+    }
 }
 
 /// Largest provider response accepted (a year of transactions is far smaller).

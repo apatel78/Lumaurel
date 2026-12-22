@@ -99,7 +99,7 @@ export function Sidebar({ page, accounts, uncategorized, lastSync, syncing, onSy
           {institutions} institution{institutions === 1 ? "" : "s"} · {accounts.length} account{accounts.length === 1 ? "" : "s"}
             {stale ? ` · ${stale} need attention` : lastSync && lastSync !== "never" ? " · All current" : ""}
         </div>
-        <button className="btn-outline" onClick={onSync} disabled={syncing}>
+        <button className="btn-outline" onClick={onSync} disabled={syncing} aria-busy={syncing || undefined}>
           <ISync />
           {syncing ? "Syncing…" : "Sync now"}
         </button>

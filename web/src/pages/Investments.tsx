@@ -1,6 +1,6 @@
-import { useEffect, useState } from "react"
+import { useEffect, useState, type ReactNode } from "react"
 import { api, type InvestPage, type LoanTerms, type LoansPage } from "../api"
-import { ALLOCATION_COLORS, cap, costBasis, payoff, dollars, longDate, money, pct, percents, securityTypeLabel, securityTypeOne, signed, price, shares } from "../format"
+import { typeColor, cap, costBasis, payoff, dollars, longDate, money, pct, percents, securityTypeLabel, securityTypeOne, signed, price, shares } from "../format"
 import { AreaChart } from "../components/Charts"
 import { Failed, Loading, MonthBars, PageHead, PERIODS, Stat } from "../components/Bits"
 import { FoldHead, useCollapsed } from "../components/Fold"
@@ -107,18 +107,18 @@ export function Holdings({ d, period = true, scope = "all" }: { d: Pick<InvestPa
         {!shut && (
           <div className="alloc" style={{ width: 320, maxWidth: "100%", display: types.length ? undefined : "none" }} role="img" aria-label={`Allocation: ${types.map(([t], i) => `${securityTypeLabel(t)} ${slices[i]}%`).join(", ")}`}>
             {types.map(([t, v], i) => (
-              <div key={t} title={securityTypeLabel(t)} style={{ flex: `${v / total} 1 0`, background: ALLOCATION_COLORS[i % ALLOCATION_COLORS.length] }}>
+              <div key={t} title={securityTypeLabel(t)} style={{ flex: `${v / total} 1 0`, background: typeColor(t) }}>
                 {v / total > 0.12 ? `${slices[i]}%` : ""}
               </div>
             ))}
           </div>
         )}
       </div>
-      {!shut && types.length > 1 && (
+      {!shut && types.length > 0 && (
         <ul className="alloc-key">
           {types.map(([t], i) => (
             <li key={t}>
-              <span className="sw" style={{ background: ALLOCATION_COLORS[i % ALLOCATION_COLORS.length] }} />
+              <span className="sw" style={{ background: typeColor(t) }} />
               {securityTypeLabel(t)} <span className="muted num">{slices[i]}%</span>
             </li>
           ))}
@@ -147,10 +147,14 @@ export function Holdings({ d, period = true, scope = "all" }: { d: Pick<InvestPa
                 {rows.map((h) => (
                   <tr key={`${h.id}-${h.accounts.join()}`}>
                     <td>
-                      <div className="merchant">
-                        {h.symbol && <span className="ticker">{h.symbol}</span>} {h.name}
+                      <div className="merchant hold-name">
+                        {h.symbol && <span className="ticker">{h.symbol}</span>} <span className="hold-title" title={oneAccount ? h.name : `${h.name}\n${h.accounts.join("\n")}`}>{h.name}</span>
+                        {!oneAccount && h.accounts.length > 1 && (
+                          <span className="hold-accts" title={h.accounts.join("\n")} tabIndex={0}>
+                            {h.accounts.length} accounts
+                          </span>
+                        )}
                       </div>
-                      {!oneAccount && <div className="raw">{h.accounts.join(", ")}</div>}
                     </td>
                     <td className="muted">{securityTypeOne(h.type)}</td>
                     <td className="r num muted">{shares(Number(h.quantity))}</td>
@@ -175,7 +179,7 @@ export function Holdings({ d, period = true, scope = "all" }: { d: Pick<InvestPa
   )
 }
 
-function Perf({ d, label }: { d: InvestPage; label: string }) {
+function Perf({ d, label, picker }: { d: InvestPage; label: string; picker?: ReactNode }) {
   const p = d.perf!
   return (
     <section className="card">
@@ -186,6 +190,7 @@ function Perf({ d, label }: { d: InvestPage; label: string }) {
             {longDate(p.start)} – {longDate(p.finish)}
           </p>
         </div>
+        {picker}
       </div>
       <AreaChart points={d.chart} label={`${label} went from ${money(p.start_value_cents)} to ${money(p.end_value_cents)}`} />
     </section>
@@ -213,7 +218,6 @@ export function InvestmentsPage({ version }: PageProps) {
     <>
       <PageHead title="Investments">
         <Tabs page="investments" />
-        {!d.empty && <PeriodPicker value={d.period.key} onChange={setPeriod} />}
       </PageHead>
       {d.empty ? (
         <div className="card empty">No investment accounts yet. <a href="/settings/connections">Connect a brokerage</a> or <a href="#/accounts?add=1">add one by hand</a></div>
@@ -228,7 +232,7 @@ export function InvestmentsPage({ version }: PageProps) {
           </div>
           <div className="row">
             <div className="acct-chart" style={{ flex: "2 1 520px", minWidth: 0, display: "flex", flexDirection: "column" }}>
-              <Perf d={d} label={account ? d.accounts.find((a) => a.id === account)?.name ?? "Account" : "All investments"} />
+              <Perf d={d} label={account ? d.accounts.find((a) => a.id === account)?.name ?? "Account" : "All investments"} picker={<PeriodPicker value={d.period.key} onChange={setPeriod} />} />
             </div>
             <section className="card acct-side" style={{ flex: "1 1 320px" }}>
               <h2>Accounts</h2>
@@ -278,7 +282,6 @@ export function HsaPage({ version }: PageProps) {
     <>
       <PageHead title="HSA">
         <Tabs page="hsa" />
-        {!d.empty && <PeriodPicker value={d.period.key} onChange={setPeriod} />}
       </PageHead>
       {d.empty || !h ? (
         <div className="card empty">No HSA account yet. <a href="/settings/connections">Connect one</a>, or <a href="#/accounts?add=1">add it by hand</a> (type “HSA”)</div>
@@ -286,11 +289,11 @@ export function HsaPage({ version }: PageProps) {
         <>
           <div className="kpis">
             <Stat label="Balance" value={dollars(h.total_cents)} sub={`${dollars(h.invested_cents)} invested · ${dollars(h.cash_cents)} cash`} />
-            <Stat label={`Deposits ${h.year}`} value={dollars(h.deposits_ytd_cents)} tone="good" />
-            <Stat label={`Withdrawals ${h.year}`} value={dollars(h.withdrawals_ytd_cents)} />
+            <Stat label={`${h.year} deposits`} value={dollars(h.deposits_ytd_cents)} tone="good" />
+            <Stat label={`${h.year} withdrawals`} value={dollars(h.withdrawals_ytd_cents)} />
             <Stat label="Market gain" value={d.chart.length > 1 ? signed(d.perf!.gain_cents, dollars) : "—"} tone={d.chart.length < 2 ? undefined : d.perf!.gain_cents >= 0 ? "good" : "bad"} sub={d.chart.length < 2 ? "Not enough history yet" : d.perf!.return_rate != null ? pct(d.perf!.return_rate) : undefined} />
           </div>
-          <Perf d={d} label="HSA value" />
+          <Perf d={d} label="HSA value" picker={<PeriodPicker value={d.period.key} onChange={setPeriod} />} />
           <Holdings d={d} />
         </>
       )}
@@ -309,8 +312,18 @@ export function payoffLine(balance: number | null, terms: LoanTerms) {
   return `paid off in ${span}, ${dollars(p.interest_cents)} more in interest`
 }
 
+/** The points inside a period counted back from today (months by calendar days, like the other charts). */
+function withinPeriod(points: [string, number][], period: string): [string, number][] {
+  const now = new Date()
+  const iso = (t: Date) => `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, "0")}-${String(t.getDate()).padStart(2, "0")}`
+  const back = (days: number) => iso(new Date(now.getFullYear(), now.getMonth(), now.getDate() - days))
+  const from = period === "1M" ? back(30) : period === "3M" ? back(91) : period === "1Y" ? back(365) : period === "YTD" ? `${now.getFullYear()}-01-01` : ""
+  return points.filter(([day]) => day >= from)
+}
+
 export function LoansPage({ version }: PageProps) {
   const [d, setD] = useState<LoansPage | null>(null)
+  const [period, setPeriod] = useState("ALL")
   const [error, setError] = useState<string | null>(null)
   useEffect(() => {
     api.loans().then(setD, (e: Error) => setError(e.message))
@@ -333,11 +346,22 @@ export function LoansPage({ version }: PageProps) {
           </div>
           <div className="row">
             <section className="card" style={{ flex: "2 1 480px" }}>
-              <h2>Amount owed</h2>
-              {d.owed_series.length > 1 ? <AreaChart points={d.owed_series} label="Amount owed over time" /> : <div className="empty">Not enough balance history yet</div>}
+              <div className="card-head">
+                <h2>Amount owed</h2>
+                {d.owed_series.length > 1 && <PeriodPicker value={period} onChange={setPeriod} />}
+              </div>
+              {d.owed_series.length < 2 ? (
+                <div className="empty">Not enough balance history yet</div>
+              ) : withinPeriod(d.owed_series, period).length < 2 ? (
+                <div className="empty">Not enough balances in this period. Try a wider one.</div>
+              ) : (
+                <AreaChart points={withinPeriod(d.owed_series, period)} label="Amount owed over time" />
+              )}
             </section>
             <section className="card" style={{ flex: "1 1 320px" }}>
-              <h2>Payments by month</h2>
+              <div className="card-head">
+                <h2>Payments by month</h2>
+              </div>
               <MonthBars points={d.payments} label="Loan payments by month" color="var(--good)" />
               <p className="note">
                 {d.source === "loan" ? "From the loan accounts' own transactions" : d.source === "category" ? "From payments to your loan servicer" : "No payments found yet"}

@@ -1,6 +1,7 @@
 // A confirmation popup that matches the app (light or dark), in place of the browser's
 // own window.confirm(). Used by the React app and, through shell.tsx, the server pages.
-export function confirmDialog(message: string, opts: { confirm?: string; danger?: boolean } = {}): Promise<boolean> {
+/** With `alt`, a third button between the two answers "alt". */
+export function confirmDialog(message: string, opts: { confirm?: string; danger?: boolean; alt?: string } = {}): Promise<boolean | "alt"> {
   return new Promise((resolve) => {
     const d = document.createElement("dialog")
     d.className = "confirm-dialog"
@@ -17,10 +18,19 @@ export function confirmDialog(message: string, opts: { confirm?: string; danger?
     ok.type = "button"
     ok.className = opts.danger === false ? "confirm-ok" : "confirm-ok danger"
     ok.textContent = opts.confirm ?? "OK"
-    row.append(cancel, ok)
+    row.append(cancel)
+    let answer: boolean | "alt" = false
+    if (opts.alt) {
+      const alt = document.createElement("button")
+      alt.type = "button"
+      alt.className = "confirm-cancel"
+      alt.textContent = opts.alt
+      alt.onclick = () => close("alt")
+      row.append(alt)
+    }
+    row.append(ok)
     d.append(p, row)
-    let answer = false
-    const close = (yes: boolean) => {
+    const close = (yes: boolean | "alt") => {
       answer = yes
       d.close()
     }

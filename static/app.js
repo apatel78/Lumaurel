@@ -8,12 +8,14 @@
   const $ = (sel, root = document) => root.querySelector(sel)
   const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel))
 
-  async function postJSON(url, body) {
+  // keepalive: the request outlives the page, so leaving mid-way doesn't hang up on the server.
+  async function postJSON(url, body, keepalive) {
     const res = await fetch(url, {
       method: "POST",
       headers: { "Content-Type": "application/json", Accept: "application/json" },
       body: JSON.stringify(body || {}),
       credentials: "same-origin",
+      keepalive: !!keepalive,
     })
     const json = await res.json().catch(() => ({}))
     if (!res.ok) throw new Error(json.error || `Request failed (${res.status})`)
@@ -111,11 +113,34 @@
       token,
       receivedRedirectUri,
       onSuccess: async (publicToken, metadata) => {
+        // A bank that already has a Plaid link: linking it again makes a second copy of every account,
+        // so offer "Add more accounts" on the existing link instead (a second login can still go ahead).
+        const name = metadata?.institution?.name || ""
+        if (!box.dataset.connection && name) {
+          const existing = $$("[data-plaid][data-connection]").find((b) => b.dataset.institution === `${name} (Plaid)`)
+          if (existing) {
+            const msg = `${name} is already linked through Plaid. Linking it again adds a second copy of its accounts.\nTo add accounts you left out, use Add more accounts on the existing link instead.`
+            const answer = window.lumaurelConfirm
+              ? await window.lumaurelConfirm(msg, { confirm: "Add more accounts", danger: false, alt: "Link again anyway" })
+              : window.confirm(msg)
+            if (answer === true) return openPlaid(existing)
+            if (answer !== "alt") return
+          }
+        }
+        // Saving the link and downloading its accounts takes a while: say so, and keep the other
+        // buttons from starting something on top of it.
+        const button = $("[data-plaid-open]", box)
+        const note = $("[data-plaid-error]", box)
+        markBusy(button, "Connecting…")
+        if (note) { note.className = "muted"; note.textContent = "Downloading your accounts from Plaid. This can take a minute" }
         try {
-          const res = await postJSON(box.dataset.doneUrl, { public_token: publicToken, institution: metadata?.institution?.name })
+          // keepalive: leaving the page now doesn't stop the link from being saved.
+          const res = await postJSON(box.dataset.doneUrl, { public_token: publicToken, institution: metadata?.institution?.name }, true)
           sessionStorage.removeItem("plaidLinkToken")
           window.location.assign(res.redirect || "/settings/connections")
         } catch (e) {
+          idle()
+          if (note) note.className = "danger"
           fail(e.message)
         }
       },
@@ -197,11 +222,68 @@
       })
       return
     }
+    // Another long request now would replace this page's one, and you'd never see how that went.
+    if (document.body.dataset.busy && form.querySelector("[data-busy]")) {
+      e.preventDefault()
+      e.stopImmediatePropagation()
+      return
+    }
     const busy = e.submitter?.dataset.busy && e.submitter
     if (busy) {
-      setTimeout(() => { busy.disabled = true; busy.textContent = busy.dataset.busy }, 0)
+      setTimeout(() => markBusy(busy, busy.dataset.busy), 0)
+      if (form.hasAttribute("data-keepalive")) {
+        e.preventDefault()
+        submitKeepalive(form)
+      }
     }
   }, true)
+
+  // ---- Long requests (connect, history download) -------------------------------
+  // The pressed button says what's happening; every other busy button (and the sidebar's Sync
+  // now, web/src/shell.tsx) waits until the page has its answer.
+  function markBusy(button, text) {
+    document.body.dataset.busy = "1"
+    $$("[data-busy], [data-plaid-open]").forEach((b) => {
+      if (b.dataset.idle === undefined) b.dataset.idle = b.textContent
+      b.disabled = true
+    })
+    if (button) button.textContent = text
+    document.dispatchEvent(new CustomEvent("lumaurel:busy"))
+  }
+
+  function idle() {
+    delete document.body.dataset.busy
+    $$("[data-busy], [data-plaid-open]").forEach((b) => {
+      if (b.dataset.idle !== undefined) { b.textContent = b.dataset.idle; delete b.dataset.idle }
+      b.disabled = false
+    })
+  }
+
+  // Forms marked data-keepalive send their request so it outlives the page: closing the tab or
+  // going elsewhere mid-way doesn't hang up on the server (for SimpleFIN, a setup token can only
+  // be claimed once, so a cut-off claim would waste it). Then the page goes where the server
+  // pointed, which shows its message.
+  async function submitKeepalive(form) {
+    try {
+      const res = await fetch(form.action, {
+        method: "POST",
+        body: new URLSearchParams(new FormData(form)),
+        credentials: "same-origin",
+        keepalive: true,
+      })
+      if (!res.redirected && !res.ok) {
+        idle()
+        return errorToast(`Something went wrong (${res.status}). Try again`)
+      }
+      window.location.assign(res.redirected ? res.url : form.action)
+    } catch (_) {
+      idle()
+      errorToast(navigator.onLine ? "Couldn't reach the app. Try again" : OFFLINE_MESSAGE)
+    }
+  }
+
+  // Back to a page left mid-request: the browser shows it as it was, busy buttons and all.
+  window.addEventListener("pageshow", (e) => { if (e.persisted) idle() })
 
   const OFFLINE_MESSAGE = "You're offline. Changes need a connection"
   function errorToast(message) {

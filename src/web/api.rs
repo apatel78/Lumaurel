@@ -71,7 +71,8 @@ pub async fn sync(State(st): State<AppState>, ctx: Ctx, headers: HeaderMap) -> R
         Caller::Machine => Trigger::Cron,
         Caller::Browser => Trigger::Manual,
     };
-    let result = Runner::new(st.db.clone(), st.cfg.clone(), st.http.clone()).run(trigger).await?;
+    // In its own task, so a caller that hangs up mid-sync doesn't cut it off.
+    let result = Runner::new(st.db.clone(), st.cfg.clone(), st.http.clone()).run_detached(trigger, None).await?;
     let status = if result.status == "error" { StatusCode::BAD_GATEWAY } else { StatusCode::OK };
     Ok((status, Json(result)).into_response())
 }

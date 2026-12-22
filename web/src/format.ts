@@ -124,6 +124,9 @@ const TYPE_ONE: Record<string, string> = {
 }
 export const securityTypeOne = (t: string) => TYPE_ONE[t] ?? t.replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase())
 export const ALLOCATION_COLORS = ["#00a888", "#d28e05", "#e24d8b", "#0aac23", "#9887ef", "#338ced", "#e76624"]
+// One colour per holding type, the same everywhere in the app.
+const TYPE_COLOR: Record<string, string> = { equity: "#338ced", stock: "#338ced", etf: "#00a888", mutual_fund: "#9887ef", fixed_income: "#d28e05", bond: "#d28e05", cash: "#0aac23", cryptocurrency: "#e76624", crypto: "#e76624", option: "#e24d8b", derivative: "#e24d8b" }
+export const typeColor = (t: string) => TYPE_COLOR[t] ?? "#8a8f98"
 
 export const CADENCE_LABEL: Record<string, string> = {
   weekly: "Weekly",

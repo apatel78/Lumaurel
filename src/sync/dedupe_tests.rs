@@ -988,3 +988,66 @@ fn balances_far_apart_overrule_a_matching_name() {
         &[("p-crypto", "sf-crypto"), ("p-card", "sf-card")],
     );
 }
+
+fn txn(day: u32, amount: i64, pending: bool) -> TxnRow {
+    TxnRow { id: Uuid::new_v4(), date: NaiveDate::from_ymd_opt(2026, 11, day).unwrap(), amount, pending }
+}
+
+#[test]
+fn the_same_charge_from_both_sources_counts_once_even_a_day_or_two_apart() {
+    // Plaid dates a charge the day it was made, SimpleFIN the day it cleared; one is still pending on one side.
+    let plaid = [txn(3, -4_250, false), txn(5, -1_999, true), txn(9, 250_000, false)];
+    let simplefin = [txn(4, -4_250, false), txn(8, -1_999, false), txn(9, 250_000, false)];
+    let m = same_transactions(&plaid, &simplefin);
+    assert_eq!(m.len(), 3);
+    assert_eq!(m[&plaid[0].id], simplefin[0].id);
+    assert_eq!(m[&plaid[1].id], simplefin[1].id, "pending on one side, posted three days later on the other");
+}
+
+#[test]
+fn transactions_too_far_apart_or_of_another_amount_stay_separate() {
+    let a = [txn(1, -500, false), txn(1, -700, false), txn(20, -900, true)];
+    let b = [txn(5, -500, false), txn(1, -701, false), txn(26, -900, false)];
+    assert!(same_transactions(&a, &b).is_empty(), "4 days apart settled, a cent off, 6 days apart pending");
+}
+
+#[test]
+fn repeated_amounts_pair_one_to_one_closest_first() {
+    // Two $5 coffees on consecutive days on one side, only one of them on the other.
+    let a = [txn(10, -500, false), txn(11, -500, false)];
+    let b = [txn(11, -500, false)];
+    let m = same_transactions(&a, &b);
+    assert_eq!(m.len(), 1);
+    assert_eq!(m[&a[1].id], b[0].id, "the same-day one is the match; the other is only on one side");
+    // Weekly transfers of the same amount each pair with their own week.
+    let a: Vec<TxnRow> = (0..4).map(|w| txn(1 + w * 7, -10_000, false)).collect();
+    let b: Vec<TxnRow> = (0..4).map(|w| txn(2 + w * 7, -10_000, false)).collect();
+    let m = same_transactions(&a, &b);
+    assert!((0..4).all(|i| m[&a[i].id] == b[i].id));
+}
+
+fn pos(security_id: i64, quantity: f64, value: i64) -> Position {
+    Position { security_id, cash: false, quantity, value }
+}
+
+#[test]
+fn positions_pair_by_security_and_share_count() {
+    let kept = [pos(1, 10.0, 100_000), pos(2, 5.0, 50_000), pos(3, 1.234, 9_000)];
+    let dup = [pos(1, 10.05, 100_100), pos(2, 50.0, 500_000), pos(3, 1.234, 9_010)];
+    assert_eq!(same_positions(&kept, &dup), vec![(1, 1), (3, 3)], "5 shares and 50 shares of fund 2 aren't one position");
+}
+
+#[test]
+fn a_security_named_differently_by_each_source_pairs_on_its_exact_share_count_and_value() {
+    // SimpleFIN gives a bond's CUSIP, Plaid only its name: two security ids for one holding.
+    let kept = [pos(1, 10.0, 100_000), pos(7, 25.5, 25_100)];
+    let dup = [pos(1, 10.0, 100_000), pos(8, 25.5, 25_000)];
+    assert_eq!(same_positions(&kept, &dup), vec![(1, 1), (7, 8)]);
+    // Not when the value is far off, or when two positions share the count (which one would it be?).
+    assert_eq!(same_positions(&[pos(7, 25.5, 25_100)], &[pos(8, 25.5, 90_000)]), vec![]);
+    assert_eq!(same_positions(&[pos(7, 3.0, 300), pos(9, 3.0, 300)], &[pos(8, 3.0, 300)]), vec![]);
+    // Cash never borrows a cost.
+    let cash = |id| Position { security_id: id, cash: true, quantity: 120.0, value: 12_000 };
+    assert_eq!(same_positions(&[cash(4)], &[cash(4)]), vec![]);
+    assert_eq!(same_positions(&[cash(4)], &[cash(5)]), vec![]);
+}

@@ -1,8 +1,21 @@
-//! The sync pipeline: for each connection, check the request budget, fetch a
-//! snapshot, write accounts, balances, holdings and transactions in one
-//! database transaction, classify what arrived, then walk history backwards
-//! (backfill) while requests and time allow. Finally refresh income sources.
+//! The sync pipeline: for each connection, check that source's own request budget, fetch a
+//! snapshot, write accounts, balances, holdings and transactions in one database transaction
+//! per window, classify what arrived, then walk history backwards (backfill) while requests and
+//! time allow. Finally link duplicates across sources and refresh income sources.
+//!
+//! Connections are independent: each is claimed on its own (two runs can sync different
+//! connections at once, never the same one twice), fetched concurrently, and judged by its
+//! own source's limits, so a slow, rate-limited or failing SimpleFIN never holds up Plaid and
+//! the other way round. Only the short database writes take turns (one advisory lock), so two
+//! sources writing at once can't deadlock on shared rows such as transfers.
+//!
+//! A run can be cut off (the app closed, Lambda timing out): every window is written in one
+//! transaction together with the history download's progress, so nothing is half-written and
+//! the download resumes where it stopped; a claim nobody refreshes for LOCK_STALE_MIN minutes
+//! stops blocking. Web handlers call `run_detached`, so a visitor leaving the page doesn't cut
+//! a run off in the first place.
 
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration as StdDuration, Instant};
 
@@ -12,7 +25,7 @@ use serde_json::json;
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
-use super::policy::{self, Backfill, Trigger, Window};
+use super::policy::{self, Backfill, Limits, Trigger, Window};
 use super::{holdings_ingest, txn_ingest};
 use crate::categorize::classifier;
 use crate::config::Config;
@@ -23,7 +36,36 @@ use crate::providers::plaid::{Item, Plaid};
 use crate::providers::simplefin::SimpleFin;
 use crate::providers::{Message, Provider, Txn, ProviderError, Range, Snapshot, secret_box};
 
-pub const LOCK_KEY: i64 = 7_204_611;
+/// Held (per transaction) while a sync writes, so writes from two connections take turns.
+pub const WRITE_LOCK: i64 = 7_204_611;
+/// app_settings key prefix of a connection being synced right now: {"run": run id}, updated_at as heartbeat.
+pub const CLAIM_PREFIX: &str = "sync_claim:";
+
+pub fn claim_key(connection_id: Uuid) -> String {
+    format!("{CLAIM_PREFIX}{connection_id}")
+}
+
+/// Connections some run is syncing right now (a claim that has shown signs of life lately).
+pub async fn syncing_connections(db: &mut PgConnection) -> sqlx::Result<std::collections::HashSet<Uuid>> {
+    let keys: Vec<String> = sqlx::query_scalar("SELECT key FROM app_settings WHERE key LIKE 'sync_claim:%' AND updated_at >= now() - make_interval(mins => $1)")
+        .bind(policy::LOCK_STALE_MIN as i32)
+        .fetch_all(db)
+        .await?;
+    Ok(keys.iter().filter_map(|k| k.strip_prefix(CLAIM_PREFIX).and_then(|id| Uuid::parse_str(id).ok())).collect())
+}
+
+/// Whether a sync or history download is going right now, from any tab, device or the daily job:
+/// a connection is claimed, or a run started moments ago (it claims, or finishes up, around its fetches).
+/// A run cut off mid-way stops counting once its claims go stale.
+pub async fn sync_running(db: &mut PgConnection) -> sqlx::Result<bool> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM app_settings WHERE key LIKE 'sync_claim:%' AND updated_at >= now() - make_interval(mins => $1))
+             OR EXISTS (SELECT 1 FROM sync_runs WHERE status = 'running' AND started_at > now() - interval '1 minute')",
+    )
+    .bind(policy::LOCK_STALE_MIN as i32)
+    .fetch_one(db)
+    .await
+}
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -36,6 +78,23 @@ pub struct RunResult {
     pub errors: Vec<String>,
     pub messages: Vec<Message>,
     pub note: Option<String>,
+    /// What happened to each connection the run looked at, in connection order.
+    pub sources: Vec<SourceResult>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceResult {
+    pub connection_id: Uuid,
+    pub provider: String,
+    /// "SimpleFIN" or "Plaid (Chase)".
+    pub name: String,
+    /// ok, error, cooldown (fetched moments ago), out_of_requests, slowed_down (the source asked us to wait),
+    /// busy (another run is syncing it right now) or removed (deleted while this run was going).
+    pub status: &'static str,
+    /// Requests this run sent to it.
+    pub requests: i64,
+    pub txns_added: i64,
 }
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -48,15 +107,17 @@ pub struct Ingested {
     pub pending_resolved: i64,
 }
 
-#[derive(sqlx::FromRow)]
+#[derive(sqlx::FromRow, Clone)]
 struct Conn {
     id: Uuid,
     provider: String,
+    label: String,
     secret_encrypted: String,
     last_success_at: Option<DateTime<Utc>>,
     backoff_until: Option<DateTime<Utc>>,
 }
 
+#[derive(Clone)]
 pub struct Runner {
     pub db: PgPool,
     pub cfg: Arc<Config>,
@@ -159,6 +220,97 @@ pub async fn ingest_snapshot(
 
 type Statuses = Arc<Mutex<Vec<i32>>>;
 
+/// Shown for a run that was cut off before it finished.
+pub const INTERRUPTED: &str = "Stopped before it finished (the app was closed or restarted). What it downloaded is kept";
+const HISTORY_CONTINUES: &str = "History download continues on the next sync";
+
+/// What one connection's part of a run did.
+struct Outcome {
+    source: SourceResult,
+    limits: Limits,
+    /// A fetch was tried.
+    attempted: bool,
+    succeeded: bool,
+    /// Something was written, so duplicates and income are worth re-checking.
+    wrote: bool,
+    /// Left out in a way that leaves its data behind (out of requests, asked to slow down).
+    held_back: bool,
+    accounts_seen: i64,
+    updated: i64,
+    errors: Vec<String>,
+    messages: Vec<Message>,
+    notes: Vec<String>,
+    /// Minutes until it may be fetched, with the requests used when its daily budget is the reason.
+    wait: Option<(i64, Option<i64>)>,
+}
+
+impl Outcome {
+    fn new(c: &Conn) -> Self {
+        Outcome {
+            source: SourceResult {
+                connection_id: c.id,
+                provider: c.provider.clone(),
+                name: policy::source_name(&c.provider, &c.label),
+                status: "ok",
+                requests: 0,
+                txns_added: 0,
+            },
+            limits: policy::limits(&c.provider),
+            attempted: false,
+            succeeded: false,
+            wrote: false,
+            held_back: false,
+            accounts_seen: 0,
+            updated: 0,
+            errors: vec![],
+            messages: vec![],
+            notes: vec![],
+            wait: None,
+        }
+    }
+}
+
+/// Releases a run's claims and marks it interrupted if the run's future is dropped before it
+/// finishes (the process is shutting down, or a caller didn't use `run_detached`).
+struct RunGuard {
+    db: PgPool,
+    run_id: Uuid,
+    claims: Vec<Uuid>,
+    done: bool,
+}
+
+impl Drop for RunGuard {
+    fn drop(&mut self) {
+        if self.done {
+            return;
+        }
+        let (db, run_id, claims) = (self.db.clone(), self.run_id, std::mem::take(&mut self.claims));
+        if let Ok(rt) = tokio::runtime::Handle::try_current() {
+            rt.spawn(async move {
+                let _ = release(&db, &claims, run_id).await;
+                let _ = sqlx::query("UPDATE sync_runs SET status = 'error', finished_at = now(), note = $2 WHERE id = $1 AND status = 'running'")
+                    .bind(run_id)
+                    .bind(INTERRUPTED)
+                    .execute(&db)
+                    .await;
+            });
+        }
+    }
+}
+
+async fn release(db: &PgPool, connection_ids: &[Uuid], run_id: Uuid) -> sqlx::Result<()> {
+    if connection_ids.is_empty() {
+        return Ok(());
+    }
+    let keys: Vec<String> = connection_ids.iter().map(|id| claim_key(*id)).collect();
+    sqlx::query("DELETE FROM app_settings WHERE key = ANY($1) AND value ->> 'run' = $2")
+        .bind(keys)
+        .bind(run_id.to_string())
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
 impl Runner {
     pub fn new(db: PgPool, cfg: Arc<Config>, http: Arc<dyn Http>) -> Self {
         Runner { db, cfg, http, now: None, backfill_time_budget: StdDuration::from_secs(35) }
@@ -184,6 +336,7 @@ impl Runner {
         }
     }
 
+    /// Counts the requests a fetch sent against this connection's own budget.
     async fn record_requests(&self, connection_id: Uuid, statuses: &Statuses, now: DateTime<Utc>) -> sqlx::Result<i64> {
         let drained: Vec<i32> = std::mem::take(&mut *statuses.lock().unwrap());
         for s in &drained {
@@ -197,6 +350,9 @@ impl Runner {
         Ok(drained.len() as i64)
     }
 
+    /// Fetches one window and writes it in one transaction, together with the history download's
+    /// next step when `backfill` is given (so a cut-off download resumes after the last saved window).
+    #[allow(clippy::too_many_arguments)]
     async fn fetch_and_store(
         &self,
         c: &Conn,
@@ -205,39 +361,77 @@ impl Runner {
         w: Window,
         pending: bool,
         now: DateTime<Utc>,
-    ) -> Result<(Ingested, Snapshot), Failure> {
+        backfill: Option<&Backfill>,
+        o: &mut Outcome,
+    ) -> Result<(Ingested, Snapshot, Option<Backfill>), Failure> {
         let fetched = provider.fetch_snapshot(Range { start: w.start, finish: w.finish, include_transactions: true, include_pending: pending }).await;
+        let sent = statuses.lock().unwrap().len() as i64;
+        o.source.requests += sent;
         self.record_requests(c.id, statuses, now).await?;
         let snap = fetched?;
         let mut tx = self.db.begin().await?;
+        // Writes from two connections take turns: classifying matches transfers across every account.
+        sqlx::query("SELECT pg_advisory_xact_lock($1)").bind(WRITE_LOCK).execute(&mut *tx).await?;
         let r = ingest_snapshot(&mut tx, &self.cfg, c.id, &c.provider, &snap, now, Some(w)).await?;
         // Transfers, categories and kinds for what just arrived.
         classifier::classify_range(&mut tx, Some(self.cfg.local_date(w.start)), Some(self.cfg.local_date(w.finish))).await?;
+        let next = backfill.map(|b| policy::advance_backfill(b, r.txn_count, now));
+        if let Some(b) = &next {
+            settings::set(&mut tx, &policy::backfill_key(c.id), &serde_json::to_value(b).unwrap()).await?;
+        }
         tx.commit().await?;
-        Ok((r, snap))
+        o.wrote = true;
+        Ok((r, snap, next))
     }
 
-    /// Opens a run, unless another started less than 10 minutes ago and is still going.
-    async fn open_run(&self, trigger: Trigger, now: DateTime<Utc>) -> sqlx::Result<Option<Uuid>> {
-        let mut tx = self.db.begin().await?;
-        sqlx::query("SELECT pg_advisory_xact_lock($1)").bind(LOCK_KEY).execute(&mut *tx).await?;
-        // Runs that never finished stop blocking after 10 minutes.
-        sqlx::query("UPDATE sync_runs SET status = 'error', finished_at = $1, note = 'Abandoned (did not finish)' WHERE status = 'running' AND started_at < $2")
-            .bind(now)
-            .bind(now - Duration::minutes(policy::LOCK_STALE_MIN))
-            .execute(&mut *tx)
+    /// Opens a run. Runs never block each other as a whole (connections are claimed one by one);
+    /// a run left 'running' by a process that was killed is closed here once it has gone quiet.
+    async fn open_run(&self, trigger: Trigger, now: DateTime<Utc>) -> sqlx::Result<Uuid> {
+        sqlx::query(
+            "UPDATE sync_runs r SET status = 'error', finished_at = $1, note = $3
+             WHERE status = 'running' AND started_at < $2
+               AND NOT EXISTS (SELECT 1 FROM app_settings s WHERE s.key LIKE 'sync_claim:%' AND s.value ->> 'run' = r.id::text
+                                 AND s.updated_at >= now() - make_interval(mins => $4))",
+        )
+        .bind(now)
+        .bind(now - Duration::minutes(policy::LOCK_STALE_MIN))
+        .bind(INTERRUPTED)
+        .bind(policy::LOCK_STALE_MIN as i32)
+        .execute(&self.db)
+        .await?;
+        // Claims left by a killed process, or for connections removed since.
+        sqlx::query("DELETE FROM app_settings WHERE key LIKE 'sync_claim:%' AND updated_at < now() - make_interval(mins => $1)")
+            .bind(policy::LOCK_STALE_MIN as i32)
+            .execute(&self.db)
             .await?;
-        let running: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM sync_runs WHERE status = 'running')").fetch_one(&mut *tx).await?;
-        if running {
-            return Ok(None);
-        }
-        let id: Uuid = sqlx::query_scalar("INSERT INTO sync_runs (trigger, started_at) VALUES ($1, $2) RETURNING id")
-            .bind(trigger.as_str())
-            .bind(now)
-            .fetch_one(&mut *tx)
+        sqlx::query_scalar("INSERT INTO sync_runs (trigger, started_at) VALUES ($1, $2) RETURNING id").bind(trigger.as_str()).bind(now).fetch_one(&self.db).await
+    }
+
+    /// Claims a connection for this run, unless another run is syncing it (and has shown signs of
+    /// life in the last LOCK_STALE_MIN minutes).
+    async fn claim(&self, connection_id: Uuid, run_id: Uuid) -> sqlx::Result<bool> {
+        let got: Option<String> = sqlx::query_scalar(
+            "INSERT INTO app_settings (key, value, updated_at) VALUES ($1, jsonb_build_object('run', $2::text), now())
+             ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+               WHERE app_settings.updated_at < now() - make_interval(mins => $3)
+             RETURNING key",
+        )
+        .bind(claim_key(connection_id))
+        .bind(run_id.to_string())
+        .bind(policy::LOCK_STALE_MIN as i32)
+        .fetch_optional(&self.db)
+        .await?;
+        Ok(got.is_some())
+    }
+
+    /// Still going: keeps the claim from being taken as abandoned.
+    async fn heartbeat(&self, connection_id: Uuid, run_id: Uuid) -> sqlx::Result<()> {
+        sqlx::query("UPDATE app_settings SET updated_at = now() WHERE key = $1 AND value ->> 'run' = $2")
+            .bind(claim_key(connection_id))
+            .bind(run_id.to_string())
+            .execute(&self.db)
             .await?;
-        tx.commit().await?;
-        Ok(Some(id))
+        Ok(())
     }
 
     async fn backfill_state(&self, connection_id: Uuid) -> sqlx::Result<Option<Backfill>> {
@@ -250,178 +444,158 @@ impl Runner {
         settings::set(&mut conn, &policy::backfill_key(connection_id), &serde_json::to_value(b).unwrap()).await
     }
 
+    /// Syncs every connection.
     pub async fn run(&self, trigger: Trigger) -> sqlx::Result<RunResult> {
+        self.run_only(trigger, None).await
+    }
+
+    /// Like `run_only`, in a task of its own: a web request whose visitor leaves the page (or closes
+    /// the app) is dropped mid-way, and this keeps the sync going to the end regardless. The caller
+    /// still waits for it, so on Lambda the work finishes before the invocation does.
+    pub async fn run_detached(&self, trigger: Trigger, only: Option<Vec<Uuid>>) -> sqlx::Result<RunResult> {
+        let me = self.clone();
+        tokio::spawn(async move { me.run_only(trigger, only.as_deref()).await })
+            .await
+            .map_err(|e| sqlx::Error::Protocol(format!("The sync stopped unexpectedly: {e}")))?
+    }
+
+    /// Syncs the given connections (all of them for None). Others are left alone: no requests to
+    /// them, and their messages, budgets and history downloads are untouched.
+    pub async fn run_only(&self, trigger: Trigger, only: Option<&[Uuid]>) -> sqlx::Result<RunResult> {
         let now = self.now.unwrap_or_else(Utc::now);
-        let Some(run_id) = self.open_run(trigger, now).await? else {
-            let note = "Another sync is already running".to_string();
-            let id: Uuid = sqlx::query_scalar(
-                "INSERT INTO sync_runs (trigger, started_at, finished_at, status, note) VALUES ($1, $2, $2, 'skipped', $3) RETURNING id",
-            )
-            .bind(trigger.as_str())
-            .bind(now)
-            .bind(&note)
-            .fetch_one(&self.db)
-            .await?;
-            return Ok(RunResult {
-                run_id: id,
-                status: "skipped".into(),
-                accounts_seen: 0,
-                txns_added: 0,
-                txns_updated: 0,
-                errors: vec![],
-                messages: vec![],
-                note: Some(note),
-            });
-        };
+        let run_id = self.open_run(trigger, now).await?;
+        let mut guard = RunGuard { db: self.db.clone(), run_id, claims: vec![], done: false };
+        let result = self.run_inner(trigger, only, now, run_id, &mut guard).await;
+        let released = release(&self.db, &guard.claims, run_id).await;
+        guard.done = released.is_ok();
+        match result {
+            Ok(r) => {
+                released?;
+                Ok(r)
+            }
+            Err(e) => {
+                tracing::error!("Sync run {run_id} failed: {e}");
+                sqlx::query("UPDATE sync_runs SET status = 'error', finished_at = now(), errors_list = $2 WHERE id = $1 AND status = 'running'")
+                    .bind(run_id)
+                    .bind(json!([e.to_string()]))
+                    .execute(&self.db)
+                    .await?;
+                Err(e)
+            }
+        }
+    }
+
+    async fn run_inner(&self, trigger: Trigger, only: Option<&[Uuid]>, now: DateTime<Utc>, run_id: Uuid, guard: &mut RunGuard) -> sqlx::Result<RunResult> {
+        let deadline = Instant::now() + self.backfill_time_budget;
+        let conns: Vec<Conn> = sqlx::query_as(
+            "SELECT id, provider, label, secret_encrypted, last_success_at, backoff_until FROM connections
+             WHERE $1::uuid[] IS NULL OR id = ANY($1) ORDER BY created_at",
+        )
+        .bind(only.map(<[Uuid]>::to_vec))
+        .fetch_all(&self.db)
+        .await?;
+        let mut notes: Vec<String> = vec![];
+        if conns.is_empty() {
+            notes.push(if only.is_some() { "Nothing to sync" } else { "No data source connected yet" }.into());
+        }
+
+        // Each connection is claimed on its own; one that another run is syncing right now is left to it.
+        let mut outcomes: Vec<Option<Outcome>> = conns.iter().map(|_| None).collect();
+        let mut todo = vec![];
+        for (i, c) in conns.iter().enumerate() {
+            if self.claim(c.id, run_id).await? {
+                guard.claims.push(c.id);
+                todo.push(i);
+            } else {
+                let mut o = Outcome::new(c);
+                o.source.status = "busy";
+                outcomes[i] = Some(o);
+            }
+        }
+
+        // Fetched side by side, so a slow or timing-out source doesn't hold up the others.
+        let mut set = tokio::task::JoinSet::new();
+        let mut index: HashMap<tokio::task::Id, usize> = HashMap::new();
+        let mut queue = todo.into_iter();
+        loop {
+            while set.len() < policy::PARALLEL_CONNECTIONS
+                && let Some(i) = queue.next()
+            {
+                let (me, c) = (self.clone(), conns[i].clone());
+                let handle = set.spawn(async move { me.sync_one(&c, trigger, now, deadline, run_id).await });
+                index.insert(handle.id(), i);
+            }
+            let Some(joined) = set.join_next_with_id().await else { break };
+            let i = match joined {
+                Ok((id, o)) => {
+                    let i = index[&id];
+                    outcomes[i] = Some(o);
+                    i
+                }
+                Err(e) => {
+                    let i = index[&e.id()];
+                    let mut o = Outcome::new(&conns[i]);
+                    tracing::error!("Sync of connection {} stopped unexpectedly: {e}", conns[i].id);
+                    o.attempted = true;
+                    o.source.status = "error";
+                    o.errors.push(format!("{}: the sync stopped unexpectedly", o.source.name));
+                    outcomes[i] = Some(o);
+                    i
+                }
+            };
+            // Done with it: another run may have it now, even while this one waits on a slower source.
+            release(&self.db, &[conns[i].id], run_id).await?;
+            guard.claims.retain(|id| *id != conns[i].id);
+        }
+        let outcomes: Vec<Outcome> = outcomes.into_iter().flatten().collect();
+
         let mut errors: Vec<String> = vec![];
         let mut messages: Vec<Message> = vec![];
-        let mut notes: Vec<String> = vec![];
-        // Minutes until connections that "Sync now" is too soon for can be fetched, and, for any
-        // that are out of requests, (minutes until the daily limit is over, requests used).
-        let mut cooldowns: Vec<i64> = vec![];
-        let mut out_of_requests: Option<(i64, i64)> = None;
-        let (mut accounts_seen, mut added, mut updated, mut succeeded, mut attempted) = (0i64, 0i64, 0i64, 0, 0);
-        // Connections that weren't fetched this time (limit used up, cooling down, told to slow down).
-        let mut held_back = 0;
-        let deadline = Instant::now() + self.backfill_time_budget;
-        let conns: Vec<Conn> =
-            sqlx::query_as("SELECT id, provider, secret_encrypted, last_success_at, backoff_until FROM connections ORDER BY created_at")
-                .fetch_all(&self.db)
-                .await?;
-        if conns.is_empty() {
-            notes.push("No data source connected yet".into());
-        }
-
-        for c in &conns {
-            let (mut used, last_at, budget_at): (i64, Option<DateTime<Utc>>, Option<DateTime<Utc>>) = sqlx::query_as(
-                "SELECT count(*), max(requested_at), (array_agg(requested_at ORDER BY requested_at DESC))[$3]
-                 FROM provider_requests WHERE connection_id = $1 AND requested_at >= $2",
-            )
-            .bind(c.id)
-            .bind(now - Duration::days(1))
-            .bind(policy::DAILY_REQUEST_BUDGET as i32)
-            .fetch_one(&self.db)
-            .await?;
-            if let Some(blocked) = policy::blocked_reason(trigger, now, c.backoff_until, self.cfg.tz) {
-                // Several connections blocked for the same reason say it once.
-                if !notes.contains(&blocked) {
-                    notes.push(blocked);
-                }
-                held_back += 1;
-                continue;
-            }
-            if let Some(mins) = policy::wait_minutes(trigger, now, budget_at, last_at) {
-                if budget_at.is_some() {
-                    out_of_requests = out_of_requests.max(Some((mins, used)));
-                } else {
-                    cooldowns.push(mins);
-                }
-                held_back += 1;
-                continue;
-            }
-            attempted += 1;
-            let statuses: Statuses = Arc::new(Mutex::new(vec![]));
-            let outcome: Result<(), Failure> = async {
-                let provider = self.provider_for(c, statuses.clone()).map_err(Failure::Other)?;
-                let mut backfill = self.backfill_state(c.id).await?;
-                let synced_before = c.last_success_at.is_some();
-                if trigger != Trigger::Backfill {
-                    let window = policy::routine_window(c.last_success_at, now);
-                    let (r, snap) = self.fetch_and_store(c, provider.as_ref(), &statuses, window, true, now).await?;
-                    used += 1;
-                    accounts_seen += r.accounts_seen;
-                    added += r.added;
-                    updated += r.updated;
-                    messages.extend(snap.messages.iter().cloned());
-                    let rate_limited = snap.messages.iter().any(|m| m.code == "rate_limit");
-                    sqlx::query(
-                        "UPDATE connections SET last_sync_at = $2, last_success_at = $2, last_messages = $3, backoff_until = $4 WHERE id = $1",
-                    )
-                    .bind(c.id)
-                    .bind(now)
-                    .bind(json!(snap.messages))
-                    .bind(if rate_limited { Some(now + Duration::hours(policy::BACKOFF_HOURS)) } else { None })
-                    .execute(&self.db)
-                    .await?;
-                    if rate_limited {
-                        return Ok(());
-                    }
-                    // First sync, or a new account appeared: fetch its history too.
-                    backfill = match backfill {
-                        None if synced_before => Some(policy::start_backfill(now)),
-                        None => Some(policy::advance_backfill(&policy::start_backfill(now), r.txn_count, now)),
-                        Some(b) if r.new_accounts > 0 && !b.running() => Some(policy::start_backfill(now)),
-                        Some(b) => policy::resume_to_a_year(&b, now).or(Some(b)),
-                    };
-                } else if backfill.as_ref().is_none_or(|b| !b.running()) {
-                    backfill = Some(policy::start_backfill(now));
-                }
-                let mut b = backfill.expect("set above");
-                let reserve = if trigger == Trigger::Backfill { 0 } else { policy::BACKFILL_RESERVE };
-                while b.running() && used < policy::DAILY_REQUEST_BUDGET - reserve && Instant::now() < deadline {
-                    let (r, _) = self.fetch_and_store(c, provider.as_ref(), &statuses, policy::backfill_window(&b), false, now).await?;
-                    used += 1;
-                    accounts_seen = accounts_seen.max(r.accounts_seen);
-                    added += r.added;
-                    updated += r.updated;
-                    b = policy::advance_backfill(&b, r.txn_count, now);
-                    self.save_backfill(c.id, &b).await?;
-                }
-                self.save_backfill(c.id, &b).await?;
-                let more = "History download continues on the next sync".to_string();
-                if b.running() && !notes.contains(&more) {
-                    notes.push(more);
-                }
-                if trigger == Trigger::Backfill {
-                    // The provider answered, so an earlier "could not reach it" is out of date; other notes stay.
-                    sqlx::query(
-                        "UPDATE connections SET last_sync_at = $2, last_success_at = coalesce(last_success_at, $2),
-                           last_messages = coalesce((SELECT jsonb_agg(m) FROM jsonb_array_elements(last_messages) m WHERE NOT coalesce(m->>'code', '') LIKE 'error.%'), '[]'::jsonb)
-                         WHERE id = $1",
-                    )
-                    .bind(c.id)
-                    .bind(now)
-                    .execute(&self.db)
-                    .await?;
-                }
-                Ok(())
-            }
-            .await;
-            match outcome {
-                Ok(()) => succeeded += 1,
-                Err(Failure::Provider(e)) => {
-                    errors.push(e.message.clone());
-                    let backoff = if e.kind == crate::providers::ErrorKind::RateLimit {
-                        Some(now + Duration::hours(policy::BACKOFF_HOURS))
-                    } else {
-                        c.backoff_until
-                    };
-                    sqlx::query("UPDATE connections SET last_sync_at = $2, last_messages = $3, backoff_until = $4 WHERE id = $1")
-                        .bind(c.id)
-                        .bind(now)
-                        .bind(json!([Message::simple(format!("error.{}", e.kind.as_str()), e.message)]))
-                        .bind(backoff)
-                        .execute(&self.db)
-                        .await?;
-                }
-                Err(other) => {
-                    let msg = other.to_string();
-                    tracing::warn!("Sync of connection {} failed: {msg}", c.id);
-                    errors.push(msg);
-                    sqlx::query("UPDATE connections SET last_sync_at = $2 WHERE id = $1").bind(c.id).bind(now).execute(&self.db).await?;
+        for o in &outcomes {
+            errors.extend(o.errors.iter().cloned());
+            messages.extend(o.messages.iter().cloned());
+            for n in &o.notes {
+                // Several connections held back for the same reason say it once.
+                if !notes.contains(n) {
+                    notes.push(n.clone());
                 }
             }
         }
-
-        // A used-up daily limit is always worth saying, with when it's over. The short
-        // cooldown only matters when nothing could be fetched.
-        match (out_of_requests, cooldowns.iter().min()) {
-            (Some((mins, used)), _) => notes.push(policy::wait_message(mins, Some(used))),
-            (None, Some(&mins)) if attempted == 0 => notes.push(policy::wait_message(mins, None)),
-            _ => {}
+        let mut sources: Vec<Limits> = vec![];
+        for o in &outcomes {
+            if !sources.contains(&o.limits) {
+                sources.push(o.limits);
+            }
+        }
+        let busy = outcomes.iter().filter(|o| o.source.status == "busy").count();
+        if busy > 0 && busy == outcomes.len() {
+            notes.push("Another sync is already running".into());
+        }
+        for limits in &sources {
+            let mine: Vec<&Outcome> = outcomes.iter().filter(|o| o.limits == *limits).collect();
+            if busy < outcomes.len() && mine.iter().any(|o| o.source.status == "busy") {
+                notes.push(format!("{} is already syncing", limits.source));
+            }
+            // A used-up daily limit is always worth saying, with when it's over. "Fetched moments ago"
+            // only when none of this source's connections were fetched, so it's clear which source waited.
+            let out_of = mine.iter().filter_map(|o| o.wait.and_then(|(m, used)| used.map(|u| (m, u)))).max();
+            let cooldown = mine.iter().filter_map(|o| o.wait.filter(|(_, used)| used.is_none()).map(|(m, _)| m)).min();
+            match (out_of, cooldown) {
+                (Some((mins, used)), _) => notes.push(policy::wait_message(*limits, mins, Some(used))),
+                (None, Some(mins)) if !mine.iter().any(|o| o.attempted) => notes.push(policy::wait_message(*limits, mins, None)),
+                _ => {}
+            }
+        }
+        if let Some(i) = notes.iter().position(|n| n == HISTORY_CONTINUES) {
+            let n = notes.remove(i);
+            notes.push(n);
         }
 
-        if succeeded > 0 {
+        if outcomes.iter().any(|o| o.wrote) {
+            // Taken in turn with other runs' writes; held on a connection of its own so it is
+            // released even if this is cut off.
+            let mut lock = self.db.begin().await?;
+            sqlx::query("SELECT pg_advisory_xact_lock($1)").bind(WRITE_LOCK).execute(&mut *lock).await?;
             let mut conn = self.db.acquire().await?;
             // The same account through two sources counts once (before income, so it isn't doubled either).
             match super::dedupe::link(&mut conn).await {
@@ -436,16 +610,25 @@ impl Runner {
             if let Err(e) = income::sources::refresh(&mut conn, self.cfg.local_date(now)).await {
                 tracing::error!("Income detection failed: {e}");
             }
+            drop(conn);
+            lock.commit().await?;
         }
+
+        let attempted = outcomes.iter().filter(|o| o.attempted).count();
+        let succeeded = outcomes.iter().filter(|o| o.succeeded).count();
+        let held_back = outcomes.iter().any(|o| o.held_back);
         let status = if attempted == 0 {
             "skipped"
-        } else if succeeded == attempted && held_back == 0 {
+        } else if succeeded == attempted && !held_back {
             "ok"
         } else if succeeded > 0 {
             "partial"
         } else {
             "error"
         };
+        let accounts_seen: i64 = outcomes.iter().map(|o| o.accounts_seen).sum();
+        let added: i64 = outcomes.iter().map(|o| o.source.txns_added).sum();
+        let updated: i64 = outcomes.iter().map(|o| o.updated).sum();
         let note = if notes.is_empty() { None } else { Some(crate::util::sentences(&notes)) };
         sqlx::query(
             "UPDATE sync_runs SET finished_at = now(), status = $2, accounts_seen = $3, txns_added = $4, txns_updated = $5,
@@ -461,7 +644,166 @@ impl Runner {
         .bind(&note)
         .execute(&self.db)
         .await?;
-        Ok(RunResult { run_id, status: status.into(), accounts_seen, txns_added: added, txns_updated: updated, errors, messages, note })
+        Ok(RunResult {
+            run_id,
+            status: status.into(),
+            accounts_seen,
+            txns_added: added,
+            txns_updated: updated,
+            errors,
+            messages,
+            note,
+            sources: outcomes.into_iter().map(|o| o.source).collect(),
+        })
+    }
+
+    /// One connection's part of a run. Never fails as a whole: what went wrong is in the outcome,
+    /// and only this connection's row is touched.
+    async fn sync_one(&self, c: &Conn, trigger: Trigger, now: DateTime<Utc>, deadline: Instant, run_id: Uuid) -> Outcome {
+        let mut o = Outcome::new(c);
+        let statuses: Statuses = Arc::new(Mutex::new(vec![]));
+        if let Err(f) = self.try_sync(c, trigger, now, deadline, run_id, &statuses, &mut o).await {
+            self.record_failure(c, now, f, &mut o).await;
+        }
+        o
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn try_sync(&self, c: &Conn, trigger: Trigger, now: DateTime<Utc>, deadline: Instant, run_id: Uuid, statuses: &Statuses, o: &mut Outcome) -> Result<(), Failure> {
+        let limits = o.limits;
+        let (mut used, last_at, budget_at): (i64, Option<DateTime<Utc>>, Option<DateTime<Utc>>) = sqlx::query_as(
+            "SELECT count(*), max(requested_at), (array_agg(requested_at ORDER BY requested_at DESC))[$3]
+             FROM provider_requests WHERE connection_id = $1 AND requested_at >= $2",
+        )
+        .bind(c.id)
+        .bind(now - Duration::days(1))
+        .bind(limits.daily_requests as i32)
+        .fetch_one(&self.db)
+        .await?;
+        // A made-up bank (demo mode) is never rationed.
+        let pretend = self.http.pretend();
+        if let Some(blocked) = policy::blocked_reason(&o.source.name, trigger, now, c.backoff_until, self.cfg.tz).filter(|_| !pretend) {
+            o.notes.push(blocked);
+            o.held_back = true;
+            o.source.status = "slowed_down";
+            return Ok(());
+        }
+        if let Some(mins) = policy::wait_minutes(limits, trigger, now, budget_at, last_at).filter(|_| !pretend) {
+            if budget_at.is_some() {
+                o.wait = Some((mins, Some(used)));
+                o.held_back = true;
+                o.source.status = "out_of_requests";
+            } else {
+                o.wait = Some((mins, None));
+                o.source.status = "cooldown";
+            }
+            return Ok(());
+        }
+        o.attempted = true;
+        let provider = self.provider_for(c, statuses.clone()).map_err(Failure::Other)?;
+        let mut backfill = self.backfill_state(c.id).await?;
+        let synced_before = c.last_success_at.is_some();
+        if !trigger.downloads_history() {
+            let window = policy::routine_window(c.last_success_at, now);
+            let (r, snap, _) = self.fetch_and_store(c, provider.as_ref(), statuses, window, true, now, None, o).await?;
+            used += 1;
+            o.accounts_seen += r.accounts_seen;
+            o.source.txns_added += r.added;
+            o.updated += r.updated;
+            o.messages.extend(snap.messages.iter().cloned());
+            let rate_limited = snap.messages.iter().any(|m| m.code == "rate_limit");
+            // Only this connection's own results replace its messages.
+            sqlx::query("UPDATE connections SET last_sync_at = $2, last_success_at = $2, last_messages = $3, backoff_until = $4 WHERE id = $1")
+                .bind(c.id)
+                .bind(now)
+                .bind(json!(snap.messages))
+                .bind(if rate_limited { Some(now + Duration::hours(limits.backoff_hours)) } else { None })
+                .execute(&self.db)
+                .await?;
+            if rate_limited {
+                o.succeeded = true;
+                return Ok(());
+            }
+            // First sync, or a new account appeared: fetch its history too.
+            backfill = match backfill {
+                None if synced_before => Some(policy::start_backfill(now)),
+                None => Some(policy::advance_backfill(&policy::start_backfill(now), r.txn_count, now)),
+                Some(b) if r.new_accounts > 0 && !b.running() => Some(policy::start_backfill(now)),
+                Some(b) => policy::resume_to_a_year(&b, now).or(Some(b)),
+            };
+        } else if backfill.as_ref().is_none_or(|b| !b.running()) {
+            backfill = Some(policy::start_backfill(now));
+        }
+        let mut b = backfill.expect("set above");
+        self.save_backfill(c.id, &b).await?;
+        let reserve = if trigger.downloads_history() { 0 } else { limits.backfill_reserve };
+        while b.running() && used < limits.daily_requests - reserve && Instant::now() < deadline {
+            let (r, _, next) = self.fetch_and_store(c, provider.as_ref(), statuses, policy::backfill_window(&b), false, now, Some(&b), o).await?;
+            used += 1;
+            o.accounts_seen = o.accounts_seen.max(r.accounts_seen);
+            o.source.txns_added += r.added;
+            o.updated += r.updated;
+            b = next.expect("a backfill was passed");
+            self.heartbeat(c.id, run_id).await?;
+        }
+        if b.running() {
+            o.notes.push(HISTORY_CONTINUES.into());
+        }
+        if trigger.downloads_history() {
+            // The provider answered, so an earlier "could not reach it" is out of date; other notes stay.
+            sqlx::query(
+                "UPDATE connections SET last_sync_at = $2, last_success_at = coalesce(last_success_at, $2),
+                   last_messages = coalesce((SELECT jsonb_agg(m) FROM jsonb_array_elements(last_messages) m WHERE NOT coalesce(m->>'code', '') LIKE 'error.%'), '[]'::jsonb)
+                 WHERE id = $1",
+            )
+            .bind(c.id)
+            .bind(now)
+            .execute(&self.db)
+            .await?;
+        }
+        o.succeeded = true;
+        Ok(())
+    }
+
+    /// Notes a failed connection on its own row (its messages, and a pause if it was rate-limited).
+    async fn record_failure(&self, c: &Conn, now: DateTime<Utc>, f: Failure, o: &mut Outcome) {
+        o.succeeded = false;
+        // Removed while this run was going: its accounts and history are kept, and there is nothing to report.
+        let exists: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM connections WHERE id = $1)").bind(c.id).fetch_one(&self.db).await.unwrap_or(true);
+        if !exists {
+            o.attempted = false;
+            o.source.status = "removed";
+            o.notes.push(format!("{} was removed during the sync", o.source.name));
+            return;
+        }
+        o.source.status = "error";
+        // Each error says which source it came from.
+        let inst = c.label.trim_end_matches("(Plaid)").trim();
+        let named = |m: &str| {
+            if m.contains(&o.source.name) || (c.provider == "plaid" && !inst.is_empty() && m.contains(inst)) { m.to_string() } else { format!("{}: {m}", o.source.name) }
+        };
+        let saved = match &f {
+            Failure::Provider(e) => {
+                o.errors.push(named(&e.message));
+                let backoff = if e.kind == crate::providers::ErrorKind::RateLimit { Some(now + Duration::hours(o.limits.backoff_hours)) } else { c.backoff_until };
+                sqlx::query("UPDATE connections SET last_sync_at = $2, last_messages = $3, backoff_until = $4 WHERE id = $1")
+                    .bind(c.id)
+                    .bind(now)
+                    .bind(json!([Message::simple(format!("error.{}", e.kind.as_str()), e.message.clone())]))
+                    .bind(backoff)
+                    .execute(&self.db)
+                    .await
+            }
+            other => {
+                let msg = other.to_string();
+                tracing::warn!("Sync of connection {} failed: {msg}", c.id);
+                o.errors.push(named(&msg));
+                sqlx::query("UPDATE connections SET last_sync_at = $2 WHERE id = $1").bind(c.id).bind(now).execute(&self.db).await
+            }
+        };
+        if let Err(e) = saved {
+            tracing::warn!("Could not save how connection {} did: {e}", c.id);
+        }
     }
 }
 

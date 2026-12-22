@@ -1,29 +1,71 @@
 //! Pure sync scheduling rules (unit tested).
+//!
+//! Each source has its own limits, applied to each connection on its own: a SimpleFIN login that
+//! is out of requests or cooling down never holds back a Plaid link, and the other way round.
 
 use chrono::{DateTime, Duration, Utc};
 use chrono_tz::Tz;
 use serde::{Deserialize, Serialize};
 
-pub const DAILY_REQUEST_BUDGET: i64 = 16;
-pub const MANUAL_COOLDOWN_MIN: i64 = 15;
+/// A run (or a connection's claim) that hasn't shown signs of life for this long was cut off
+/// (the app was closed or restarted mid-sync) and stops blocking.
 pub const LOCK_STALE_MIN: i64 = 10;
-pub const BACKOFF_HOURS: i64 = 24;
 /// Re-read this far before the last success, to catch pending items that posted late.
 pub const OVERLAP_DAYS: i64 = 10;
 /// SimpleFIN serves at most 90 days per request.
 pub const MAX_WINDOW_DAYS: i64 = 90;
-/// Requests kept free for routine syncs while a backfill runs.
-pub const BACKFILL_RESERVE: i64 = 4;
 /// A new link loads this much history, however many requests that takes.
 pub const BACKFILL_DAYS: i64 = 365;
 /// The most you can ask for.
 pub const BACKFILL_MAX_YEARS: i64 = 10;
+/// At most this many connections are fetched at once within one run.
+pub const PARALLEL_CONNECTIONS: usize = 3;
+
+/// How hard one connection of a source may be used.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Limits {
+    /// What the source is called in messages.
+    pub source: &'static str,
+    /// Fetches allowed per connection in any 24 hours.
+    pub daily_requests: i64,
+    /// "Sync now" waits this long after the connection's last fetch.
+    pub manual_cooldown_min: i64,
+    /// Fetches kept free for routine syncs while a history download runs.
+    pub backfill_reserve: i64,
+    /// Scheduled syncs pause this long after the source says to slow down.
+    pub backoff_hours: i64,
+}
+
+/// SimpleFIN Bridge allows a couple of dozen requests a day per login and asks apps not to poll.
+pub const SIMPLEFIN: Limits = Limits { source: "SimpleFIN", daily_requests: 16, manual_cooldown_min: 15, backfill_reserve: 4, backoff_hours: 24 };
+/// Plaid has no daily quota (it bills per linked item, not per call) but rate-limits per item per
+/// minute, so the limits here only keep a stuck button or script from hammering it.
+pub const PLAID: Limits = Limits { source: "Plaid", daily_requests: 200, manual_cooldown_min: 2, backfill_reserve: 0, backoff_hours: 24 };
+
+pub fn limits(provider: &str) -> Limits {
+    if provider == "plaid" { PLAID } else { SIMPLEFIN }
+}
+
+/// How a connection is named in messages: "SimpleFIN", or "Plaid (Chase)" for one Plaid link.
+pub fn source_name(provider: &str, label: &str) -> String {
+    if provider == "plaid" {
+        let inst = label.trim().trim_end_matches("(Plaid)").trim();
+        if inst.is_empty() { "Plaid".into() } else { format!("Plaid ({inst})") }
+    } else {
+        SIMPLEFIN.source.into()
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Trigger {
+    /// The daily job.
     Cron,
+    /// "Sync now".
     Manual,
+    /// "Download now" / "Load 2 years" on Settings → Connections.
     Backfill,
+    /// A source just connected (or signed in again): its history is downloaded straight away.
+    Connect,
 }
 
 impl Trigger {
@@ -32,6 +74,22 @@ impl Trigger {
             Trigger::Cron => "cron",
             Trigger::Manual => "manual",
             Trigger::Backfill => "backfill",
+            Trigger::Connect => "connect",
+        }
+    }
+
+    /// Goes straight to history (no routine window first), and may use the whole request budget.
+    pub fn downloads_history(self) -> bool {
+        matches!(self, Trigger::Backfill | Trigger::Connect)
+    }
+
+    /// How Recent syncs names a run with this trigger (as stored in sync_runs.trigger).
+    pub fn label(stored: &str) -> &'static str {
+        match stored {
+            "manual" => "Manual sync",
+            "backfill" => "History download",
+            "connect" => "New connection",
+            _ => "Automatic sync",
         }
     }
 }
@@ -72,17 +130,20 @@ pub fn backfill_key(connection_id: uuid::Uuid) -> String {
     format!("backfill:{connection_id}")
 }
 
-/// Why this connection must not be fetched now, or None to go ahead.
+/// Why this connection must not be fetched now, or None to go ahead. `name` is from `source_name`.
 pub fn blocked_reason(
+    name: &str,
     trigger: Trigger,
     now: DateTime<Utc>,
     backoff_until: Option<DateTime<Utc>>,
     tz: Tz,
 ) -> Option<String> {
+    // Every kind of sync waits it out, "Sync now" and history downloads included.
+    let _ = trigger;
     if let Some(b) = backoff_until
-        && b > now && trigger != Trigger::Manual {
+        && b > now {
             return Some(format!(
-                "SimpleFIN asked us to slow down; scheduled syncs resume after {}",
+                "{name} asked us to slow down; syncs resume after {}",
                 b.with_timezone(&tz).format("%b %-d, %-I:%M %p")
             ));
         }
@@ -91,21 +152,27 @@ pub fn blocked_reason(
 
 /// How many whole minutes until this connection may be fetched, if it can't be now:
 /// the daily budget frees up a day after its oldest counted request, and "Sync now"
-/// also waits 15 minutes after the last one. `budget_request_at` is the
-/// DAILY_REQUEST_BUDGET-th newest request in the last 24 hours, if there are that many.
-pub fn wait_minutes(trigger: Trigger, now: DateTime<Utc>, budget_request_at: Option<DateTime<Utc>>, last_request_at: Option<DateTime<Utc>>) -> Option<i64> {
+/// also waits the source's cooldown after the last one. `budget_request_at` is the
+/// `limits.daily_requests`-th newest request in the last 24 hours, if there are that many.
+pub fn wait_minutes(
+    limits: Limits,
+    trigger: Trigger,
+    now: DateTime<Utc>,
+    budget_request_at: Option<DateTime<Utc>>,
+    last_request_at: Option<DateTime<Utc>>,
+) -> Option<i64> {
     let budget = budget_request_at.map(|t| t + Duration::days(1));
-    let cooldown = last_request_at.filter(|_| trigger == Trigger::Manual).map(|t| t + Duration::minutes(MANUAL_COOLDOWN_MIN));
+    let cooldown = last_request_at.filter(|_| trigger == Trigger::Manual).map(|t| t + Duration::minutes(limits.manual_cooldown_min));
     let left = budget.max(cooldown)? - now;
     (left > Duration::zero()).then(|| (left.num_seconds() as f64 / 60.0).ceil() as i64)
 }
 
-/// The one sentence (or two) shown when nothing could be fetched. `used` is set when
-/// the daily budget is what stopped a connection.
-pub fn wait_message(mins: i64, used: Option<i64>) -> String {
+/// The sentence shown for a source that wasn't fetched: `used` is set when its daily
+/// budget is what stopped it, otherwise it was fetched moments ago.
+pub fn wait_message(limits: Limits, mins: i64, used: Option<i64>) -> String {
     let why = match used {
-        Some(used) => format!("Used {used} of {DAILY_REQUEST_BUDGET} requests in the last 24 hours"),
-        None => "Already up to date".into(),
+        Some(used) => format!("Used {used} of {} {} requests in the last 24 hours", limits.daily_requests, limits.source),
+        None => format!("{} is already up to date", limits.source),
     };
     let plural = |n: i64, unit: &str| format!("{n} {unit}{}", if n == 1 { "" } else { "s" });
     let time = match (mins / 60, mins % 60) {
@@ -184,16 +251,44 @@ mod tests {
         let now = Utc::now();
         let ago = |mins| Some(now - Duration::minutes(mins));
         // The 15-minute wait is for "Sync now" only, and counts down.
-        assert_eq!(wait_minutes(Trigger::Manual, now, None, ago(2)), Some(13));
-        assert_eq!(wait_minutes(Trigger::Manual, now, None, ago(15)), None);
-        assert_eq!(wait_minutes(Trigger::Cron, now, None, ago(2)), None);
+        assert_eq!(wait_minutes(SIMPLEFIN, Trigger::Manual, now, None, ago(2)), Some(13));
+        assert_eq!(wait_minutes(SIMPLEFIN, Trigger::Manual, now, None, ago(15)), None);
+        assert_eq!(wait_minutes(SIMPLEFIN, Trigger::Cron, now, None, ago(2)), None);
         // Out of requests: until the oldest counted one is a day old, however recent the last one.
-        assert_eq!(wait_minutes(Trigger::Cron, now, ago(23 * 60), ago(2)), Some(60));
-        assert_eq!(wait_minutes(Trigger::Manual, now, ago(20 * 60), ago(2)), Some(240));
-        assert_eq!(wait_minutes(Trigger::Manual, now, ago(24 * 60 - 5), ago(2)), Some(13));
-        assert_eq!(wait_message(13, None), "Already up to date. Try again in 13 minutes");
-        assert_eq!(wait_message(1, Some(16)), "Used 16 of 16 requests in the last 24 hours. Try again in 1 minute");
-        assert_eq!(wait_message(125, Some(16)), "Used 16 of 16 requests in the last 24 hours. Try again in 2 hours 5 minutes");
+        assert_eq!(wait_minutes(SIMPLEFIN, Trigger::Cron, now, ago(23 * 60), ago(2)), Some(60));
+        assert_eq!(wait_minutes(SIMPLEFIN, Trigger::Manual, now, ago(20 * 60), ago(2)), Some(240));
+        assert_eq!(wait_minutes(SIMPLEFIN, Trigger::Manual, now, ago(24 * 60 - 5), ago(2)), Some(13));
+        assert_eq!(wait_message(SIMPLEFIN, 13, None), "SimpleFIN is already up to date. Try again in 13 minutes");
+        assert_eq!(wait_message(SIMPLEFIN, 1, Some(16)), "Used 16 of 16 SimpleFIN requests in the last 24 hours. Try again in 1 minute");
+        assert_eq!(wait_message(SIMPLEFIN, 125, Some(16)), "Used 16 of 16 SimpleFIN requests in the last 24 hours. Try again in 2 hours 5 minutes");
+    }
+
+    #[test]
+    fn plaid_has_its_own_gentler_limits() {
+        let now = Utc::now();
+        let ago = |mins| Some(now - Duration::minutes(mins));
+        assert_eq!(limits("plaid"), PLAID);
+        assert_eq!(limits("simplefin"), SIMPLEFIN);
+        // Two minutes after a Plaid fetch "Sync now" may fetch it again; SimpleFIN would still wait 13.
+        assert_eq!(wait_minutes(PLAID, Trigger::Manual, now, None, ago(2)), None);
+        assert_eq!(wait_minutes(PLAID, Trigger::Manual, now, None, ago(1)), Some(1));
+        const { assert!(PLAID.daily_requests > SIMPLEFIN.daily_requests && PLAID.backfill_reserve == 0) };
+        assert_eq!(wait_message(PLAID, 1, None), "Plaid is already up to date. Try again in 1 minute");
+    }
+
+    #[test]
+    fn slow_down_names_the_source_that_asked() {
+        let now = Utc::now();
+        let later = Some(now + Duration::hours(1));
+        let tz = chrono_tz::America::New_York;
+        assert!(blocked_reason("Plaid (Chase)", Trigger::Cron, now, later, tz).unwrap().starts_with("Plaid (Chase) asked us to slow down"));
+        assert!(blocked_reason("SimpleFIN", Trigger::Cron, now, later, tz).unwrap().starts_with("SimpleFIN asked"));
+        assert!(blocked_reason("SimpleFIN", Trigger::Manual, now, later, tz).unwrap().starts_with("SimpleFIN asked"), "Sync now waits too");
+        assert!(blocked_reason("Plaid (Chase)", Trigger::Backfill, now, later, tz).is_some(), "so does a history download");
+        assert!(blocked_reason("SimpleFIN", Trigger::Cron, now, Some(now - Duration::minutes(1)), tz).is_none());
+        assert_eq!(source_name("plaid", "Chase (Plaid)"), "Plaid (Chase)");
+        assert_eq!(source_name("plaid", "Slow bank"), "Plaid (Slow bank)");
+        assert_eq!(source_name("simplefin", "SimpleFIN Bridge"), "SimpleFIN");
     }
 
     #[test]

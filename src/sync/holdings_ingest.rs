@@ -1,5 +1,6 @@
 //! Records what an account holds on a date. Lots of the same security are
-//! combined. Re-syncing the same day replaces that day's rows.
+//! combined. Re-syncing the same day replaces that day's rows (and any cost
+//! basis a duplicate lent them, which `dedupe::merge` re-checks afterwards).
 
 use std::collections::BTreeMap;
 
@@ -70,7 +71,8 @@ pub async fn ingest(
             "INSERT INTO holding_snapshots (account_id, security_id, as_of_date, quantity, price_cents, market_value_cents, cost_basis_cents, source, recorded_at)
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
              ON CONFLICT (account_id, security_id, as_of_date) DO UPDATE SET quantity = excluded.quantity, price_cents = excluded.price_cents,
-               market_value_cents = excluded.market_value_cents, cost_basis_cents = excluded.cost_basis_cents, source = excluded.source,
+               market_value_cents = excluded.market_value_cents, cost_basis_cents = excluded.cost_basis_cents, cost_basis_from = NULL,
+               source = excluded.source,
                recorded_at = excluded.recorded_at",
         )
         .bind(account_id)

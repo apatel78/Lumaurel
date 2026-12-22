@@ -1,0 +1,356 @@
+//! The same real account through two sources (SimpleFIN and Plaid): the copy that counts shows the
+//! most either source knows, nothing is counted twice, and unlinking leaves nothing behind.
+//! Each test gets its own fresh database (sqlx::test) on the local Docker Postgres.
+
+use chrono::{Duration, NaiveDate, Utc};
+use lumaurel::investments::report;
+use lumaurel::providers::Holding;
+use lumaurel::sync::{dedupe, holdings_ingest};
+use rust_decimal::Decimal;
+use sqlx::PgPool;
+use uuid::Uuid;
+
+fn day(n: i64) -> NaiveDate {
+    NaiveDate::from_ymd_opt(2026, 12, 21).unwrap() + Duration::days(n)
+}
+
+async fn connection(db: &PgPool, provider: &str) -> Uuid {
+    sqlx::query_scalar("INSERT INTO connections (provider, label, secret_encrypted) VALUES ($1, $1, 'x') RETURNING id")
+        .bind(provider)
+        .fetch_one(db)
+        .await
+        .unwrap()
+}
+
+/// A synced account, seen by its source just now.
+async fn account(db: &PgPool, conn: Uuid, name: &str, kind: &str) -> Uuid {
+    sqlx::query_scalar(
+        "INSERT INTO accounts (connection_id, source_account_id, institution, source_name, account_type, last_seen_at)
+         VALUES ($1, $2, 'Fidelity', $3, $4, now()) RETURNING id",
+    )
+    .bind(conn)
+    .bind(Uuid::new_v4().to_string())
+    .bind(name)
+    .bind(kind)
+    .fetch_one(db)
+    .await
+    .unwrap()
+}
+
+/// Fidelity through SimpleFIN (counted) and through Plaid (hidden as its duplicate).
+async fn linked_pair(db: &PgPool, kind: &str) -> (Uuid, Uuid) {
+    let (sf, pl) = (connection(db, "simplefin").await, connection(db, "plaid").await);
+    let kept = account(db, sf, "Fidelity Individual", kind).await;
+    let dup = account(db, pl, "Individual", kind).await;
+    sqlx::query("UPDATE accounts SET duplicate_of = $2, hidden = true WHERE id = $1").bind(dup).bind(kept).execute(db).await.unwrap();
+    (kept, dup)
+}
+
+async fn txn(db: &PgPool, account: Uuid, source: &str, date: NaiveDate, amount: i64, desc: &str, pending: bool) -> Uuid {
+    sqlx::query_scalar(
+        "INSERT INTO transactions (account_id, source_txn_id, posted_date, amount_cents, description_raw, pending, kind, source)
+         VALUES ($1, $2, $3, $4, $5, $6, CASE WHEN $4 > 0 THEN 'income' ELSE 'expense' END, $7) RETURNING id",
+    )
+    .bind(account)
+    .bind(Uuid::new_v4().to_string())
+    .bind(date)
+    .bind(amount)
+    .bind(desc)
+    .bind(pending)
+    .bind(source)
+    .fetch_one(db)
+    .await
+    .unwrap()
+}
+
+async fn balance(db: &PgPool, account: Uuid, source: &str, date: NaiveDate, cents: i64) {
+    // The way a sync writes it (runner.rs): the same day is overwritten, source and all.
+    sqlx::query(
+        "INSERT INTO balance_snapshots (account_id, as_of_date, balance_cents, source) VALUES ($1, $2, $3, $4)
+         ON CONFLICT (account_id, as_of_date) DO UPDATE SET balance_cents = excluded.balance_cents, source = excluded.source, recorded_at = now()",
+    )
+    .bind(account)
+    .bind(date)
+    .bind(cents)
+    .bind(source)
+    .execute(db)
+    .await
+    .unwrap();
+}
+
+async fn merge(db: &PgPool) {
+    let mut conn = db.acquire().await.unwrap();
+    dedupe::merge(&mut conn).await.unwrap();
+}
+
+/// Every transaction in the accounts that count (not hidden): what spending and income add up.
+async fn counted(db: &PgPool) -> Vec<(NaiveDate, i64, String)> {
+    sqlx::query_as(
+        "SELECT t.posted_date, t.amount_cents, t.description_raw FROM transactions t JOIN accounts a ON a.id = t.account_id
+         WHERE NOT a.hidden ORDER BY t.posted_date, t.amount_cents",
+    )
+    .fetch_all(db)
+    .await
+    .unwrap()
+}
+
+async fn latest_balance(db: &PgPool, account: Uuid) -> i64 {
+    sqlx::query_scalar("SELECT balance_cents FROM balance_snapshots WHERE account_id = $1 ORDER BY as_of_date DESC LIMIT 1")
+        .bind(account)
+        .fetch_one(db)
+        .await
+        .unwrap()
+}
+
+async fn pooled_rows(db: &PgPool) -> i64 {
+    sqlx::query_scalar(
+        "SELECT (SELECT count(*) FROM transactions WHERE merged_from IS NOT NULL) + (SELECT count(*) FROM balance_snapshots WHERE merged_from IS NOT NULL)
+              + (SELECT count(*) FROM holding_snapshots WHERE cost_basis_from IS NOT NULL)",
+    )
+    .fetch_one(db)
+    .await
+    .unwrap()
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_charge_both_sources_date_differently_counts_once(db: PgPool) {
+    let (kept, dup) = linked_pair(&db, "checking").await;
+    // The same three charges: Plaid a day earlier, one still pending at Plaid, and a deposit worded differently.
+    txn(&db, kept, "simplefin", day(-10), -4_250, "SQ *BLUE BOTTLE", false).await;
+    txn(&db, kept, "simplefin", day(-6), -1_999, "NETFLIX.COM", false).await;
+    txn(&db, kept, "simplefin", day(-3), 250_000, "ACME PAYROLL", false).await;
+    txn(&db, dup, "plaid", day(-11), -4_250, "Blue Bottle Coffee", false).await;
+    txn(&db, dup, "plaid", day(-9), -1_999, "Netflix", true).await;
+    txn(&db, dup, "plaid", day(-3), 250_000, "Acme Corp Direct Dep", false).await;
+    // History only Plaid has (SimpleFIN gives about 90 days).
+    txn(&db, dup, "plaid", day(-200), -12_000, "Old rent share", false).await;
+    merge(&db).await;
+    merge(&db).await; // safe to repeat
+    let rows = counted(&db).await;
+    assert_eq!(rows.len(), 4, "three shared charges once each, plus Plaid's older one: {rows:?}");
+    assert_eq!(rows.iter().map(|r| r.1).sum::<i64>(), -4_250 - 1_999 + 250_000 - 12_000);
+    assert!(rows.iter().any(|r| r.2 == "Old rent share" && r.0 == day(-200)));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_copy_gives_way_to_the_counted_source_and_keeps_what_you_set(db: PgPool) {
+    let (kept, dup) = linked_pair(&db, "checking").await;
+    txn(&db, dup, "plaid", day(-2), -3_300, "Trader Joe's", false).await;
+    merge(&db).await;
+    let copy: Uuid = sqlx::query_scalar("SELECT id FROM transactions WHERE account_id = $1 AND merged_from = $2").bind(kept).bind(dup).fetch_one(&db).await.unwrap();
+    let groceries: i64 = sqlx::query_scalar("SELECT id FROM categories ORDER BY id LIMIT 1").fetch_one(&db).await.unwrap();
+    sqlx::query("UPDATE transactions SET note = 'party snacks', category_id = $2, category_locked = true, display_name = 'TJ' WHERE id = $1")
+        .bind(copy)
+        .bind(groceries)
+        .execute(&db)
+        .await
+        .unwrap();
+    // SimpleFIN delivers the same charge a day later, worded its own way.
+    let own = txn(&db, kept, "simplefin", day(-1), -3_300, "TRADER JOE S #552", false).await;
+    merge(&db).await;
+    let rows = counted(&db).await;
+    assert_eq!(rows.len(), 1, "counted once: {rows:?}");
+    let (note, cat, locked, name): (Option<String>, Option<i64>, bool, Option<String>) =
+        sqlx::query_as("SELECT note, category_id, category_locked, display_name FROM transactions WHERE id = $1").bind(own).fetch_one(&db).await.unwrap();
+    assert_eq!((note.as_deref(), cat, locked, name.as_deref()), (Some("party snacks"), Some(groceries), true, Some("TJ")), "your changes moved to the row that counts");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_pending_copy_follows_its_charge_when_it_posts(db: PgPool) {
+    let (kept, dup) = linked_pair(&db, "credit_card").await;
+    let pending = txn(&db, dup, "plaid", day(-4), -8_800, "UBER PENDING", true).await;
+    merge(&db).await;
+    sqlx::query("UPDATE transactions SET note = 'airport' WHERE account_id = $1 AND merged_from = $2").bind(kept).bind(dup).execute(&db).await.unwrap();
+    // Plaid's pending charge posts as a new row two days later (txn_ingest drops the pending one).
+    sqlx::query("DELETE FROM transactions WHERE id = $1").bind(pending).execute(&db).await.unwrap();
+    txn(&db, dup, "plaid", day(-2), -8_800, "UBER TRIP", false).await;
+    merge(&db).await;
+    let rows: Vec<(String, bool, Option<String>)> =
+        sqlx::query_as("SELECT description_raw, pending, note FROM transactions WHERE account_id = $1").bind(kept).fetch_all(&db).await.unwrap();
+    assert_eq!(rows, vec![("UBER TRIP".to_string(), false, Some("airport".to_string()))], "one copy, the posted one, with your note");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn balances_today_from_the_counted_copy_history_from_both(db: PgPool) {
+    let (kept, dup) = linked_pair(&db, "brokerage").await;
+    for n in [-300, -200, -100, -1, 0] {
+        balance(&db, dup, "plaid", day(n), 1_000_000 + n).await;
+    }
+    for n in [-60, -1] {
+        balance(&db, kept, "simplefin", day(n), 2_000_000 + n).await;
+    }
+    merge(&db).await;
+    let days: Vec<(NaiveDate, i64)> =
+        sqlx::query_as("SELECT as_of_date, balance_cents FROM balance_snapshots WHERE account_id = $1 ORDER BY as_of_date").bind(kept).fetch_all(&db).await.unwrap();
+    assert_eq!(
+        days,
+        vec![(day(-300), 999_700), (day(-200), 999_800), (day(-100), 999_900), (day(-60), 1_999_940), (day(-1), 1_999_999)],
+        "Plaid's older days fill in; its own days win and nothing past its latest day comes across"
+    );
+    // SimpleFIN later sends a balance for a day that was a copy (as the sync writes it): that day is its own now.
+    balance(&db, kept, "simplefin", day(-100), 2_000_100).await;
+    merge(&db).await;
+    let mut conn = db.acquire().await.unwrap();
+    dedupe::separate(&mut conn, dup).await.unwrap();
+    let left: Vec<NaiveDate> = sqlx::query_scalar("SELECT as_of_date FROM balance_snapshots WHERE account_id = $1 ORDER BY as_of_date").bind(kept).fetch_all(&db).await.unwrap();
+    assert_eq!(left, vec![day(-100), day(-60), day(-1)], "unlinking takes back only the copies, not the day its own source wrote");
+    assert_eq!(pooled_rows(&db).await, 0);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn when_the_counted_copy_stops_syncing_the_other_carries_it_on(db: PgPool) {
+    let (kept, dup) = linked_pair(&db, "brokerage").await;
+    balance(&db, kept, "simplefin", day(-30), 500_000).await;
+    balance(&db, dup, "plaid", day(-30), 500_100).await;
+    balance(&db, dup, "plaid", day(0), 650_000).await;
+    merge(&db).await;
+    assert_eq!(latest_balance(&db, kept).await, 500_000, "still syncing: today's figure is its own");
+    // The SimpleFIN connection is removed (accounts are kept, connection_id cleared).
+    sqlx::query("UPDATE accounts SET connection_id = NULL WHERE id = $1").bind(kept).execute(&db).await.unwrap();
+    merge(&db).await;
+    assert_eq!(latest_balance(&db, kept).await, 650_000, "the copy still syncing keeps the balance current");
+    // Or the account just stopped coming from its source for weeks while Plaid still sends it.
+    let other = linked_pair(&db, "brokerage").await;
+    sqlx::query("UPDATE accounts SET last_seen_at = now() - interval '20 days' WHERE id = $1").bind(other.0).execute(&db).await.unwrap();
+    balance(&db, other.0, "simplefin", day(-20), 100_000).await;
+    balance(&db, other.1, "plaid", day(0), 120_000).await;
+    merge(&db).await;
+    assert_eq!(latest_balance(&db, other.0).await, 120_000);
+    // When it comes back, its own figure counts again and the copied days past it go.
+    sqlx::query("UPDATE accounts SET last_seen_at = now() WHERE id = $1").bind(other.0).execute(&db).await.unwrap();
+    balance(&db, other.0, "simplefin", day(-1), 119_000).await;
+    merge(&db).await;
+    assert_eq!(latest_balance(&db, other.0).await, 119_000);
+}
+
+fn holding(symbol: Option<&str>, name: &str, qty: i64, value: i64, cost: Option<i64>) -> Holding {
+    Holding {
+        source_holding_id: name.into(),
+        symbol: symbol.map(String::from),
+        name: name.into(),
+        quantity: Decimal::from(qty),
+        price_cents: None,
+        market_value_cents: value,
+        cost_basis_cents: cost,
+        currency: "USD".into(),
+    }
+}
+
+async fn ingest_holdings(db: &PgPool, account: Uuid, date: NaiveDate, hs: &[Holding], source: &str) {
+    let mut conn = db.acquire().await.unwrap();
+    holdings_ingest::ingest(&mut conn, account, date, hs, source, Utc::now()).await.unwrap();
+}
+
+async fn cost_of(db: &PgPool, account: Uuid, symbol: &str) -> Option<i64> {
+    sqlx::query_scalar(
+        "SELECT h.cost_basis_cents FROM holding_snapshots h JOIN securities s ON s.id = h.security_id
+         WHERE h.account_id = $1 AND s.symbol = $2 ORDER BY h.as_of_date DESC LIMIT 1",
+    )
+    .bind(account)
+    .bind(symbol)
+    .fetch_one(db)
+    .await
+    .unwrap()
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn cost_basis_is_borrowed_rechecked_and_given_back(db: PgPool) {
+    let (kept, dup) = linked_pair(&db, "brokerage").await;
+    // SimpleFIN (counted) sends no cost; Plaid does, on an older day.
+    ingest_holdings(&db, kept, day(0), &[holding(Some("FXAIX"), "Fidelity 500", 10, 200_000, None), holding(Some("ZZBND"), "Bond", 4, 40_000, None)], "simplefin").await;
+    ingest_holdings(&db, dup, day(-3), &[holding(Some("FXAIX"), "Fidelity 500", 10, 195_000, Some(150_000)), holding(None, "Some bond fund", 4, 40_100, Some(39_000))], "plaid").await;
+    merge(&db).await;
+    assert_eq!(cost_of(&db, kept, "FXAIX").await, Some(150_000), "same fund and shares, different days");
+    assert_eq!(cost_of(&db, kept, "ZZBND").await, Some(39_000), "a security Plaid only names, matched on its exact shares and value");
+    // The same-day re-sync from SimpleFIN rewrites the row; the borrowed cost is checked again, not kept blindly.
+    ingest_holdings(&db, kept, day(0), &[holding(Some("FXAIX"), "Fidelity 500", 12, 240_000, None), holding(Some("ZZBND"), "Bond", 4, 40_000, None)], "simplefin").await;
+    merge(&db).await;
+    assert_eq!(cost_of(&db, kept, "FXAIX").await, None, "12 shares now: Plaid's cost for 10 doesn't fit");
+    assert_eq!(cost_of(&db, kept, "ZZBND").await, Some(39_000));
+    // Not a duplicate after all: nothing borrowed stays.
+    let mut conn = db.acquire().await.unwrap();
+    dedupe::separate(&mut conn, dup).await.unwrap();
+    assert_eq!(cost_of(&db, kept, "ZZBND").await, None);
+    assert_eq!(pooled_rows(&db).await, 0);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn holdings_come_from_the_other_copy_when_the_counted_one_has_none(db: PgPool) {
+    let (kept, dup) = linked_pair(&db, "brokerage").await;
+    ingest_holdings(&db, dup, day(0), &[holding(Some("VOO"), "Vanguard S&P 500", 3, 150_000, Some(120_000))], "plaid").await;
+    let mut conn = db.acquire().await.unwrap();
+    let hs = report::holdings(&mut conn, &[kept], day(-30)).await.unwrap();
+    assert_eq!(hs.len(), 1);
+    assert_eq!((hs[0].symbol.as_deref(), hs[0].value_cents, hs[0].cost_basis_cents), (Some("VOO"), 150_000, Some(120_000)));
+    assert_eq!(hs[0].accounts, vec!["Fidelity Individual".to_string()], "shown under the counted account");
+    // Once the counted copy has current holdings of its own, they're the ones shown (with the cost still borrowed).
+    ingest_holdings(&db, kept, day(0), &[holding(Some("VOO"), "Vanguard S&P 500", 3, 151_000, None)], "simplefin").await;
+    let hs = report::holdings(&mut conn, &[kept], day(-30)).await.unwrap();
+    assert_eq!((hs.len(), hs[0].value_cents, hs[0].cost_basis_cents), (1, 151_000, Some(120_000)));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn swapping_and_separating_leave_nothing_behind_and_never_double_count(db: PgPool) {
+    let (kept, dup) = linked_pair(&db, "checking").await;
+    txn(&db, kept, "simplefin", day(-5), -1_000, "A", false).await;
+    let only_kept = txn(&db, kept, "simplefin", day(-50), -2_000, "Only SimpleFIN", false).await;
+    txn(&db, dup, "plaid", day(-5), -1_000, "A", false).await;
+    txn(&db, dup, "plaid", day(-150), -3_000, "Only Plaid", false).await;
+    balance(&db, kept, "simplefin", day(0), 10_000).await;
+    balance(&db, dup, "plaid", day(-150), 7_000).await;
+    merge(&db).await;
+    let total = |rows: Vec<(NaiveDate, i64, String)>| (rows.len(), rows.iter().map(|r| r.1).sum::<i64>());
+    assert_eq!(total(counted(&db).await), (3, -6_000));
+    // You note the counted copy's own row; then choose to count the Plaid copy instead.
+    sqlx::query("UPDATE transactions SET note = 'mine' WHERE id = $1").bind(only_kept).execute(&db).await.unwrap();
+    let mut conn = db.acquire().await.unwrap();
+    assert!(dedupe::swap(&mut conn, dup).await.unwrap());
+    assert_eq!(total(counted(&db).await), (3, -6_000), "the same three transactions, from the other side");
+    let note: Option<String> = sqlx::query_scalar("SELECT note FROM transactions WHERE account_id = $1 AND description_raw = 'Only SimpleFIN'")
+        .bind(dup)
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert_eq!(note.as_deref(), Some("mine"), "the copy in the account now counted carries your note");
+    let copies_in_old: i64 = sqlx::query_scalar("SELECT count(*) FROM transactions WHERE account_id = $1 AND merged_from IS NOT NULL").bind(kept).fetch_one(&db).await.unwrap();
+    assert_eq!(copies_in_old, 0, "the old counted copy no longer holds copies");
+    // Swap back, then separate: each account keeps only its own rows.
+    assert!(dedupe::swap(&mut conn, kept).await.unwrap());
+    assert!(dedupe::separate(&mut conn, dup).await.unwrap());
+    assert_eq!(pooled_rows(&db).await, 0);
+    let own: i64 = sqlx::query_scalar("SELECT count(*) FROM transactions").fetch_one(&db).await.unwrap();
+    assert_eq!(own, 4, "two accounts, two rows each, no copies");
+    let note: Option<String> = sqlx::query_scalar("SELECT note FROM transactions WHERE id = $1").bind(only_kept).fetch_one(&db).await.unwrap();
+    assert_eq!(note.as_deref(), Some("mine"));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn copies_from_an_account_no_longer_linked_are_swept(db: PgPool) {
+    let (kept, dup) = linked_pair(&db, "checking").await;
+    let theirs = txn(&db, dup, "plaid", day(-150), -3_000, "Only Plaid", false).await;
+    balance(&db, kept, "simplefin", day(0), 10_000).await;
+    balance(&db, dup, "plaid", day(-150), 7_000).await;
+    merge(&db).await;
+    assert_eq!(pooled_rows(&db).await, 2);
+    sqlx::query("UPDATE transactions SET note = 'keep me' WHERE account_id = $1 AND merged_from = $2").bind(kept).bind(dup).execute(&db).await.unwrap();
+    // Unlinked some other way (an account deleted, the link cleared): the next pass takes the copies back.
+    sqlx::query("UPDATE accounts SET duplicate_of = NULL, hidden = false WHERE id = $1").bind(dup).execute(&db).await.unwrap();
+    merge(&db).await;
+    assert_eq!(pooled_rows(&db).await, 0);
+    let note: Option<String> = sqlx::query_scalar("SELECT note FROM transactions WHERE id = $1").bind(theirs).fetch_one(&db).await.unwrap();
+    assert_eq!(note.as_deref(), Some("keep me"), "your note went back to the row it was copied from");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn an_account_from_one_source_is_untouched(db: PgPool) {
+    let only = account(&db, connection(&db, "simplefin").await, "Fidelity Individual", "brokerage").await;
+    txn(&db, only, "simplefin", day(-5), -1_000, "A", false).await;
+    balance(&db, only, "simplefin", day(0), 10_000).await;
+    ingest_holdings(&db, only, day(0), &[holding(Some("FXAIX"), "Fidelity 500", 10, 200_000, None)], "simplefin").await;
+    let mut conn = db.acquire().await.unwrap();
+    assert_eq!(dedupe::link(&mut conn).await.unwrap(), 0);
+    assert_eq!(counted(&db).await.len(), 1);
+    assert_eq!(latest_balance(&db, only).await, 10_000);
+    assert_eq!(cost_of(&db, only, "FXAIX").await, None);
+    assert_eq!(pooled_rows(&db).await, 0);
+}

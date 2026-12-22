@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react"
 import { CategoryMark } from "./CategoryMark"
 import type { Category, Overview } from "../api"
-import { ALLOCATION_COLORS, categoryColor, dollars, money, parseDate, pct, percents, securityTypeLabel, shortDate, signed } from "../format"
+import { categoryColor, dollars, money, parseDate, pct, percents, securityTypeLabel, shortDate, signed, typeColor } from "../format"
 import { AreaChart, Sparkline } from "./Charts"
 
 const byId = (cats: Category[]) => new Map(cats.map((c) => [c.id, c]))
@@ -192,7 +192,7 @@ export function InvestmentsCard({ o }: { o: Overview }) {
       .slice(0, 3)
       .join(", ")
   const shown = percents(inv.allocation.map((a) => a.value_cents / total))
-  const parts = inv.allocation.map((a, i) => ({ ...a, share: a.value_cents / total, percent: shown[i], color: ALLOCATION_COLORS[i % ALLOCATION_COLORS.length] }))
+  const parts = inv.allocation.map((a, i) => ({ ...a, share: a.value_cents / total, percent: shown[i], color: typeColor(a.type) }))
   return (
     <section className="card" style={{ flex: "1 1 320px" }}>
       <div className="card-head" style={{ alignItems: "baseline" }}>

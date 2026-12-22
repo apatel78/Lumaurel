@@ -15,7 +15,7 @@ use crate::web::coverage::{self, InstitutionCoverage, Status};
 use crate::models::{settings, Account};
 use crate::state::AppState;
 use crate::sync::policy::{self, backfill_key, Backfill, Trigger};
-use crate::sync::{connections, runner::Runner};
+use crate::sync::{connections, runner::{self, RunResult, Runner}};
 use crate::util::pluralize;
 use crate::ui;
 
@@ -28,6 +28,8 @@ pub struct ConnView {
     pub paused: Option<String>,
     pub history: Option<String>,
     pub history_running: bool,
+    /// A sync or history download is fetching this connection right now (a live claim).
+    pub syncing: bool,
     /// How far back its downloaded history reaches.
     pub history_end: Option<DateTime<Utc>>,
     /// Done, and more than it has could still be loaded.
@@ -63,7 +65,13 @@ fn reason(text: &str) -> String {
         let line = if s.starts_with("Try again") {
             continue;
         } else if let Some(rest) = s.strip_prefix("Used ").and_then(|r| r.split(" requests").next()) {
-            format!("Daily limit reached ({rest} requests used)")
+            // "Used 16 of 16 SimpleFIN requests…" names its source; older runs didn't.
+            match rest.rsplit_once(' ').filter(|(_, src)| src.parse::<i64>().is_err()) {
+                Some((count, src)) => format!("{src} daily limit reached ({count} requests used)"),
+                None => format!("Daily limit reached ({rest} requests used)"),
+            }
+        } else if let Some(src) = s.strip_suffix(" is already up to date") {
+            format!("Too soon after the last {src} sync")
         } else if s.starts_with("Already up to date") || s.starts_with("Synced less than") {
             "Too soon after the last sync (15-minute wait)".to_string()
         } else {
@@ -73,9 +81,9 @@ fn reason(text: &str) -> String {
             out.push(line);
         }
     }
-    // Out of requests is the real reason; the short wait adds nothing then.
+    // Out of requests is the real reason; the short wait adds nothing then (old runs didn't name the source).
     if out.iter().any(|l| l.starts_with("Daily limit")) {
-        out.retain(|l| !l.starts_with("Too soon"));
+        out.retain(|l| l != "Too soon after the last sync (15-minute wait)");
     }
     out.join(". ")
 }
@@ -88,7 +96,7 @@ pub struct RunView {
     /// "Today", "Yesterday" or a date; and the time.
     pub day: String,
     pub time: String,
-    /// "Automatic" or "Manual".
+    /// "Automatic sync", "Manual sync", "History download" or "New connection".
     pub how: &'static str,
     pub result: &'static str,
     /// The pill's colour: ok, warn, danger or muted.
@@ -109,6 +117,8 @@ struct ConnectionsPage {
     plaid_history: Option<String>,
     plaid_note: Option<String>,
     plaid_running: bool,
+    /// Some Plaid link is being fetched right now.
+    plaid_syncing: bool,
     plaid_more: bool,
     plaid_last: String,
     has_simplefin: bool,
@@ -161,6 +171,7 @@ pub async fn connections_page(State(st): State<AppState>, ctx: Ctx) -> Res {
             .fetch_all(&mut *conn)
             .await?;
     let accounts = Account::all(&mut conn).await?;
+    let syncing = runner::syncing_connections(&mut conn).await?;
     let oldest_by_link: std::collections::HashMap<Uuid, chrono::NaiveDate> = sqlx::query_as::<_, (Uuid, chrono::NaiveDate)>(
         "SELECT a.connection_id, min(t.posted_date) FROM transactions t JOIN accounts a ON a.id = t.account_id WHERE a.connection_id IS NOT NULL GROUP BY 1",
     )
@@ -201,19 +212,24 @@ pub async fn connections_page(State(st): State<AppState>, ctx: Ctx) -> Res {
                     .collect()
             })
             .unwrap_or_default();
+        let plaid = provider == "plaid";
+        let oldest = oldest_by_link.get(&id).copied();
+        let note = backfill.as_ref().filter(|b| !b.running()).and_then(|b| history_note(plaid, st.cfg.local_date(b.next_end), oldest));
         views.push(ConnView {
             id,
-            plaid: provider == "plaid",
+            plaid,
+            syncing: syncing.contains(&id),
             sub: format!("{} · Last success {}", pluralize(names as i64, "account"), ui::time_label(last_success, ctx.tz)),
             messages: msgs,
             paused: backoff.filter(|b| *b > Utc::now()).map(|b| ui::time_label(Some(b), ctx.tz)),
             history_running: backfill.as_ref().is_some_and(|b| b.running()),
             history_end: backfill.as_ref().map(|b| b.next_end),
-            // Only Plaid can be asked for more than the year already loaded, and only up to two years.
-            history_more: provider == "plaid" && backfill.as_ref().is_some_and(|b| !b.running() && b.target_days < PLAID_MAX_YEARS * 365),
-            oldest: oldest_by_link.get(&id).copied(),
-            history_note: backfill.as_ref().filter(|b| !b.running()).and_then(|b| history_note(provider == "plaid", st.cfg.local_date(b.next_end), oldest_by_link.get(&id).copied())),
-            history: backfill.map(|b| history_text(b.running(), oldest_by_link.get(&id).copied(), ctx.today)),
+            // Only Plaid can be asked for more than the year already loaded, and only up to two years; and
+            // not when the banks already sent less than was asked for (there is nothing older to load).
+            history_more: plaid && note.is_none() && backfill.as_ref().is_some_and(|b| !b.running() && b.target_days < PLAID_MAX_YEARS * 365),
+            oldest,
+            history_note: note,
+            history: backfill.map(|b| history_text(b.running(), oldest, ctx.today)),
             institutions: by_inst,
             account_count: names,
             has_duplicates: mine.iter().any(|a| a.duplicate_of.is_some()),
@@ -258,8 +274,8 @@ pub async fn connections_page(State(st): State<AppState>, ctx: Ctx) -> Res {
             RunView {
                 day,
                 time: local.format("%-l:%M %p").to_string(),
-                // The daily job and history downloads run on their own; only "Sync now" is you.
-                how: if trigger == "manual" { "Manual" } else { "Automatic" },
+                // "Sync now", a history download or a new connection is you; the daily job runs on its own.
+                how: Trigger::label(&trigger),
                 result,
                 tone,
                 // A plain success says nothing but how many new transactions it found.
@@ -272,6 +288,12 @@ pub async fn connections_page(State(st): State<AppState>, ctx: Ctx) -> Res {
     let plaid_last = last_ok.iter().filter(|(p, _)| p == "plaid").filter_map(|(_, t)| *t).max();
     let has_simplefin = views.iter().any(|c| !c.plaid);
     let (plaid_links, connections): (Vec<ConnView>, Vec<ConnView>) = views.into_iter().partition(|c| c.plaid);
+    let plaid_note = plaid_links
+        .iter()
+        .filter_map(|c| c.history_end)
+        .max()
+        .filter(|_| !plaid_links.iter().any(|c| c.history_running))
+        .and_then(|end| history_note(true, st.cfg.local_date(end), plaid_links.iter().filter_map(|c| c.oldest).min()));
     render(ConnectionsPage {
         l: ctx.layout("Connections"),
         institutions,
@@ -284,14 +306,10 @@ pub async fn connections_page(State(st): State<AppState>, ctx: Ctx) -> Res {
             .filter_map(|c| c.history_end)
             .max()
             .map(|_| history_text(plaid_links.iter().any(|c| c.history_running), plaid_links.iter().filter_map(|c| c.oldest).min(), ctx.today)),
-        plaid_note: plaid_links
-            .iter()
-            .filter_map(|c| c.history_end)
-            .max()
-            .filter(|_| !plaid_links.iter().any(|c| c.history_running))
-            .and_then(|end| history_note(true, st.cfg.local_date(end), plaid_links.iter().filter_map(|c| c.oldest).min())),
+        plaid_note: plaid_note.clone(),
         plaid_running: plaid_links.iter().any(|c| c.history_running),
-        plaid_more: plaid_links.iter().any(|c| c.history_more),
+        plaid_syncing: plaid_links.iter().any(|c| c.syncing),
+        plaid_more: plaid_links.iter().any(|c| c.history_more) && plaid_note.is_none(),
         plaid_last: ui::time_label(plaid_last, ctx.tz),
         plaid_links,
         connections,
@@ -309,13 +327,38 @@ fn runner(st: &AppState) -> Runner {
     Runner::new(st.db.clone(), st.cfg.clone(), st.http.clone())
 }
 
+/// Runs in a task of its own, so a visitor who leaves the page mid-way doesn't cut it off: claiming a
+/// one-time SimpleFIN token or exchanging a Plaid token, then the first download, always finish
+/// together (otherwise the token is spent, or a Plaid item made, with nothing to show for it).
+async fn own_task<T: Send + 'static>(work: impl std::future::Future<Output = T> + Send + 'static) -> Res<T> {
+    tokio::spawn(work).await.map_err(|e| anyhow::anyhow!("Connecting stopped unexpectedly: {e}").into())
+}
+
+/// Connects `connect`'s source, then downloads its history (that connection only: others spend nothing).
+async fn connect_and_download(
+    st: &AppState,
+    connect: impl std::future::Future<Output = Result<Uuid, String>> + Send + 'static,
+) -> Res<Result<RunResult, String>> {
+    let run = runner(st);
+    let done = own_task(async move {
+        let id = match connect.await {
+            Ok(id) => id,
+            Err(e) => return Ok(Err(e)),
+        };
+        run.run_only(Trigger::Connect, Some(&[id])).await.map(Ok)
+    })
+    .await?;
+    Ok(done?)
+}
+
 /// Claims a SimpleFIN setup token, then downloads history.
 pub async fn connect_simplefin(State(st): State<AppState>, ctx: Ctx, Form(f): Form<SetupTokenForm>) -> Res {
-    let token = f.setup_token.unwrap_or_default();
-    if let Err(e) = connections::connect_simplefin(&st.db, &st.cfg, st.http.as_ref(), token.trim()).await {
-        return Ok(ctx.redirect_alert("/settings/connections", &e));
-    }
-    let result = runner(&st).run(Trigger::Backfill).await?;
+    let token = f.setup_token.unwrap_or_default().trim().to_string();
+    let s = st.clone();
+    let result = match connect_and_download(&st, async move { connections::connect_simplefin(&s.db, &s.cfg, s.http.as_ref(), &token).await }).await? {
+        Ok(r) => r,
+        Err(e) => return Ok(ctx.redirect_alert("/settings/connections", &e)),
+    };
     let mut notice = format!("SimpleFIN connected. {} found. Check each institution below", pluralize(result.accounts_seen, "account"));
     if let Some(n) = result.note {
         notice = crate::util::sentences(&[notice, n]);
@@ -337,20 +380,21 @@ pub struct BackfillForm {
     scope: Option<String>,
 }
 
-/// Fetches older history now (uses the daily request budget). With `years`, asks for that
-/// much (up to ten) instead of the default year.
+/// Fetches older history now for this connection only (uses its own request budget; other sources
+/// are left alone). With `years`, asks for that much (up to ten) instead of the default year.
 pub async fn backfill(State(st): State<AppState>, ctx: Ctx, Path(id): Path<Uuid>, Form(f): Form<BackfillForm>) -> Res {
     // Asking for more years only makes sense through Plaid (two at most); SimpleFIN has nothing older to give.
     let is_plaid: bool = sqlx::query_scalar("SELECT provider = 'plaid' FROM connections WHERE id = $1").bind(id).fetch_optional(&st.db).await?.unwrap_or(false);
+    // The Plaid card stands for every Plaid link.
+    let ids: Vec<Uuid> = if is_plaid && f.scope.as_deref() == Some("plaid") {
+        sqlx::query_scalar("SELECT id FROM connections WHERE provider = 'plaid' ORDER BY created_at").fetch_all(&st.db).await?
+    } else {
+        vec![id]
+    };
     if let Some(years) = f.years.as_deref().and_then(|y| y.parse::<i64>().ok()).filter(|_| is_plaid) {
         let years = years.clamp(1, PLAID_MAX_YEARS);
         let mut conn = st.db.acquire().await?;
-        let ids: Vec<Uuid> = if f.scope.as_deref() == Some("plaid") {
-            sqlx::query_scalar("SELECT id FROM connections WHERE provider = 'plaid'").fetch_all(&mut *conn).await?
-        } else {
-            vec![id]
-        };
-        for id in ids {
+        for &id in &ids {
             let key = backfill_key(id);
             if let Some(mut b) = settings::get(&mut conn, &key).await?.and_then(|v| serde_json::from_value::<Backfill>(v).ok()) {
                 b.target_days = b.target_days.max(years * 365);
@@ -359,12 +403,28 @@ pub async fn backfill(State(st): State<AppState>, ctx: Ctx, Path(id): Path<Uuid>
             }
         }
     }
-    let result = runner(&st).run(Trigger::Backfill).await?;
-    let mut parts = vec![if result.status == "error" { result.errors.first().cloned().unwrap_or_default() } else { "History download ran".into() }];
-    if let Some(n) = result.note {
-        parts.push(n);
+    let result = runner(&st).run_detached(Trigger::Backfill, Some(ids)).await?;
+    let (alert, text) = backfill_message(&result);
+    Ok(if alert { ctx.redirect_alert("/settings/connections", &text) } else { ctx.redirect_notice("/settings/connections", &text) })
+}
+
+/// What "Download now" says, and whether it's an alert.
+fn backfill_message(r: &RunResult) -> (bool, String) {
+    let busy = r.sources.iter().any(|s| s.status == "busy");
+    let note = r.note.clone().unwrap_or_default();
+    match r.status.as_str() {
+        "skipped" if busy => (false, "History download is already running. It carries on by itself; check back in a minute".into()),
+        "skipped" => (true, crate::util::sentences(&["History download didn't run".to_string(), note])),
+        "error" | "partial" => {
+            let mut parts = r.errors.clone();
+            if r.status == "partial" {
+                parts.insert(0, "History download ran for some connections".into());
+            }
+            parts.push(note);
+            (true, crate::util::sentences(&parts))
+        }
+        _ => (false, crate::util::sentences(&["History download ran".to_string(), note])),
     }
-    Ok(ctx.redirect_notice("/settings/connections", &crate::util::sentences(&parts)))
 }
 
 #[derive(Deserialize, Default)]
@@ -389,18 +449,20 @@ pub struct ExchangeBody {
 pub async fn plaid_exchange(State(st): State<AppState>, ctx: Ctx, Json(b): Json<ExchangeBody>) -> Res {
     let institution: String =
         b.institution.map(|i| i.trim().chars().take(80).collect::<String>()).filter(|i| !i.is_empty()).unwrap_or_else(|| "Plaid institution".into());
-    if let Err(e) = connections::connect_plaid(&st.db, &st.cfg, st.http.as_ref(), b.public_token.as_deref().unwrap_or(""), &institution).await {
-        return Ok(json_error(StatusCode::UNPROCESSABLE_ENTITY, &e));
-    }
-    let result = runner(&st).run(Trigger::Backfill).await?;
+    let (s, public_token, inst) = (st.clone(), b.public_token.unwrap_or_default(), institution.clone());
+    // Only the new link: SimpleFIN and other Plaid links spend nothing.
+    let result = match connect_and_download(&st, async move { connections::connect_plaid(&s.db, &s.cfg, s.http.as_ref(), &public_token, &inst).await }).await? {
+        Ok(r) => r,
+        Err(e) => return Ok(json_error(StatusCode::UNPROCESSABLE_ENTITY, &e)),
+    };
     let msg = format!("{institution} connected. {} found. Check it below", pluralize(result.accounts_seen, "account"));
     Ok(with_flash(Json(json!({ "ok": true, "redirect": "/settings/connections" })).into_response(), &msg, ctx.secure))
 }
 
 pub async fn reconnected(State(st): State<AppState>, ctx: Ctx, Path(id): Path<Uuid>) -> Res {
     connections::mark_reconnected(&st.db, id).await?;
-    // Fetch now, so accounts just added show up right away.
-    let result = runner(&st).run(Trigger::Backfill).await?;
+    // Fetch this link now, so accounts just added show up right away.
+    let result = runner(&st).run_detached(Trigger::Connect, Some(vec![id])).await?;
     let msg = format!("Updated. {} found. Check them below", pluralize(result.accounts_seen, "account"));
     Ok(with_flash(Json(json!({ "ok": true, "redirect": "/settings/connections" })).into_response(), &msg, ctx.secure))
 }
@@ -433,6 +495,10 @@ mod tests {
         assert_eq!(reason(repeated), "Too soon after the last sync (15-minute wait)");
         assert_eq!(reason("2 accounts seen through two sources now count once (see Accounts → hidden)"), "2 accounts seen through two sources now count once (see Accounts → hidden)");
         assert_eq!(reason(""), "");
+        // Newer runs name the source that waited, so a cooling-down SimpleFIN doesn't read as Plaid not syncing.
+        let named = "Used 16 of 16 SimpleFIN requests in the last 24 hours. Try again in 4 hours. Plaid is already up to date. Try again in 1 minute";
+        assert_eq!(reason(named), "SimpleFIN daily limit reached (16 of 16 requests used). Too soon after the last Plaid sync");
+        assert_eq!(reason("SimpleFIN is already up to date. Try again in 9 minutes"), "Too soon after the last SimpleFIN sync");
     }
 
     #[test]

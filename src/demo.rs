@@ -72,6 +72,11 @@ impl Http for DemoBank {
         }
         Ok(res)
     }
+
+    /// The demo's bank is made up, so "Sync now" isn't held to SimpleFIN's request limits.
+    fn pretend(&self) -> bool {
+        true
+    }
 }
 
 pub struct Demo {
@@ -444,6 +449,12 @@ fn locked_page(title: &str, message: &str, api: bool) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_demo_bank_is_not_rationed_like_simplefin() {
+        assert!(DemoBank(chrono_tz::UTC).pretend());
+        assert!(!FakeSimpleFin::new(NaiveDate::from_ymd_opt(2026, 12, 1).unwrap(), 10, chrono_tz::UTC).pretend(), "tests of the limits use the plain fake");
+    }
 
     #[test]
     fn demo_data_is_the_same_all_week() {

@@ -110,10 +110,12 @@ export interface Overview {
   uncategorized: number
   last_sync: string | null
   last_sync_label: string
+  /** A sync or history download is going right now (from any tab, device or the daily job). */
+  sync_running?: boolean
 }
 
 /** What the sidebar shows (GET /api/v1/sidebar; also a subset of Overview). */
-export type SidebarData = Pick<Overview, "accounts" | "uncategorized" | "last_sync_label">
+export type SidebarData = Pick<Overview, "accounts" | "uncategorized" | "last_sync_label" | "sync_running">
 
 /**
  * The last data loaded in this browser tab, so a page can draw at once and refresh after.
@@ -178,22 +180,24 @@ async function get<T>(path: string): Promise<T> {
 // A double-click sends the same thing twice before the first answers; send it once.
 const sending = new Map<string, Promise<unknown>>()
 
-function post<T>(path: string, form: [string, string][]): Promise<T> {
+function post<T>(path: string, form: [string, string][], keepalive = false): Promise<T> {
   const key = `${path}?${new URLSearchParams(form)}`
   let p = sending.get(key) as Promise<T> | undefined
   if (!p) {
-    p = send<T>(path, form).finally(() => sending.delete(key))
+    p = send<T>(path, form, keepalive).finally(() => sending.delete(key))
     sending.set(key, p)
   }
   return p
 }
 
-async function send<T>(path: string, form: [string, string][]): Promise<T> {
+async function send<T>(path: string, form: [string, string][], keepalive = false): Promise<T> {
   const res = await fetch(path, {
     method: "POST",
     headers: { Accept: "application/json", "Content-Type": "application/x-www-form-urlencoded" },
     credentials: "same-origin",
     body: new URLSearchParams(form),
+    // Outlives the page: a reload or a closed tab doesn't hang up on the server mid-request.
+    ...(keepalive ? { keepalive: true } : {}),
   })
   const body = await res.json().catch(() => ({}))
   if (!res.ok) throw new Error(body.error ?? `${res.status} ${res.statusText}`)
@@ -502,7 +506,8 @@ export const api = {
     const q = new URLSearchParams(Object.entries(params).filter((e): e is [string, string] => !!e[1]))
     return get<TxnPage>(`/api/v1/transactions?${q}`)
   },
-  sync: () => post<{ status: string; message: string }>("/sync", []),
+  // keepalive: leaving the page mid-sync doesn't cut the sync off.
+  sync: () => post<{ status: string; message: string }>("/sync", [], true),
   /** always: also make a rule so future transactions from this payee get the category. */
   setCategory: (id: string, categoryId: number, always = false) =>
     post<Msg>(`/transactions/${id}/category`, pairs({ category_id: categoryId, always: always ? "1" : undefined })),

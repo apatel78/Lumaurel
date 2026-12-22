@@ -23,8 +23,13 @@
 //! The copy with more data (holdings, then transactions, then the older one) is
 //! kept. The other gets `duplicate_of` and is hidden; the database refuses to
 //! show a duplicate (see migration 0006), so it can't come back into a total.
+//!
+//! Which copy counts is settled once (or by you, with "count this copy instead");
+//! rather than flipping later, `merge` pools the hidden copy's data into it:
+//! transactions only it has, balance history, cost basis, and (read side, in
+//! `investments::report::holdings`) its holdings when the counted copy has none.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, NaiveDate, Utc};
 use regex::Regex;
@@ -32,6 +37,7 @@ use sqlx::PgConnection;
 use std::sync::LazyLock;
 use uuid::Uuid;
 
+use super::txn_ingest::PENDING_MATCH_DAYS;
 use crate::models::group_of;
 
 #[derive(Debug, Clone, Default)]
@@ -464,71 +470,407 @@ pub async fn link(db: &mut PgConnection) -> sqlx::Result<u64> {
     Ok(n)
 }
 
-/// Gives each counted account the transactions and daily balances its duplicates have and it lacks
-/// (balances only for days up to its own latest, so today's figure always comes from the copy that counts),
-/// so it holds the most history either source knows. Safe to repeat: a copied row is dropped again
-/// once the counted account's own source delivers it, and nothing the account already has is touched.
-pub async fn merge(db: &mut PgConnection) -> sqlx::Result<()> {
-    let pairs: Vec<(Uuid, Uuid)> = sqlx::query_as("SELECT id, duplicate_of FROM accounts WHERE duplicate_of IS NOT NULL").fetch_all(&mut *db).await?;
-    for (dup, kept) in pairs {
-        // Rows copied earlier that the account's own source has since delivered.
-        sqlx::query(
-            "DELETE FROM transactions m WHERE m.account_id = $2 AND m.merged_from = $1 AND
-               (SELECT count(*) FROM transactions n WHERE n.account_id = $2 AND n.merged_from IS NULL AND n.posted_date = m.posted_date AND n.amount_cents = m.amount_cents)
-               >= (SELECT count(*) FROM transactions d WHERE d.account_id = $1 AND d.merged_from IS NULL AND d.posted_date = m.posted_date AND d.amount_cents = m.amount_cents)",
-        )
-        .bind(dup)
-        .bind(kept)
-        .execute(&mut *db)
-        .await?;
-        sqlx::query(
+/// Days apart two providers may date the same settled transaction (one uses the day it was made, the other the day it cleared).
+pub const SAME_TXN_DAYS: i64 = 3;
+
+/// A transaction as the cross-source matcher sees it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TxnRow {
+    pub id: Uuid,
+    pub date: NaiveDate,
+    pub amount: i64,
+    pub pending: bool,
+}
+
+/// Pairs each of `a`'s transactions with the same one in `b`: the same amount, at most 3 days apart (5 when either
+/// is still pending, since a pending charge carries the day it was made), closest first, each used once.
+/// Descriptions aren't compared: two providers word the same charge differently.
+pub fn same_transactions(a: &[TxnRow], b: &[TxnRow]) -> HashMap<Uuid, Uuid> {
+    let mut by_amount: HashMap<i64, Vec<usize>> = HashMap::new();
+    for (j, r) in b.iter().enumerate() {
+        by_amount.entry(r.amount).or_default().push(j);
+    }
+    let mut pairs = vec![];
+    for (i, x) in a.iter().enumerate() {
+        for &j in by_amount.get(&x.amount).map(Vec::as_slice).unwrap_or(&[]) {
+            let y = &b[j];
+            let gap = (x.date - y.date).num_days().abs();
+            let limit = if x.pending || y.pending { PENDING_MATCH_DAYS } else { SAME_TXN_DAYS };
+            if gap <= limit {
+                // Closest first; between equally close ones, the one in the same state (both settled, say).
+                pairs.push((gap, x.pending != y.pending, i, j));
+            }
+        }
+    }
+    pairs.sort_unstable();
+    let (mut used_a, mut used_b) = (vec![false; a.len()], vec![false; b.len()]);
+    let mut out = HashMap::new();
+    for (_, _, i, j) in pairs {
+        if !used_a[i] && !used_b[j] {
+            used_a[i] = true;
+            used_b[j] = true;
+            out.insert(a[i].id, b[j].id);
+        }
+    }
+    out
+}
+
+/// A position on an account's latest day, as the cost-basis lender sees it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Position {
+    pub security_id: i64,
+    pub cash: bool,
+    pub quantity: f64,
+    pub value: i64,
+}
+
+fn close(x: f64, y: f64, share: f64) -> bool {
+    (x - y).abs() <= (x.abs().max(y.abs()) * share).max(1e-6)
+}
+
+/// Pairs the counted copy's positions with the duplicate's (security ids, counted copy's first) when they're one
+/// holding: the same security with share counts within 1%; or, for a security the two sources identify differently
+/// (a ticker from one, a CUSIP or only a name from the other), the only position on each side with that exact share
+/// count and about the same value. Cash is left out (its cost is its value).
+pub fn same_positions(kept: &[Position], dup: &[Position]) -> Vec<(i64, i64)> {
+    let mut out = vec![];
+    let (mut used_k, mut used_d) = (vec![false; kept.len()], vec![false; dup.len()]);
+    for (i, k) in kept.iter().enumerate() {
+        if let Some(j) = dup.iter().position(|d| d.security_id == k.security_id) {
+            // The same security either way; a different share count means the positions differ, not that it's another one.
+            used_k[i] = true;
+            used_d[j] = true;
+            if !k.cash && close(k.quantity, dup[j].quantity, 0.01) {
+                out.push((k.security_id, dup[j].security_id));
+            }
+        }
+    }
+    let alike = |k: &Position, d: &Position| {
+        !k.cash && !d.cash && k.quantity.abs() > 1e-6 && close(k.quantity, d.quantity, 0.0001) && close(k.value as f64, d.value as f64, 0.05)
+    };
+    for (i, k) in kept.iter().enumerate() {
+        if used_k[i] {
+            continue;
+        }
+        let ms: Vec<usize> = (0..dup.len()).filter(|&j| !used_d[j] && alike(k, &dup[j])).collect();
+        if let [j] = ms[..]
+            && kept.iter().enumerate().filter(|(i2, k2)| !used_k[*i2] && alike(k2, &dup[j])).count() == 1
+        {
+            used_k[i] = true;
+            used_d[j] = true;
+            out.push((k.security_id, dup[j].security_id));
+        }
+    }
+    out
+}
+
+/// A transaction you changed: a category or kind you chose, a note, a name, a trip or splits.
+const EDITED: &str = "(t.category_locked OR t.kind_locked OR t.note IS NOT NULL OR t.display_name IS NOT NULL OR t.trip_id IS NOT NULL
+    OR EXISTS (SELECT 1 FROM transaction_splits s WHERE s.transaction_id = t.id))";
+
+/// Gives `to` what you set on `from` (category, kind, note, name, trip, splits) wherever `to` has nothing of its own.
+async fn carry_edits(db: &mut PgConnection, from: Uuid, to: Uuid) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE transactions t SET
+           category_id = CASE WHEN f.category_locked AND NOT t.category_locked THEN f.category_id ELSE t.category_id END,
+           category_locked = t.category_locked OR f.category_locked,
+           kind = CASE WHEN f.kind_locked AND NOT t.kind_locked THEN f.kind ELSE t.kind END,
+           kind_locked = t.kind_locked OR f.kind_locked,
+           note = coalesce(t.note, f.note), display_name = coalesce(t.display_name, f.display_name), trip_id = coalesce(t.trip_id, f.trip_id),
+           updated_at = now()
+         FROM transactions f WHERE f.id = $1 AND t.id = $2",
+    )
+    .bind(from)
+    .bind(to)
+    .execute(&mut *db)
+    .await?;
+    // Splits only fit a transaction of the same amount.
+    sqlx::query(
+        "INSERT INTO transaction_splits (transaction_id, amount_cents, category_id, note, position)
+         SELECT $2, s.amount_cents, s.category_id, s.note, s.position FROM transaction_splits s
+         WHERE s.transaction_id = $1 AND NOT EXISTS (SELECT 1 FROM transaction_splits x WHERE x.transaction_id = $2)
+           AND (SELECT amount_cents FROM transactions WHERE id = $1) = (SELECT amount_cents FROM transactions WHERE id = $2)",
+    )
+    .bind(from)
+    .bind(to)
+    .execute(&mut *db)
+    .await?;
+    Ok(())
+}
+
+/// The id of the transaction a copy was made from.
+fn origin(source_txn_id: &str) -> Option<Uuid> {
+    source_txn_id.strip_prefix("merged:").and_then(|s| Uuid::parse_str(s).ok())
+}
+
+type Loaded = (Uuid, NaiveDate, i64, bool, bool);
+
+/// An account's transactions, oldest first, and which of them you changed: only its own (`native_only`), or all but
+/// the copies from `not_from`.
+async fn load_txns(db: &mut PgConnection, account: Uuid, not_from: Option<Uuid>, native_only: bool) -> sqlx::Result<(Vec<TxnRow>, HashSet<Uuid>)> {
+    let rows: Vec<Loaded> = sqlx::query_as(&format!(
+        "SELECT t.id, t.posted_date, t.amount_cents, t.pending, {EDITED} FROM transactions t
+         WHERE t.account_id = $1 AND ($2::uuid IS NULL OR t.merged_from IS DISTINCT FROM $2) AND (NOT $3 OR t.merged_from IS NULL)
+         ORDER BY t.posted_date, t.id"
+    ))
+    .bind(account)
+    .bind(not_from)
+    .bind(native_only)
+    .fetch_all(&mut *db)
+    .await?;
+    let edited = rows.iter().filter(|r| r.4).map(|r| r.0).collect();
+    Ok((rows.into_iter().map(|(id, date, amount, pending, _)| TxnRow { id, date, amount, pending }).collect(), edited))
+}
+
+/// The counted account gets a copy of each transaction only its duplicate has; one both have counts once.
+async fn pool_transactions(db: &mut PgConnection, dup: Uuid, kept: Uuid) -> sqlx::Result<()> {
+    // Copies follow the row they came from (a pending charge that posted, a reworded description).
+    sqlx::query(
+        "UPDATE transactions m SET posted_date = d.posted_date, transacted_date = d.transacted_date, description_raw = d.description_raw,
+           payee_raw = d.payee_raw, payee_normalized = d.payee_normalized, memo = d.memo, pending = d.pending, updated_at = now()
+         FROM transactions d
+         WHERE m.account_id = $2 AND m.merged_from = $1 AND d.account_id = $1 AND m.source_txn_id = 'merged:' || d.id AND d.amount_cents = m.amount_cents
+           AND (m.posted_date, m.transacted_date, m.description_raw, m.payee_raw, m.memo, m.pending)
+               IS DISTINCT FROM (d.posted_date, d.transacted_date, d.description_raw, d.payee_raw, d.memo, d.pending)",
+    )
+    .bind(dup)
+    .bind(kept)
+    .execute(&mut *db)
+    .await?;
+    let (theirs, theirs_edited) = load_txns(db, dup, None, true).await?;
+    // Everything the counted account has that didn't come from this duplicate (its own, and copies from a third source).
+    let (ours, ours_edited) = load_txns(db, kept, Some(dup), false).await?;
+    let matched = same_transactions(&theirs, &ours);
+    // What you set on the hidden copy (before the two were linked, or while it was the one counted) carries over.
+    for (d, k) in &matched {
+        if theirs_edited.contains(d) && !ours_edited.contains(k) {
+            carry_edits(db, *d, *k).await?;
+        }
+    }
+    let amount: HashMap<Uuid, i64> = theirs.iter().map(|r| (r.id, r.amount)).collect();
+    let wanted: HashSet<Uuid> = theirs.iter().map(|r| r.id).filter(|id| !matched.contains_key(id)).collect();
+    let copies: Vec<(Uuid, String, NaiveDate, i64, bool)> = sqlx::query_as(&format!(
+        "SELECT t.id, t.source_txn_id, t.posted_date, t.amount_cents, {EDITED} FROM transactions t WHERE t.account_id = $1 AND t.merged_from = $2 ORDER BY t.created_at, t.id"
+    ))
+    .bind(kept)
+    .bind(dup)
+    .fetch_all(&mut *db)
+    .await?;
+    let mut have = HashSet::new();
+    let mut stale = vec![];
+    for c in copies {
+        match origin(&c.1) {
+            Some(o) if wanted.contains(&o) && amount.get(&o) == Some(&c.3) && have.insert(o) => {}
+            o => stale.push((c.0, o, c.2, c.3, c.4)),
+        }
+    }
+    let add: Vec<Uuid> = wanted.difference(&have).copied().collect();
+    if !add.is_empty() {
+        let new: Vec<Uuid> = sqlx::query_scalar(
             "INSERT INTO transactions (account_id, source_txn_id, posted_date, transacted_date, amount_cents, description_raw, payee_raw, payee_normalized,
-                                       memo, pending, category_id, kind, note, source, merged_from)
+                                       memo, pending, category_id, category_locked, kind, kind_locked, note, display_name, trip_id, source, merged_from)
              SELECT $2, 'merged:' || d.id, d.posted_date, d.transacted_date, d.amount_cents, d.description_raw, d.payee_raw, d.payee_normalized,
-                    d.memo, d.pending, d.category_id, d.kind, d.note, d.source, $1
-             FROM (SELECT t.*, row_number() OVER (PARTITION BY posted_date, amount_cents ORDER BY created_at, id) AS rn
-                   FROM transactions t WHERE t.account_id = $1 AND t.merged_from IS NULL) d
-             WHERE d.rn > (SELECT count(*) FROM transactions k WHERE k.account_id = $2 AND k.posted_date = d.posted_date AND k.amount_cents = d.amount_cents)
-             ON CONFLICT DO NOTHING",
+                    d.memo, d.pending, d.category_id, d.category_locked, d.kind, d.kind_locked, d.note, d.display_name, d.trip_id, d.source, $1
+             FROM transactions d WHERE d.account_id = $1 AND d.id = ANY($3)
+             ON CONFLICT DO NOTHING RETURNING id",
         )
         .bind(dup)
         .bind(kept)
-        .execute(&mut *db)
+        .bind(&add)
+        .fetch_all(&mut *db)
         .await?;
         sqlx::query(
-            "DELETE FROM balance_snapshots m WHERE m.account_id = $2 AND m.merged_from = $1 AND
-               (EXISTS (SELECT 1 FROM balance_snapshots n WHERE n.account_id = $2 AND n.merged_from IS NULL AND n.as_of_date = m.as_of_date)
-                OR m.as_of_date > coalesce((SELECT max(as_of_date) FROM balance_snapshots n WHERE n.account_id = $2 AND n.merged_from IS NULL), '-infinity'))",
+            "INSERT INTO transaction_splits (transaction_id, amount_cents, category_id, note, position)
+             SELECT m.id, s.amount_cents, s.category_id, s.note, s.position
+             FROM transactions m JOIN transactions d ON m.source_txn_id = 'merged:' || d.id AND d.account_id = $1
+             JOIN transaction_splits s ON s.transaction_id = d.id WHERE m.id = ANY($2)",
         )
         .bind(dup)
-        .bind(kept)
+        .bind(&new)
         .execute(&mut *db)
         .await?;
+    }
+    if stale.is_empty() {
+        return Ok(());
+    }
+    // A copy that's no longer needed: the counted account's own source now has it, or the duplicate's row changed or went.
+    // What you set on it moves to the row that took its place, so nothing you did is lost.
+    let gone: HashSet<Uuid> = stale.iter().map(|d| d.0).collect();
+    let (now_rows, mut now_edited) = load_txns(db, kept, None, false).await?;
+    for (id, from, date, amt, edited) in stale {
+        if edited {
+            let near = || {
+                now_rows
+                    .iter()
+                    .filter(|r| !gone.contains(&r.id) && !now_edited.contains(&r.id) && r.amount == amt && (r.date - date).num_days().abs() <= PENDING_MATCH_DAYS)
+                    .min_by_key(|r| (r.date - date).num_days().abs())
+                    .map(|r| r.id)
+            };
+            let next = from.and_then(|o| matched.get(&o).copied()).or_else(near);
+            super::txn_ingest::archive(&mut *db, id, if next.is_some() { "replaced_by_posted" } else { "voided_by_provider" }, None).await?;
+            if let Some(n) = next {
+                carry_edits(db, id, n).await?;
+                now_edited.insert(n);
+            }
+        }
+        sqlx::query("DELETE FROM transactions WHERE id = $1").bind(id).execute(&mut *db).await?;
+    }
+    Ok(())
+}
+
+/// Daily balances the counted account lacks, from its duplicate. Only for days up to its own latest, so today's figure is
+/// the counted copy's; unless the counted copy stopped syncing (its connection removed, or not seen by its source for a
+/// week while the duplicate still is), and then the duplicate's newer days carry it on.
+async fn pool_balances(db: &mut PgConnection, dup: Uuid, kept: Uuid, kept_stopped: bool) -> sqlx::Result<()> {
+    const CAP: &str = "CASE WHEN $3 THEN 'infinity'::date
+        ELSE coalesce((SELECT max(n.as_of_date) FROM balance_snapshots n WHERE n.account_id = $2 AND n.merged_from IS NULL), '-infinity'::date) END";
+    sqlx::query(&format!(
+        "DELETE FROM balance_snapshots m WHERE m.account_id = $2 AND m.merged_from = $1 AND (m.as_of_date > {CAP}
+           OR NOT EXISTS (SELECT 1 FROM balance_snapshots d WHERE d.account_id = $1 AND d.merged_from IS NULL AND d.as_of_date = m.as_of_date))"
+    ))
+    .bind(dup)
+    .bind(kept)
+    .bind(kept_stopped)
+    .execute(&mut *db)
+    .await?;
+    sqlx::query(&format!(
+        "INSERT INTO balance_snapshots (account_id, as_of_date, balance_cents, available_cents, source, merged_from)
+         SELECT $2, d.as_of_date, d.balance_cents, d.available_cents, 'merged:' || d.source, $1
+         FROM balance_snapshots d WHERE d.account_id = $1 AND d.merged_from IS NULL AND d.as_of_date <= {CAP}
+         ON CONFLICT (account_id, as_of_date) DO UPDATE SET balance_cents = excluded.balance_cents, available_cents = excluded.available_cents,
+           source = excluded.source, recorded_at = now()
+         -- Only a copy from this duplicate follows it; the account's own days and other copies are left alone.
+         WHERE balance_snapshots.merged_from = excluded.merged_from
+           AND (balance_snapshots.balance_cents, balance_snapshots.available_cents, balance_snapshots.source)
+               IS DISTINCT FROM (excluded.balance_cents, excluded.available_cents, excluded.source)"
+    ))
+    .bind(dup)
+    .bind(kept)
+    .bind(kept_stopped)
+    .execute(&mut *db)
+    .await?;
+    Ok(())
+}
+
+async fn latest_positions(db: &mut PgConnection, account: Uuid) -> sqlx::Result<(Vec<Position>, HashMap<i64, (f64, Option<i64>)>)> {
+    let rows: Vec<(i64, bool, f64, i64, Option<i64>)> = sqlx::query_as(
+        "SELECT h.security_id, s.security_type = 'cash' OR coalesce(s.symbol, '') LIKE 'CUR:%', h.quantity::float8, h.market_value_cents, h.cost_basis_cents
+         FROM holding_snapshots h JOIN securities s ON s.id = h.security_id
+         WHERE h.account_id = $1 AND h.as_of_date = (SELECT max(as_of_date) FROM holding_snapshots WHERE account_id = $1)",
+    )
+    .bind(account)
+    .fetch_all(&mut *db)
+    .await?;
+    let info = rows.iter().map(|r| (r.0, (r.2, r.4))).collect();
+    Ok((rows.into_iter().map(|(security_id, cash, quantity, value, _)| Position { security_id, cash, quantity, value }).collect(), info))
+}
+
+/// Cost basis one source leaves out (SimpleFIN for Fidelity) and the other has (Plaid): the counted copy borrows it for the
+/// same position on its latest day, scaled to its own share count. Re-checked every time, so a position that changed
+/// stops borrowing a figure that no longer fits.
+async fn lend_cost_basis(db: &mut PgConnection, dup: Uuid, kept: Uuid) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE holding_snapshots SET cost_basis_cents = NULL, cost_basis_from = NULL
+         WHERE account_id = $2 AND cost_basis_from = $1 AND as_of_date = (SELECT max(as_of_date) FROM holding_snapshots WHERE account_id = $2)",
+    )
+    .bind(dup)
+    .bind(kept)
+    .execute(&mut *db)
+    .await?;
+    let (ours, our_info) = latest_positions(db, kept).await?;
+    if ours.is_empty() {
+        return Ok(());
+    }
+    let (theirs, their_info) = latest_positions(db, dup).await?;
+    for (k, d) in same_positions(&ours, &theirs) {
+        let (Some(&(qk, None)), Some(&(qd, Some(cost)))) = (our_info.get(&k), their_info.get(&d)) else { continue };
+        if cost <= 0 || qd == 0.0 {
+            continue;
+        }
+        let lent = if qk == qd { cost } else { (cost as f64 * qk / qd).round() as i64 };
         sqlx::query(
-            "INSERT INTO balance_snapshots (account_id, as_of_date, balance_cents, available_cents, source, merged_from)
-             SELECT $2, d.as_of_date, d.balance_cents, d.available_cents, d.source, $1
-             FROM balance_snapshots d WHERE d.account_id = $1 AND d.merged_from IS NULL
-               AND d.as_of_date <= coalesce((SELECT max(as_of_date) FROM balance_snapshots n WHERE n.account_id = $2 AND n.merged_from IS NULL), '-infinity')
-             ON CONFLICT DO NOTHING",
+            "UPDATE holding_snapshots SET cost_basis_cents = $4, cost_basis_from = $1
+             WHERE account_id = $2 AND security_id = $3 AND cost_basis_cents IS NULL
+               AND as_of_date = (SELECT max(as_of_date) FROM holding_snapshots WHERE account_id = $2)",
         )
         .bind(dup)
         .bind(kept)
+        .bind(k)
+        .bind(lent)
         .execute(&mut *db)
         .await?;
     }
     Ok(())
 }
 
-/// Takes back out everything `merge` copied between these two accounts (both directions).
-async fn unmerge(db: &mut PgConnection, a: Uuid, b: Uuid) -> sqlx::Result<()> {
-    for table in ["transactions", "balance_snapshots"] {
-        sqlx::query(&format!("DELETE FROM {table} WHERE (account_id = $1 AND merged_from = $2) OR (account_id = $2 AND merged_from = $1)"))
-            .bind(a)
-            .bind(b)
-            .execute(&mut *db)
-            .await?;
+/// Pools each counted account with its duplicates so it shows the most either source knows: transactions only a duplicate
+/// has (one both have counts once), daily balances it lacks, and cost basis it's missing. Safe to repeat: copies that are no
+/// longer right (the counted account's own source delivered the row, the duplicate's row changed, or the two were unlinked)
+/// are taken back out, with what you set on them kept.
+pub async fn merge(db: &mut PgConnection) -> sqlx::Result<()> {
+    // A copied day the account's own source (or you, or a file) has since written is the account's own.
+    sqlx::query("UPDATE balance_snapshots SET merged_from = NULL WHERE merged_from IS NOT NULL AND source NOT LIKE 'merged:%'").execute(&mut *db).await?;
+    // Copies between accounts no longer linked (separated, swapped, relinked elsewhere, the lender deleted) go back.
+    let orphans: Vec<(Uuid, Uuid)> = sqlx::query_as(
+        "SELECT x.account_id, x.from_id FROM (
+           SELECT account_id, merged_from AS from_id FROM transactions WHERE merged_from IS NOT NULL
+           UNION SELECT account_id, merged_from FROM balance_snapshots WHERE merged_from IS NOT NULL
+           UNION SELECT account_id, cost_basis_from FROM holding_snapshots WHERE cost_basis_from IS NOT NULL) x
+         WHERE NOT EXISTS (SELECT 1 FROM accounts d WHERE d.id = x.from_id AND d.duplicate_of = x.account_id)",
+    )
+    .fetch_all(&mut *db)
+    .await?;
+    for (account, from) in orphans {
+        take_back(&mut *db, account, from).await?;
+    }
+    let pairs: Vec<(Uuid, Uuid, bool)> = sqlx::query_as(
+        "SELECT d.id, k.id, NOT k.is_manual AND (k.connection_id IS NULL OR coalesce(k.last_seen_at < d.last_seen_at - interval '7 days', false))
+         FROM accounts d JOIN accounts k ON k.id = d.duplicate_of ORDER BY d.created_at, d.id",
+    )
+    .fetch_all(&mut *db)
+    .await?;
+    for (dup, kept, kept_stopped) in pairs {
+        pool_transactions(&mut *db, dup, kept).await?;
+        pool_balances(&mut *db, dup, kept, kept_stopped).await?;
+        lend_cost_basis(&mut *db, dup, kept).await?;
     }
     Ok(())
+}
+
+/// Takes out of `account` everything pooled into it from `from`. What you set on a copied transaction goes back to
+/// the one it was copied from (or to the archive, if that's gone).
+async fn take_back(db: &mut PgConnection, account: Uuid, from: Uuid) -> sqlx::Result<()> {
+    let edited: Vec<(Uuid, String)> = sqlx::query_as(&format!(
+        "SELECT t.id, t.source_txn_id FROM transactions t WHERE t.account_id = $1 AND t.merged_from = $2 AND {EDITED}"
+    ))
+    .bind(account)
+    .bind(from)
+    .fetch_all(&mut *db)
+    .await?;
+    for (id, source_txn_id) in edited {
+        let back: Option<Uuid> = match origin(&source_txn_id) {
+            Some(o) => sqlx::query_scalar("SELECT id FROM transactions WHERE id = $1 AND account_id = $2").bind(o).bind(from).fetch_optional(&mut *db).await?,
+            None => None,
+        };
+        match back {
+            Some(o) => carry_edits(db, id, o).await?,
+            None => super::txn_ingest::archive(&mut *db, id, "voided_by_provider", None).await?,
+        }
+    }
+    sqlx::query("DELETE FROM transactions WHERE account_id = $1 AND merged_from = $2").bind(account).bind(from).execute(&mut *db).await?;
+    sqlx::query("DELETE FROM balance_snapshots WHERE account_id = $1 AND merged_from = $2").bind(account).bind(from).execute(&mut *db).await?;
+    sqlx::query("UPDATE holding_snapshots SET cost_basis_cents = NULL, cost_basis_from = NULL WHERE account_id = $1 AND cost_basis_from = $2")
+        .bind(account)
+        .bind(from)
+        .execute(&mut *db)
+        .await?;
+    Ok(())
+}
+
+/// Takes back out everything pooled between these two accounts (both directions).
+async fn unmerge(db: &mut PgConnection, a: Uuid, b: Uuid) -> sqlx::Result<()> {
+    take_back(&mut *db, a, b).await?;
+    take_back(db, b, a).await
 }
 
 /// Makes `id` (now a duplicate) the copy that counts, and its current kept copy the duplicate.

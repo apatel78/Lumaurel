@@ -332,7 +332,7 @@ async fn syncing_too_soon_says_so_once_however_many_logins(db: PgPool) {
     let fake = Arc::new(FakeSimpleFin::new(a.state.cfg.today(), 30, a.state.cfg.tz));
     let r = Runner::new(a.state.db.clone(), a.state.cfg.clone(), fake).run(Trigger::Manual).await.unwrap();
     assert_eq!(r.status, "skipped");
-    assert_eq!(r.note.as_deref(), Some("Already up to date. Try again in 15 minutes"));
+    assert_eq!(r.note.as_deref(), Some("SimpleFIN is already up to date. Try again in 15 minutes"));
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -355,7 +355,7 @@ async fn a_login_out_of_requests_gives_one_message_with_the_real_wait(db: PgPool
     let r = Runner::new(a.state.db.clone(), a.state.cfg.clone(), fake).run(Trigger::Manual).await.unwrap();
     // It says when the daily limit is over (4 hours from now), not when the second login's
     // 15 minutes are up.
-    assert_eq!(r.note.as_deref(), Some("Used 16 of 16 requests in the last 24 hours. Try again in 4 hours"));
+    assert_eq!(r.note.as_deref(), Some("Used 16 of 16 SimpleFIN requests in the last 24 hours. Try again in 4 hours"));
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -2575,6 +2575,15 @@ async fn finished_plaid_history_can_be_extended_to_two_years_and_simplefin_gets_
 
     let id: Uuid = sqlx::query_scalar("INSERT INTO connections (provider, label, secret_encrypted) VALUES ('plaid', 'Test bank', 'x') RETURNING id").fetch_one(&a.state.db).await.unwrap();
     sqlx::query("INSERT INTO app_settings (key, value) VALUES ($1, $2)").bind(format!("backfill:{id}")).bind(&saved).execute(&a.state.db).await.unwrap();
+    // The bank sent everything that was asked for (a year back), so more could be there.
+    sqlx::query(
+        "WITH acc AS (INSERT INTO accounts (connection_id, institution, source_name, account_type, source_account_id) VALUES ($1, 'Test bank', 'Checking', 'checking', 'tb-1') RETURNING id)
+         INSERT INTO transactions (account_id, source_txn_id, posted_date, amount_cents, description_raw, kind, source) SELECT id, 'old', current_date - 395, -100, 'x', 'expense', 'plaid' FROM acc",
+    )
+    .bind(id)
+    .execute(&a.state.db)
+    .await
+    .unwrap();
     let page = a.get("/settings/connections").await.body;
     assert!(page.contains("Load 2 years"), "Plaid can go to two years");
     // Even a bigger ask is capped at two years.
@@ -2862,4 +2871,25 @@ async fn a_later_successful_download_clears_an_old_could_not_reach_error(db: PgP
     let page = a.get("/settings/connections").await.body;
     assert!(!page.contains("Could not reach SimpleFIN: timed out"), "the old error is gone once the provider answered");
     assert!(page.contains("Something to keep"), "other notes stay");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_duplicate_lends_the_counted_copy_its_cost_basis(db: PgPool) {
+    let a = signed_in_with_bank(db).await;
+    let keep = manual_account(&a, "brokerage", "Fidelity from SimpleFIN").await;
+    let dup = manual_account(&a, "brokerage", "Fidelity from Plaid").await;
+    let sec: i64 = sqlx::query_scalar("INSERT INTO securities (source_key, symbol, name, security_type) VALUES ('t1', 'ZZTEST', 'Test fund', 'etf') RETURNING id").fetch_one(&a.state.db).await.unwrap();
+    let other: i64 = sqlx::query_scalar("INSERT INTO securities (source_key, symbol, name, security_type) VALUES ('t2', 'YYTEST', 'Other fund', 'etf') RETURNING id").fetch_one(&a.state.db).await.unwrap();
+    let day = a.state.cfg.today();
+    for (acct, security, qty, cost) in [(keep, sec, 10, None), (keep, other, 5, None), (dup, sec, 10, Some(150_000i64)), (dup, other, 50, Some(99_000))] {
+        sqlx::query("INSERT INTO holding_snapshots (account_id, security_id, as_of_date, quantity, market_value_cents, cost_basis_cents, source) VALUES ($1, $2, $3, $4, 200000, $5, 'test')")
+            .bind(acct).bind(security).bind(day).bind(qty).bind(cost).execute(&a.state.db).await.unwrap();
+    }
+    assert_eq!(a.post_api("/accounts/duplicate/add", &[("keep", keep.to_string()), ("duplicate", dup.to_string())]).await.status, StatusCode::OK);
+    let cost = |security: i64| {
+        let db = a.state.db.clone();
+        async move { sqlx::query_scalar::<_, Option<i64>>("SELECT cost_basis_cents FROM holding_snapshots WHERE security_id = $1 AND account_id = $2").bind(security).bind(keep).fetch_one(&db).await.unwrap() }
+    };
+    assert_eq!(cost(sec).await, Some(150_000), "same position and share count: the cost comes across");
+    assert_eq!(cost(other).await, None, "a different share count is not the same position");
 }

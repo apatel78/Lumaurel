@@ -431,7 +431,12 @@ impl Provider for Plaid {
                     ));
                 }
                 if e.code == "RATE_LIMIT_EXCEEDED" {
-                    return Err(ProviderError::with_status(e.message, ErrorKind::RateLimit, 429));
+                    // Plaid's own text ("rate limit exceeded for attempts to access this item…") says nothing about what happens next.
+                    return Err(ProviderError::with_status(
+                        format!("Plaid ({}) asked us to slow down (too many requests); this link pauses for a day", self.item.institution),
+                        ErrorKind::RateLimit,
+                        429,
+                    ));
                 }
                 Err(ProviderError::with_status(format!("Plaid ({}): {}", self.item.institution, e.message), ErrorKind::InvalidResponse, e.status))
             }

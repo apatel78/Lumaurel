@@ -6,6 +6,7 @@ import { Sidebar } from "./components/Sidebar"
 import { Transactions } from "./components/Transactions"
 import { addMonths, isDemo, monthKey, setDemo } from "./format"
 import { lockDemoIfAsked, mayLeaveDemo, syncLockedDemo } from "./demo"
+import { toastMs, useSync } from "./syncStatus"
 import { RecurringPage } from "./pages/Recurring"
 import { RulesPage } from "./pages/Rules"
 import { TripPage, TripsPage } from "./pages/Trips"
@@ -41,7 +42,6 @@ export default function App() {
   const [version, setVersion] = useState(0)
   const [query, setQuery] = useState("")
   const [debounced, setDebounced] = useState("")
-  const [syncing, setSyncing] = useState(false)
   const [toast, setToast] = useState<string | null>(null)
   const [demo, setDemoState] = useState(isDemo)
   const search = useRef<HTMLInputElement>(null)
@@ -129,7 +129,7 @@ export default function App() {
 
   useEffect(() => {
     if (!toast) return
-    const t = setTimeout(() => setToast(null), 4000)
+    const t = setTimeout(() => setToast(null), toastMs(toast))
     return () => clearTimeout(t)
   }, [toast])
 
@@ -167,17 +167,8 @@ export default function App() {
     [refresh],
   )
 
-  const sync = async () => {
-    setSyncing(true)
-    try {
-      const r = await api.sync()
-      refresh(r.message)
-    } catch (e) {
-      setToast((e as Error).message)
-    } finally {
-      setSyncing(false)
-    }
-  }
+  // Here, in another tab, or before a reload: when it's over, show what it found.
+  const { syncing, sync } = useSync({ running: data?.sync_running, onDone: (message) => refresh(message) })
 
   if (error && !data) {
     return (

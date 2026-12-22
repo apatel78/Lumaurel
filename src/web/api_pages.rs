@@ -464,7 +464,9 @@ pub async fn account(State(st): State<AppState>, ctx: Ctx, Path(id): Path<Uuid>,
     // (up to a year back): each day's balance is the first known one with the later transactions taken back off.
     let mut raw = rows;
     let mut estimated_until: Option<NaiveDate> = None;
-    if let Some(&(first_day, first_balance)) = raw.first() {
+    // Not for investment accounts: buying something there only moves money between cash and the holding, so the
+    // transactions say nothing about the total.
+    if let Some(&(first_day, first_balance)) = raw.first().filter(|_| !a.investment()) {
         let floor = ctx.today - Duration::days(365);
         let daily: Vec<(NaiveDate, i64)> = sqlx::query_as(
             "SELECT posted_date, sum(amount_cents)::bigint FROM transactions
