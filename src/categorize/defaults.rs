@@ -48,6 +48,8 @@ pub static TRADE: LazyLock<Regex> = LazyLock::new(|| re(r"^\s*(BUY|SELL) [0-9.,]
 /// A fund being bought or sold inside an account.
 pub static SECURITY: LazyLock<Regex> = LazyLock::new(|| re(r"\b(ETF|INDEX|FUND|SHARES)\b"));
 pub static DIVIDEND: LazyLock<Regex> = LazyLock::new(|| re(r"\b(DIVIDEND|DIV REINV|QUAL DIV|CASH DIV)\b"));
+/// Paying a card off, as the card's own statement words it.
+pub static CARD_PAYMENT: LazyLock<Regex> = LazyLock::new(|| re(r"\b(PAYMENT|PYMT|AUTOPAY)\b"));
 pub static TRANSFER_WORDS: LazyLock<Regex> = LazyLock::new(|| {
     re(r"\b(TRANSFER|XFER|PAYMENT|AUTOPAY|AUTO PAY|ACH|ZELLE|ONLINE PMT|EPAY|E-PAYMENT|MOBILE PMT|THANK YOU|DEPOSIT FROM|WITHDRAWAL TO)\b")
 });

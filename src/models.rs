@@ -133,7 +133,8 @@ pub struct Account {
 }
 
 const ACCOUNT_SELECT: &str = "SELECT a.id, a.connection_id, a.institution, a.source_name, a.display_name, a.account_type,
-    a.is_manual, a.hidden, a.include_in_spending, a.last_new_data_at, l.balance_cents, l.as_of_date AS balance_date,
+    a.is_manual, a.hidden, a.include_in_spending,
+    greatest(a.last_new_data_at, (SELECT max(d.last_new_data_at) FROM accounts d WHERE d.duplicate_of = a.id)) AS last_new_data_at, l.balance_cents, l.as_of_date AS balance_date,
     a.duplicate_of, c.provider
   FROM accounts a
   LEFT JOIN connections c ON c.id = a.connection_id

@@ -3,7 +3,7 @@ import { CategoryMark } from "./CategoryMark"
 import type { Category, Overview } from "../api"
 import { categoryColor, dollars, money, parseDate, pct, percents, securityTypeLabel, shortDate, signed, typeColor, within } from "../format"
 import { AreaChart, Sparkline } from "./Charts"
-import { FoldCard } from "./Fold"
+import { Card } from "./Fold"
 
 const byId = (cats: Category[]) => new Map(cats.map((c) => [c.id, c]))
 
@@ -94,7 +94,7 @@ export function NetWorthCard({ o }: { o: Overview }) {
   const to = points[points.length - 1]
   const label = from && to ? `Net worth went from ${money(from[1])} to ${money(to[1])}` : "Net worth"
   return (
-    <FoldCard id="ov-networth" title="Net worth" style={{ flex: "2 1 520px", gap: 12 }} sub={<span className="sub">{from && points.length === o.net_worth.length && points.length < 360 ? `Since ${within(shortDate(from[0]))}` : range === "1M" ? "Last month" : range === "3M" ? "Last 3 months" : "Last 12 months"}</span>} head={<div className="seg" role="group" aria-label="Period">
+    <Card title="Net worth" style={{ flex: "2 1 520px", gap: 12 }} sub={<span className="sub">{from && points.length === o.net_worth.length && points.length < 360 ? `Since ${within(shortDate(from[0]))}` : range === "1M" ? "Last month" : range === "3M" ? "Last 3 months" : "Last 12 months"}</span>} head={<div className="seg" role="group" aria-label="Period">
           {RANGES.map((r) => (
             <button key={r.key} aria-pressed={range === r.key} onClick={() => setRange(r.key)}>
               {r.key}
@@ -107,7 +107,7 @@ export function NetWorthCard({ o }: { o: Overview }) {
           ? `Investments are only on record since ${within(shortDate(o.net_worth_since))}, so before that the line shows them at that day's value. Cash and cards are worked back from transactions`
           : "Cash and card history is worked back from transactions"}
       </p>
-    </FoldCard>
+    </Card>
   )
 }
 
@@ -121,7 +121,7 @@ export function MonthCard({ o }: { o: Overview }) {
   const max = Math.max(1, ...m.by_category.map((c) => c.spent_cents))
   const monthParam = m.start.slice(0, 7)
   return (
-    <FoldCard id="ov-month" title={title} style={{ flex: "1 1 320px" }} head={<><a href={`#/spending?month=${monthParam}`} style={{ fontSize: 13 }}>
+    <Card title={title} style={{ flex: "1 1 320px" }} head={<><a href={`#/spending?month=${monthParam}`} style={{ fontSize: 13 }}>
           Spending
         </a></>}>
       <div className="stat3">
@@ -172,7 +172,7 @@ export function MonthCard({ o }: { o: Overview }) {
           )
         })}
       </div>
-    </FoldCard>
+    </Card>
   )
 }
 
@@ -190,7 +190,7 @@ export function InvestmentsCard({ o }: { o: Overview }) {
   const shown = percents(inv.allocation.map((a) => a.value_cents / total))
   const parts = inv.allocation.map((a, i) => ({ ...a, share: a.value_cents / total, percent: shown[i], color: typeColor(a.type) }))
   return (
-    <FoldCard id="ov-investments" title="Investments" style={{ flex: "1 1 320px" }} head={<><a href="#/investments" style={{ fontSize: 13 }}>
+    <Card title="Investments" style={{ flex: "1 1 320px" }} head={<><a href="#/investments" style={{ fontSize: 13 }}>
           Holdings
         </a></>}>
       <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
@@ -221,14 +221,14 @@ export function InvestmentsCard({ o }: { o: Overview }) {
           </li>
         ))}
       </ul>
-    </FoldCard>
+    </Card>
   )
 }
 
 export function UpcomingCard({ o }: { o: Overview }) {
   const cats = byId(o.categories)
   return (
-    <FoldCard id="ov-upcoming" title="Upcoming" style={{ flex: "1 1 320px", gap: 8 }} head={<><a href="#/recurring" style={{ fontSize: 12 }}>
+    <Card title="Upcoming" style={{ flex: "1 1 320px", gap: 8 }} head={<><a href="#/recurring" style={{ fontSize: 12 }}>
           Next 30 days · Manage
         </a></>}>
       {o.upcoming.length === 0 && <div className="muted" style={{ fontSize: 13, padding: "8px 0" }}>No regular bills or deposits yet. Add them on the Recurring page</div>}
@@ -253,7 +253,7 @@ export function UpcomingCard({ o }: { o: Overview }) {
           )
         })}
       </ul>
-    </FoldCard>
+    </Card>
   )
 }
 

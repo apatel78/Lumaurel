@@ -5,7 +5,7 @@ import { categoryColor, dollars, money, signed, toInput, txnDate } from "../form
 import { Failed, Loading, MonthBars, PendingTag, MonthSwitch, PageHead, Stat, useReturnFocus } from "../components/Bits"
 import { CategoryPill } from "../components/Transactions"
 import { RowPanel } from "../components/TxnPanel"
-import { FoldCard } from "../components/Fold"
+import { Card, FoldCard } from "../components/Fold"
 import type { PageProps } from "./types"
 
 /** ?month= in the hash, so reloads and back/forward keep it. */
@@ -97,11 +97,11 @@ export function SpendingPage({ o, version, run }: PageProps) {
         <Stat label="Daily average" value={dollars(d.total_cents / Math.max(1, d.month.day))} sub={`Over ${d.month.day} day${d.month.day === 1 ? "" : "s"}`} />
       </div>
       <MonthlyBudget d={d} run={run} />
-      <FoldCard id="sp-months" title="Last 12 months" head={<><span className="muted" style={{ fontSize: 12 }}>
+      <Card title="Last 12 months" head={<><span className="muted" style={{ fontSize: 12 }}>
             Pick a month to open it
           </span></>}>
         <MonthBars points={d.trend} selected={d.month.key} onPick={(k) => setMonth(k >= o.today.slice(0, 7) ? undefined : k)} label="Spending by month" />
-      </FoldCard>
+      </Card>
       <FoldCard id="sp-categories" title="By category" head={<><span className="muted" style={{ fontSize: 12 }}>
             Limits are soft: going over is fine · <a href="#/rules">Autosort</a>
           </span></>}>
@@ -289,9 +289,9 @@ export function CategoryDetail({ id, o, version, run, kind }: PageProps & { id: 
         )}
       </div>
       <div className="row">
-        <FoldCard id="cat-months" title="Last 12 months" style={{ flex: "2 1 480px" }}>
+        <Card title="Last 12 months" style={{ flex: "2 1 480px" }}>
           <MonthBars points={d.trend} selected={d.month.key} onPick={(k) => setMonth(k >= o.today.slice(0, 7) ? undefined : k)} color={color} label={`${c.name} by month`} />
-        </FoldCard>
+        </Card>
         <FoldCard id="cat-merchants" title={income ? "Who paid" : "Top merchants"} style={{ flex: "1 1 300px" }}>
           {d.merchants.length === 0 && <div className="muted">None this month</div>}
           <ul className="legend">

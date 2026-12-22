@@ -387,7 +387,14 @@ export interface IncomeSource {
 export interface IncomePage {
   by_category: { category_id: number | null; total_cents: Cents; count: number }[]
   month: MonthInfo
+  /** The month before, up to the same day (`previous_until`) while this one is still going. */
+  previous_cents: Cents
+  previous_until: string
+  /** People who have paid you but aren't in `sources`, newest first. */
+  payers: { payee: string; name: string; count: number; last_seen: string }[]
   average_cents: Cents
+  /** The average before the latest full month (0: there was none). */
+  average_before_cents: Cents
   /** How many full months the average covers. */
   average_months: number
   months: { month: string; total_cents: Cents; paychecks: Cents; interest: Cents; dividends: Cents; other: Cents }[]
@@ -595,7 +602,8 @@ export const api = {
 
   income: (month?: string) => get<IncomePage>(`/api/v1/income${month ? `?month=${month}` : ""}`),
   confirmIncome: (id: number, categoryId: number | null) => post<Done>(`/income/sources/${id}/confirm`, pairs({ category_id: categoryId })),
-  dismissIncome: (id: number) => post<Done>(`/income/sources/${id}/dismiss`, []),
+  removePayer: (id: number) => post<Done>(`/income/sources/${id}/remove`, []),
+  addPayer: (f: { payee: string; name: string; category_id: number | null }) => post<Done>("/income/sources/add", pairs(f)),
   detectIncome: () => post<Done>("/income/detect", []),
 
   investments: (p?: string, account?: string) => get<InvestPage>(`/api/v1/investments?${new URLSearchParams(Object.entries({ p, account }).filter((e): e is [string, string] => !!e[1]))}`),

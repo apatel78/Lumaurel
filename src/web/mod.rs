@@ -106,6 +106,8 @@ fn owner_routes() -> Router<AppState> {
         .route("/spending/{category_id}", get(to_app_id("spending")))
         .route("/income", get(to_app("income")))
         .route("/income/detect", post(spending::detect_income))
+        .route("/income/sources/add", post(spending::add_payer))
+        .route("/income/sources/{id}/remove", post(spending::remove_payer))
         .route("/income/sources/{id}/confirm", post(spending::confirm))
         .route("/income/sources/{id}/dismiss", post(spending::dismiss))
         .route("/settings", get(to_app("settings")))

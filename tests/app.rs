@@ -641,6 +641,28 @@ async fn soft_limits_from_the_app(db: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn a_removed_payer_stays_gone_until_you_add_it_back(db: PgPool) {
+    let a = signed_in_with_bank(db).await;
+    a.post_api("/income/detect", &[]).await;
+    let payroll = a.get_api("/api/v1/income").await["sources"].as_array().unwrap().iter().find(|s| s["name"].as_str().unwrap().to_uppercase().contains("ACME")).unwrap().clone();
+    let r = a.post_api(&format!("/income/sources/{}/remove", payroll["id"]), &[]).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    a.post_api("/income/detect", &[]).await; // what every sync does too
+    let v = a.get_api("/api/v1/income").await;
+    assert!(v["sources"].as_array().unwrap().iter().all(|s| s["id"] != payroll["id"]), "not suggested again");
+    let payee = v["payers"].as_array().unwrap().iter().find(|p| p["name"] == payroll["name"]).expect("offered when adding by hand")["payee"].as_str().unwrap().to_string();
+    let paycheck = a.category_id("Paycheck").await.to_string();
+    let r = a.post_api("/income/sources/add", &[("payee", payee.clone()), ("name", "My job".into()), ("category_id", paycheck.clone())]).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let v = a.get_api("/api/v1/income").await;
+    let back = v["sources"].as_array().unwrap().iter().find(|s| s["id"] == payroll["id"]).unwrap().clone();
+    assert_eq!((back["name"].as_str(), back["status"].as_str(), back["deposit_count"].as_i64()), (Some("My job"), Some("confirmed"), payroll["deposit_count"].as_i64()));
+    assert!(v["payers"].as_array().unwrap().iter().all(|p| p["payee"] != payee.as_str()), "listed once");
+    let bad = a.post_api("/income/sources/add", &[("payee", "NOBODY".into()), ("category_id", paycheck)]).await;
+    assert_eq!(bad.status, StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn income_payers_can_be_found_confirmed_and_dismissed_from_the_app(db: PgPool) {
     let a = signed_in_with_bank(db).await;
     let r = a.post_api("/income/detect", &[]).await;

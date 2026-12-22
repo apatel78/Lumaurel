@@ -80,13 +80,19 @@ fn median(values: &mut [i64]) -> i64 {
 
 /// Whether one payer's deposits (oldest first) look like income.
 pub fn suggest(deposits: &[Deposit]) -> Option<Suggestion> {
-    let last = deposits.last()?;
     let dates: Vec<NaiveDate> = deposits.iter().map(|d| d.posted_date).collect();
     let cadence = detect_cadence(&dates);
     let payroll = deposits.iter().any(|d| defaults::PAYROLL.is_match(&d.description.to_uppercase()));
     if cadence.is_none() && !payroll {
         return None;
     }
+    summarize(deposits)
+}
+
+/// How often and how much, regular or not.
+pub fn summarize(deposits: &[Deposit]) -> Option<Suggestion> {
+    let last = deposits.last()?;
+    let cadence = detect_cadence(&deposits.iter().map(|d| d.posted_date).collect::<Vec<_>>());
     let mut amounts: Vec<i64> = deposits[deposits.len().saturating_sub(6)..].iter().map(|d| d.amount_cents).collect();
     Some(Suggestion {
         cadence: cadence.unwrap_or("irregular"),

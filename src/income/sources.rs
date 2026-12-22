@@ -1,4 +1,4 @@
-//! Regular payers: detected as suggestions, then confirmed or dismissed by you.
+//! Regular payers: detected as suggestions or added by you, then confirmed or removed.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -21,10 +21,8 @@ pub fn bucket_label(b: &str) -> &'static str {
     }
 }
 
-/// Looks at ~13 months of deposits into checking and savings (not
-/// transfers, refunds, interest or dividends) and records regular payers.
-/// Confirmed or dismissed sources keep their status; stats are refreshed.
-pub async fn refresh(db: &mut PgConnection, today: NaiveDate) -> sqlx::Result<i64> {
+/// ~13 months of deposits into checking and savings (not transfers, refunds, interest or dividends), by payee.
+async fn deposits_by_payee(db: &mut PgConnection, today: NaiveDate) -> sqlx::Result<BTreeMap<String, Vec<Deposit>>> {
     let rows: Vec<(String, NaiveDate, i64, String)> = sqlx::query_as(
         "SELECT t.payee_normalized, t.posted_date, t.amount_cents, t.description_raw
          FROM transactions t
@@ -45,16 +43,23 @@ pub async fn refresh(db: &mut PgConnection, today: NaiveDate) -> sqlx::Result<i6
     for (payee, d, c, desc) in rows {
         by_payee.entry(payee).or_default().push(Deposit { posted_date: d, amount_cents: c, description: desc });
     }
+    Ok(by_payee)
+}
+
+/// Records regular payers among the deposits and returns how many are listed.
+/// Ones you confirmed, dismissed or removed keep their status; stats are refreshed.
+pub async fn refresh(db: &mut PgConnection, today: NaiveDate) -> sqlx::Result<i64> {
+    let by_payee = deposits_by_payee(&mut *db, today).await?;
     let paycheck: Option<i64> = sqlx::query_scalar("SELECT id FROM categories WHERE key = 'paycheck'").fetch_optional(&mut *db).await?;
     let mut found = 0;
     for (payee, deposits) in by_payee {
         let Some(s) = detect::suggest(&deposits) else { continue };
-        found += 1;
-        sqlx::query(
+        let status: String = sqlx::query_scalar(
             "INSERT INTO income_sources (payee_normalized, name, category_id, cadence, typical_amount_cents, deposit_count, last_seen)
              VALUES ($1, $2, $3, $4, $5, $6, $7)
              ON CONFLICT (payee_normalized) DO UPDATE SET cadence = excluded.cadence, typical_amount_cents = excluded.typical_amount_cents,
-               deposit_count = excluded.deposit_count, last_seen = excluded.last_seen",
+               deposit_count = excluded.deposit_count, last_seen = excluded.last_seen
+             RETURNING status",
         )
         .bind(&payee)
         .bind(payees::display(&payee))
@@ -63,8 +68,9 @@ pub async fn refresh(db: &mut PgConnection, today: NaiveDate) -> sqlx::Result<i6
         .bind(s.typical_amount_cents)
         .bind(s.deposit_count as i32)
         .bind(s.last_seen)
-        .execute(&mut *db)
+        .fetch_one(&mut *db)
         .await?;
+        found += i64::from(status != "removed");
     }
     Ok(found)
 }
@@ -86,6 +92,56 @@ pub async fn confirm(db: &mut PgConnection, source_id: i64, category_id: Option<
         .map_err(|e| e.to_string())?;
     classifier::classify_range(db, None, None).await.map_err(|e| e.to_string())?;
     Ok(())
+}
+
+/// Takes a payer off the list for good: its deposits stop being tagged, and it's remembered so the next sync doesn't
+/// suggest it again (you can still add it yourself). Call inside a transaction.
+pub async fn remove(db: &mut PgConnection, source_id: i64) -> sqlx::Result<()> {
+    sqlx::query("UPDATE income_sources SET status = 'removed', decided_at = now() WHERE id = $1").bind(source_id).execute(&mut *db).await?;
+    classifier::classify_range(db, None, None).await?;
+    Ok(())
+}
+
+/// Everyone who has paid you and isn't on the list, for adding by hand: (payee, deposits, last one), newest first.
+pub async fn unlisted(db: &mut PgConnection, today: NaiveDate) -> sqlx::Result<Vec<(String, usize, NaiveDate)>> {
+    let listed: Vec<String> = sqlx::query_scalar("SELECT payee_normalized FROM income_sources WHERE status <> 'removed'").fetch_all(&mut *db).await?;
+    let mut out: Vec<(String, usize, NaiveDate)> = deposits_by_payee(db, today)
+        .await?
+        .into_iter()
+        .filter(|(p, _)| !listed.contains(p))
+        .filter_map(|(p, d)| d.last().map(|l| (p.clone(), d.len(), l.posted_date)))
+        .collect();
+    out.sort_by_key(|x| std::cmp::Reverse(x.2));
+    Ok(out)
+}
+
+/// Adds a payer you picked from your deposits, already confirmed. Call inside a transaction.
+pub async fn add(db: &mut PgConnection, payee: &str, name: &str, category_id: Option<i64>, today: NaiveDate) -> Result<(), String> {
+    let fail = |e: sqlx::Error| e.to_string();
+    let deposits = deposits_by_payee(&mut *db, today).await.map_err(fail)?.remove(payee).ok_or("Pick who paid you from the list")?;
+    let s = detect::summarize(&deposits).ok_or("Pick who paid you from the list")?;
+    let name = if name.trim().is_empty() { payees::display(payee) } else { name.trim().chars().take(100).collect() };
+    let id: i64 = sqlx::query_scalar(
+        "INSERT INTO income_sources (payee_normalized, name, cadence, typical_amount_cents, deposit_count, last_seen) VALUES ($1, $2, $3, $4, $5, $6)
+         ON CONFLICT (payee_normalized) DO UPDATE SET name = excluded.name, cadence = excluded.cadence, typical_amount_cents = excluded.typical_amount_cents,
+           deposit_count = excluded.deposit_count, last_seen = excluded.last_seen
+         RETURNING id",
+    )
+    .bind(payee)
+    .bind(name)
+    .bind(s.cadence)
+    .bind(s.typical_amount_cents)
+    .bind(s.deposit_count as i32)
+    .bind(s.last_seen)
+    .fetch_one(&mut *db)
+    .await
+    .map_err(fail)?;
+    confirm(db, id, category_id).await
+}
+
+/// Income between two days.
+pub async fn total_between(db: &mut PgConnection, from: NaiveDate, to: NaiveDate) -> sqlx::Result<i64> {
+    sqlx::query_scalar(&format!("SELECT coalesce(sum(coalesce(s.amount_cents, t.amount_cents)), 0)::bigint {INCOME_LINES}")).bind(from).bind(to).fetch_one(db).await
 }
 
 /// Dismisses a suggestion, or stops tagging a confirmed source. Call inside a transaction.

@@ -20,8 +20,8 @@
 //! A pair is linked only when each is the other's single best match: if a second
 //! account matches either side just as well, it's ambiguous and left alone.
 //!
-//! The copy with more data (holdings, then transactions, then the older one) is
-//! kept. The other gets `duplicate_of` and is hidden; the database refuses to
+//! The copy you had first is kept (unless only the newer one still syncs or has
+//! holdings), so linking a second source adds to an account and never replaces it. The other gets `duplicate_of` and is hidden; the database refuses to
 //! show a duplicate (see migration 0006), so it can't come back into a total.
 //!
 //! Which copy counts is settled once (or by you, with "count this copy instead");
@@ -304,9 +304,11 @@ pub fn same_account(a: &Candidate, b: &Candidate) -> bool {
     evidence(a, b).is_some()
 }
 
-/// Which of two copies to keep: synced over manual, then more holdings, more transactions, older.
+/// Which of two copies to keep: synced over manual, still connected, has holdings, then the one you had first. How many
+/// transactions each has doesn't matter: `merge` gives the kept one whatever it lacks.
 fn keep_first(a: &Candidate, b: &Candidate) -> bool {
-    (!a.is_manual, a.holdings, a.txns, std::cmp::Reverse(a.created_at)) >= (!b.is_manual, b.holdings, b.txns, std::cmp::Reverse(b.created_at))
+    let rank = |c: &Candidate| (!c.is_manual, c.connection_id.is_some(), c.holdings > 0, std::cmp::Reverse(c.created_at), c.txns);
+    rank(a) >= rank(b)
 }
 
 /// Pairs (duplicate, kept) among the candidates. Each round links accounts that are each
@@ -453,11 +455,54 @@ async fn candidates(db: &mut PgConnection) -> sqlx::Result<Vec<Candidate>> {
         .collect())
 }
 
+/// Puts back accounts a newer copy had replaced, listed once by migration 0028.
+async fn restore_first_copies(db: &mut PgConnection) -> sqlx::Result<()> {
+    let ids: Option<sqlx::types::Json<Vec<Uuid>>> = sqlx::query_scalar("SELECT value FROM app_settings WHERE key = 'dedupe_restore'").fetch_optional(&mut *db).await?;
+    let Some(ids) = ids else { return Ok(()) };
+    for id in ids.0 {
+        swap(&mut *db, id).await?;
+    }
+    sqlx::query("DELETE FROM app_settings WHERE key = 'dedupe_restore'").execute(&mut *db).await?;
+    Ok(())
+}
+
+/// What you set on an account goes with it when another copy takes over: its name and terms where the new one has none,
+/// its place in the list, and the rules and recurring items that point at it. `was_counted`: `from` is the one you've been
+/// using, so its type and spending choice win too.
+async fn carry_settings(db: &mut PgConnection, from: Uuid, to: Uuid, was_counted: bool) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE accounts t SET display_name = coalesce(t.display_name, f.display_name),
+           interest_rate_bps = coalesce(t.interest_rate_bps, f.interest_rate_bps),
+           monthly_payment_cents = coalesce(t.monthly_payment_cents, f.monthly_payment_cents),
+           display_order = CASE WHEN $3 THEN least(t.display_order, f.display_order) ELSE t.display_order END,
+           include_in_spending = CASE WHEN $3 THEN f.include_in_spending ELSE t.include_in_spending END,
+           account_type = CASE WHEN $3 AND f.type_locked AND NOT t.type_locked THEN f.account_type ELSE t.account_type END,
+           type_locked = t.type_locked OR ($3 AND f.type_locked)
+         FROM accounts f WHERE f.id = $1 AND t.id = $2",
+    )
+    .bind(from)
+    .bind(to)
+    .bind(was_counted)
+    .execute(&mut *db)
+    .await?;
+    for (table, column) in [("category_rules", "account_id"), ("recurring", "interest_account_id"), ("recurring", "loan_account_id")] {
+        sqlx::query(&format!("UPDATE {table} SET {column} = $2 WHERE {column} = $1 AND NOT EXISTS (SELECT 1 FROM {table} x WHERE '{table}' = 'recurring' AND x.{column} = $2)"))
+            .bind(from)
+            .bind(to)
+            .execute(&mut *db)
+            .await?;
+    }
+    Ok(())
+}
+
 /// Links any new duplicates, then pools their data. Returns how many accounts were marked as duplicates.
 pub async fn link(db: &mut PgConnection) -> sqlx::Result<u64> {
+    restore_first_copies(&mut *db).await?;
     let all = candidates(&mut *db).await?;
+    let created: HashMap<Uuid, DateTime<Utc>> = all.iter().map(|c| (c.id, c.created_at)).collect();
     let mut n = 0;
     for (dup, kept) in find(&all) {
+        carry_settings(&mut *db, dup, kept, created[&dup] < created[&kept]).await?;
         n += sqlx::query("UPDATE accounts SET duplicate_of = $2, hidden = true WHERE id = $1 AND duplicate_of IS NULL")
             .bind(dup)
             .bind(kept)
@@ -648,6 +693,19 @@ async fn pool_transactions(db: &mut PgConnection, dup: Uuid, kept: Uuid) -> sqlx
             carry_edits(db, *d, *k).await?;
         }
     }
+    // Only counted accounts are categorized and paired as transfers, so what was worked out while the other copy counted
+    // comes across too: without it a card payment loses its other half and reads as income.
+    let (from, to): (Vec<Uuid>, Vec<Uuid>) = matched.iter().map(|(d, k)| (*d, *k)).unzip();
+    sqlx::query(
+        "UPDATE transactions k SET category_id = d.category_id, kind = d.kind, transfer_group_id = d.transfer_group_id, updated_at = now()
+         FROM UNNEST($1::uuid[], $2::uuid[]) AS v(d, k) JOIN transactions d ON d.id = v.d
+         WHERE k.id = v.k AND k.category_id IS NULL AND d.category_id IS NOT NULL AND NOT k.category_locked AND NOT k.kind_locked
+           AND NOT EXISTS (SELECT 1 FROM transaction_splits s WHERE s.transaction_id = k.id)",
+    )
+    .bind(&from)
+    .bind(&to)
+    .execute(&mut *db)
+    .await?;
     let amount: HashMap<Uuid, i64> = theirs.iter().map(|r| (r.id, r.amount)).collect();
     let wanted: HashSet<Uuid> = theirs.iter().map(|r| r.id).filter(|id| !matched.contains_key(id)).collect();
     let copies: Vec<(Uuid, String, NaiveDate, i64, bool)> = sqlx::query_as(&format!(
@@ -669,9 +727,9 @@ async fn pool_transactions(db: &mut PgConnection, dup: Uuid, kept: Uuid) -> sqlx
     if !add.is_empty() {
         let new: Vec<Uuid> = sqlx::query_scalar(
             "INSERT INTO transactions (account_id, source_txn_id, posted_date, transacted_date, amount_cents, description_raw, payee_raw, payee_normalized,
-                                       memo, pending, category_id, category_locked, category_once, kind, kind_locked, note, display_name, trip_id, source, merged_from)
+                                       memo, pending, category_id, transfer_group_id, category_locked, category_once, kind, kind_locked, note, display_name, trip_id, source, merged_from)
              SELECT $2, 'merged:' || d.id, d.posted_date, d.transacted_date, d.amount_cents, d.description_raw, d.payee_raw, d.payee_normalized,
-                    d.memo, d.pending, d.category_id, d.category_locked, d.category_once, d.kind, d.kind_locked, d.note, d.display_name, d.trip_id, d.source, $1
+                    d.memo, d.pending, d.category_id, d.transfer_group_id, d.category_locked, d.category_once, d.kind, d.kind_locked, d.note, d.display_name, d.trip_id, d.source, $1
              FROM transactions d WHERE d.account_id = $1 AND d.id = ANY($3)
              ON CONFLICT DO NOTHING RETURNING id",
         )
@@ -720,8 +778,8 @@ async fn pool_transactions(db: &mut PgConnection, dup: Uuid, kept: Uuid) -> sqlx
 }
 
 /// Daily balances the counted account lacks, from its duplicate. Only for days up to its own latest, so today's figure is
-/// the counted copy's; unless the counted copy stopped syncing (its connection removed, or not seen by its source for a
-/// week while the duplicate still is), and then the duplicate's newer days carry it on.
+/// the counted copy's; unless the counted copy stopped syncing (its connection removed, not seen by its source for a week
+/// while the duplicate still is, or its source keeps sending an old balance), and then the duplicate's newer days carry it on.
 async fn pool_balances(db: &mut PgConnection, dup: Uuid, kept: Uuid, kept_stopped: bool) -> sqlx::Result<()> {
     const CAP: &str = "CASE WHEN $3 THEN 'infinity'::date
         ELSE coalesce((SELECT max(n.as_of_date) FROM balance_snapshots n WHERE n.account_id = $2 AND n.merged_from IS NULL), '-infinity'::date) END";
@@ -825,7 +883,11 @@ pub async fn merge(db: &mut PgConnection) -> sqlx::Result<()> {
         take_back(&mut *db, account, from).await?;
     }
     let pairs: Vec<(Uuid, Uuid, bool)> = sqlx::query_as(
-        "SELECT d.id, k.id, NOT k.is_manual AND (k.connection_id IS NULL OR coalesce(k.last_seen_at < d.last_seen_at - interval '7 days', false))
+        // An investment's balance has to go with its holdings, so only plain balances jump ahead when a source is stuck.
+        "SELECT d.id, k.id, NOT k.is_manual AND (k.connection_id IS NULL OR coalesce(k.last_seen_at < d.last_seen_at - interval '7 days', false)
+           OR (k.account_type NOT IN ('brokerage', 'retirement', 'hsa') AND coalesce(
+             (SELECT max(b.as_of_date) FROM balance_snapshots b WHERE b.account_id = k.id AND b.merged_from IS NULL)
+             < (SELECT max(b.as_of_date) FROM balance_snapshots b WHERE b.account_id = d.id AND b.merged_from IS NULL) - 1, false)))
          FROM accounts d JOIN accounts k ON k.id = d.duplicate_of ORDER BY d.created_at, d.id",
     )
     .fetch_all(&mut *db)
@@ -885,6 +947,7 @@ pub async fn swap(db: &mut PgConnection, id: Uuid) -> sqlx::Result<bool> {
     for o in others.iter().chain([&id]) {
         unmerge(&mut *db, *o, old).await?;
     }
+    carry_settings(&mut *db, old, id, true).await?;
     sqlx::query("UPDATE accounts SET duplicate_of = NULL, hidden = false WHERE id = $1").bind(id).execute(&mut *db).await?;
     sqlx::query("UPDATE accounts SET duplicate_of = $1, hidden = true WHERE duplicate_of = $2 OR id = $2").bind(id).bind(old).execute(&mut *db).await?;
     merge(db).await?;
@@ -917,6 +980,7 @@ pub async fn mark(db: &mut PgConnection, kept: Uuid, dup: Uuid) -> sqlx::Result<
     if kept == dup {
         return Ok(Err("Those are already linked"));
     }
+    carry_settings(&mut *db, dup, kept, false).await?;
     // Anything that was a duplicate of `dup` follows it.
     sqlx::query("UPDATE accounts SET duplicate_of = $1 WHERE duplicate_of = $2").bind(kept).bind(dup).execute(&mut *db).await?;
     sqlx::query("UPDATE accounts SET duplicate_of = $2, hidden = true, not_duplicate = false WHERE id = $1").bind(dup).bind(kept).execute(&mut *db).await?;

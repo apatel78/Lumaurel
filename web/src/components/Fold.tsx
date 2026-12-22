@@ -48,6 +48,22 @@ export function FoldHead({ title, sub, shut, onToggle, children }: { title: stri
   )
 }
 
+/** A card that always stays open: graphs, and the cards beside them. Same heading as a FoldCard, without the chevron. */
+export function Card({ title, sub, head, style, className = "card", children }: { title: string; sub?: ReactNode; head?: ReactNode; style?: CSSProperties; className?: string; children?: ReactNode }) {
+  return (
+    <section className={className} style={style}>
+      <div className="card-head">
+        <div>
+          <h2>{title}</h2>
+          {sub}
+        </div>
+        {head}
+      </div>
+      {children}
+    </section>
+  )
+}
+
 /** A whole card that folds. `id` is what's remembered; `head` sits right of the title while it's open. */
 export function FoldCard({ id, title, sub, head, style, className = "card", children }: { id: string; title: string; sub?: ReactNode; head?: ReactNode; style?: CSSProperties; className?: string; children?: ReactNode }) {
   const { isShut, toggle } = useCollapsed()

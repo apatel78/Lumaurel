@@ -50,11 +50,12 @@ export function MonthBars({ points, selected, onPick, color = "var(--accent)", l
 }
 
 /** `rate` is the same figure as a percentage (0.05 = 5%), in a small pill in the card's corner. */
-export function Stat({ label, value, sub, tone, rate }: { label: string; value: React.ReactNode; sub?: React.ReactNode; tone?: "good" | "bad"; rate?: number | null }) {
+/** A top card. The pill takes the value's colour, or `rateTone` when the value itself is plain. */
+export function Stat({ label, value, sub, tone, rate, rateTone = tone }: { label: string; value: React.ReactNode; sub?: React.ReactNode; tone?: "good" | "bad"; rate?: number | null; rateTone?: "good" | "bad" }) {
   return (
     <div className="kpi">
       <span className="label">{label}</span>
-      {rate != null && <span className={`rate num ${tone ?? ""}`}>{pct(rate)}</span>}
+      {rate != null && <span className={`rate num ${rateTone ?? ""}`}>{pct(rate)}</span>}
       <span className={`value num ${tone ?? ""}`}>{value}</span>
       {sub != null && <span className="sub">{sub}</span>}
     </div>

@@ -404,8 +404,8 @@ fn chime_pairs_by_shared_transactions_when_balances_lag() {
             acct("sf", SIMPLEFIN, "Chime", "Checking", "checking").bal(1374.06).txns(&t),
             acct("p", PLAID, "Chime", "Spending Account", "checking").bal(1074.06).txns(&later),
         ],
-        // Plaid's copy has more transactions, so it's kept.
-        &[("sf", "p")],
+        // The one you had first is kept, though Plaid's copy has more transactions.
+        &[("p", "sf")],
     );
 }
 

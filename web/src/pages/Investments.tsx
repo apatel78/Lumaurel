@@ -3,7 +3,7 @@ import { api, type InvestPage, type LoanTerms, type LoansPage } from "../api"
 import { typeColor, cap, costBasis, payoff, dollars, longDate, money, pct, percents, securityTypeLabel, securityTypeOne, signed, price, shares, parseDate, toInput, txnDate, within } from "../format"
 import { AreaChart } from "../components/Charts"
 import { Failed, Loading, MonthBars, PageHead, PERIODS, Stat } from "../components/Bits"
-import { FoldCard, FoldHead, useCollapsed } from "../components/Fold"
+import { Card, FoldCard, FoldHead, useCollapsed } from "../components/Fold"
 import type { PageProps } from "./types"
 
 function Tabs({ page }: { page: string }) {
@@ -241,9 +241,9 @@ export function Holdings({ d, period = true, scope = "all", onCost }: { d: Pick<
 function Perf({ d, label, picker }: { d: InvestPage; label: string; picker?: ReactNode }) {
   const p = d.perf!
   return (
-    <FoldCard id="iv-chart" title={label} sub={<span className="sub">{longDate(p.start)} – {longDate(p.finish)}</span>} head={picker}>
+    <Card title={label} sub={<span className="sub">{longDate(p.start)} – {longDate(p.finish)}</span>} head={picker}>
       <AreaChart points={d.chart} label={`${label} went from ${money(p.start_value_cents)} to ${money(p.end_value_cents)}`} />
-    </FoldCard>
+    </Card>
   )
 }
 
@@ -300,7 +300,7 @@ export function InvestmentsPage({ version }: PageProps) {
             <div className="acct-chart" style={{ flex: "2 1 520px", minWidth: 0, display: "flex", flexDirection: "column" }}>
               <Perf d={d} label={account ? d.accounts.find((a) => a.id === account)?.name ?? "Account" : "All investments"} picker={<PeriodPicker value={d.period.key} onChange={setPeriod} />} />
             </div>
-            <FoldCard id="iv-accounts" title="Accounts" className="card acct-side" style={{ flex: "1 1 320px" }}>
+            <Card title="Accounts" className="card acct-side" style={{ flex: "1 1 320px" }}>
               <div className="acct-scroll">
               <ul className="rec-list">
                 <li className={`rec acct-pick ${!account ? "on" : ""}`}>
@@ -331,7 +331,7 @@ export function InvestmentsPage({ version }: PageProps) {
                 ))}
               </ul>
               </div>
-            </FoldCard>
+            </Card>
           </div>
           <Holdings d={d} />
         </>
@@ -412,7 +412,7 @@ export function LoansPage({ version }: PageProps) {
             <Stat label="Paid, all time" value={dollars(d.paid_total_cents)} />
           </div>
           <div className="row">
-            <FoldCard id="iv-owed" title="Amount owed" style={{ flex: "2 1 480px" }} head={<>{d.owed_series.length > 1 && <PeriodPicker value={period} onChange={setPeriod} />}</>}>
+            <Card title="Amount owed" style={{ flex: "2 1 480px" }} head={<>{d.owed_series.length > 1 && <PeriodPicker value={period} onChange={setPeriod} />}</>}>
               {d.owed_series.length < 2 ? (
                 <div className="empty">Not enough balance history yet</div>
               ) : withinPeriod(d.owed_series, period).length < 2 ? (
@@ -420,13 +420,13 @@ export function LoansPage({ version }: PageProps) {
               ) : (
                 <AreaChart points={withinPeriod(d.owed_series, period)} label="Amount owed over time" />
               )}
-            </FoldCard>
-            <FoldCard id="iv-payments" title="Payments by month" style={{ flex: "1 1 320px" }}>
+            </Card>
+            <Card title="Payments by month" style={{ flex: "1 1 320px" }}>
               <MonthBars points={d.payments} label="Loan payments by month" color="var(--good)" />
               <p className="note">
                 {d.source === "loan" ? "From the loan accounts' own transactions" : d.source === "category" ? "From payments to your loan servicer" : "No payments found yet"}
               </p>
-            </FoldCard>
+            </Card>
           </div>
           <FoldCard id="iv-loans" title="Loans">
             <ul className="rec-list">

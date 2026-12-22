@@ -231,6 +231,11 @@ pub fn derive_kind(cat: Option<&CategoryInfo>, amount_cents: i64, account_type: 
     if account_type == "loan" && amount_cents > 0 {
         return "transfer".into();
     }
+    // Nor is anything arriving on a card: it's you paying it off (the withdrawal may be older than the checking history,
+    // so there's nothing to pair it with) or a merchant giving money back.
+    if account_type == "credit_card" && amount_cents > 0 {
+        return if defaults::CARD_PAYMENT.is_match(&description.to_uppercase()) { "transfer" } else { "refund" }.into();
+    }
     // An HSA also pays medical bills, so money out is spending unless it buys a fund.
     // Money in is a contribution or a trade (interest gets its own category first).
     if is_in(&INVEST, account_type) && (account_type != "hsa" || amount_cents > 0 || defaults::SECURITY.is_match(&description.to_uppercase()) || defaults::TRADE.is_match(&description.to_uppercase())) {
@@ -351,6 +356,9 @@ mod tests {
         assert_eq!(kind(-4_000, "hsa", "CVS PHARMACY"), "expense");
         assert_eq!(kind(4_299, "loan", "09/19/2033"), "transfer");
         assert_eq!(kind(300_000, "savings", "Acme Payroll"), "income");
+        assert_eq!(kind(50_000, "credit_card", "AUTOMATIC PAYMENT - THANK"), "transfer");
+        assert_eq!(kind(3_000, "credit_card", "CAPITAL ONE AUTOPAY PYMT"), "transfer");
+        assert_eq!(kind(20_000, "credit_card", "AMAZON MKTPLACE PMTS"), "refund");
         assert!(super::defaults::INTEREST.is_match("BANK INT 111626-121526 SCHWAB BANK"));
     }
 

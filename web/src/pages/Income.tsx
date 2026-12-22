@@ -1,10 +1,11 @@
 import { useEffect, useState } from "react"
 import { api, type IncomePage as Data, type IncomeSource } from "../api"
-import { dollars, longDate, money, within } from "../format"
+import { dollars, longDate, money, monthTitle, signed, txnDate, within } from "../format"
 import { CategoryMark } from "../components/CategoryMark"
-import { Failed, Loading, MonthBars, MonthSwitch, PageHead, Stat } from "../components/Bits"
+import { Failed, Loading, MonthBars, MonthSwitch, PageHead, Stat, useReturnFocus } from "../components/Bits"
 import { useHashMonth } from "./Spending"
-import { FoldCard } from "../components/Fold"
+import { Card, FoldCard } from "../components/Fold"
+import { confirmDialog } from "../confirm"
 import type { PageProps } from "./types"
 
 const BUCKET_COLORS: Record<string, string> = { paychecks: "#53c556", interest: "#338ced", dividends: "#d28e05", other: "#9887ef" }
@@ -13,13 +14,19 @@ function Source({ s, o, run }: { s: IncomeSource; o: PageProps["o"]; run: PagePr
   const incomeCats = o.categories.filter((c) => c.kind === "income")
   const [cat, setCat] = useState<number | null>(s.category_id ?? incomeCats[0]?.id ?? null)
   const catName = o.categories.find((c) => c.id === s.category_id)?.name
+  const ask = `Remove ${s.name}?\n\nIts deposits stay, but they stop being tagged from here, and it won't be suggested again. You can add it back.`
+  const remove = (
+    <button className="btn-ghost bad" aria-label={`Remove ${s.name}`} onClick={async () => (await confirmDialog(ask, { confirm: "Remove" })) && run(api.removePayer(s.id))}>
+      Remove
+    </button>
+  )
   return (
     <li className="rec">
       <span className="dot" style={{ background: s.status === "confirmed" ? "var(--good)" : s.status === "dismissed" ? "var(--faint)" : "var(--accent)" }} />
       <div className="grow">
         <div className="t">{s.name}</div>
         <div className="s">
-          {s.cadence === "irregular" && s.deposit_count < 3 ? "Timing not clear yet" : s.cadence_label} · About {money(s.typical_cents)} · {s.deposit_count} deposits · Last {within(longDate(s.last_seen))}
+          {s.cadence === "irregular" && s.deposit_count < 3 ? "Timing not clear yet" : s.cadence_label} · About {money(s.typical_cents)} · {s.deposit_count} deposit{s.deposit_count === 1 ? "" : "s"} · Last {within(longDate(s.last_seen))}
           {s.status === "confirmed" && catName && ` · Tagged ${catName}`}
         </div>
       </div>
@@ -35,14 +42,77 @@ function Source({ s, o, run }: { s: IncomeSource; o: PageProps["o"]; run: PagePr
           <button className="btn-accent" onClick={() => run(api.confirmIncome(s.id, cat))}>
             Confirm
           </button>
-          <button className="btn-ghost" onClick={() => run(api.dismissIncome(s.id))}>
-            Dismiss
-          </button>
+          {remove}
         </div>
       ) : (
-        <span className={`pill ${s.status === "dismissed" ? "muted" : ""}`}>{s.status === "confirmed" ? "Confirmed" : "Dismissed"}</span>
+        <div className="btn-row">
+          <span className={`pill ${s.status === "dismissed" ? "muted" : ""}`}>{s.status === "confirmed" ? "Confirmed" : "Dismissed"}</span>
+          {remove}
+        </div>
       )}
     </li>
+  )
+}
+
+/** Adds someone who has paid you: picked from your deposits, so it matches what the bank calls them. */
+function PayerForm({ payers, o, run, onDone }: { payers: Data["payers"]; o: PageProps["o"]; run: PageProps["run"]; onDone: () => void }) {
+  useReturnFocus()
+  const cats = o.categories.filter((c) => c.kind === "income" && !c.archived)
+  const [payee, setPayee] = useState(payers[0]?.payee ?? "")
+  const [name, setName] = useState("")
+  const [cat, setCat] = useState<number | null>(cats[0]?.id ?? null)
+  const picked = payers.find((p) => p.payee === payee)
+  if (!payers.length)
+    return (
+      <div className="empty">
+        Everyone who has paid into your checking and savings is already listed{" "}
+        <button className="link-btn" onClick={onDone}>
+          Close
+        </button>
+      </div>
+    )
+  return (
+    <form
+      className="form-grid"
+      onKeyDown={(e) => e.key === "Escape" && onDone()}
+      onSubmit={async (e) => {
+        e.preventDefault()
+        if (await run(api.addPayer({ payee, name, category_id: cat }))) onDone()
+      }}
+    >
+      <label>
+        Who paid you
+        <select className="select" autoFocus value={payee} onChange={(e) => setPayee(e.target.value)}>
+          {payers.map((p) => (
+            <option key={p.payee} value={p.payee}>
+              {p.name} ({p.count} deposit{p.count === 1 ? "" : "s"})
+            </option>
+          ))}
+        </select>
+      </label>
+      <label>
+        <span>
+          Your name for them <span className="muted">(optional)</span>
+        </span>
+        <input className="input" maxLength={100} placeholder={picked?.name} value={name} onChange={(e) => setName(e.target.value)} />
+      </label>
+      <label>
+        Category
+        <select className="select" value={cat ?? ""} onChange={(e) => setCat(Number(e.target.value))}>
+          {cats.map((c) => (
+            <option key={c.id} value={c.id}>
+              {c.name}
+            </option>
+          ))}
+        </select>
+      </label>
+      <div className="btn-row wide">
+        <button className="btn-accent">Add payer</button>
+        <button type="button" className="btn-ghost" onClick={onDone}>
+          Cancel
+        </button>
+      </div>
+    </form>
   )
 }
 
@@ -60,6 +130,7 @@ export function IncomePage({ o, version, run }: PageProps) {
   const [month, setMonth] = useHashMonth()
   const [d, setD] = useState<Data | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [adding, setAdding] = useState(false)
   useEffect(() => {
     api.income(month).then(setD, (e: Error) => setError(e.message))
   }, [month, version])
@@ -68,7 +139,13 @@ export function IncomePage({ o, version, run }: PageProps) {
   const sel = d.months[d.months.length - 1]
   const year = d.months.reduce((s, m) => s + m.total_cents, 0)
   const pick = (k: string | undefined) => setMonth(k && k >= o.today.slice(0, 7) ? undefined : k)
-  const suggested = d.sources.filter((s) => s.status === "suggested")
+  const total = sel?.total_cents ?? 0
+  const monthName = monthTitle(d.month.key, o.today)
+  const change = d.previous_cents > 0 ? total - d.previous_cents : null
+  // Worded like the Investments cards: "Since ...", "Over the last ...".
+  const lastMonth = monthTitle(d.previous_until.slice(0, 7), o.today)
+  const past = (now: number, then: number) => (then > 0 && Math.abs(now - then) <= 10 * then ? (now - then) / then : null)
+  const averageRate = d.average_months > 1 ? past(d.average_cents, d.average_before_cents) : null
   return (
     <>
       <PageHead title="Income">
@@ -78,16 +155,28 @@ export function IncomePage({ o, version, run }: PageProps) {
         <MonthSwitch monthKey={d.month.key} label={d.month.label} current={d.month.current} onChange={pick} />
       </PageHead>
       <div className="kpis">
-        <Stat label={d.month.current ? "So far this month" : d.month.label} value={dollars(sel?.total_cents ?? 0)} tone="good" sub={d.month.label} />
-        <Stat label="Monthly average" value={dollars(d.average_cents)} sub={d.average_months ? `Over ${d.average_months} full month${d.average_months === 1 ? "" : "s"}` : "No full month yet"} />
-        <Stat label="Last 12 months" value={dollars(year)} />
-        <Stat label="Regular payers" value={String(d.sources.filter((s) => s.status === "confirmed").length)} sub={suggested.length ? `${suggested.length} to review` : d.sources.length ? "all reviewed" : "none found yet"} />
+        <Stat label="Income" value={dollars(total)} tone="good" sub={d.month.current ? `Since ${txnDate(d.month.start)}` : `Over ${monthName}`} />
+        <Stat
+          label="Change"
+          rate={past(total, d.previous_cents)}
+          value={change == null ? "—" : signed(change, dollars)}
+          tone={!change ? undefined : change > 0 ? "good" : "bad"}
+          sub={change == null ? "Not enough history yet" : d.month.current ? <span title={`Compared with ${lastMonth} 1–${Number(d.previous_until.slice(8))}`}>Since last month</span> : `Since ${lastMonth}`}
+        />
+        <Stat
+          label="Average"
+          rate={averageRate}
+          rateTone={(averageRate ?? 0) >= 0 ? "good" : "bad"}
+          value={dollars(d.average_cents)}
+          sub={d.average_months ? `Over the last ${d.average_months === 1 ? "month" : `${d.average_months} months`}` : "Not enough history yet"}
+        />
+        <Stat label="Last 12 months" value={dollars(year)} sub="" />
       </div>
       <div className="row">
-        <FoldCard id="in-months" title="Last 12 months" style={{ flex: "2 1 480px" }}>
+        <Card title="Last 12 months" style={{ flex: "2 1 480px" }}>
           <MonthBars points={d.months.map((m) => [m.month, m.total_cents])} selected={d.month.key} onPick={pick} color="var(--good)" label="Income by month" />
-        </FoldCard>
-        <FoldCard id="in-month" title={d.month.label} style={{ flex: "1 1 300px" }}>
+        </Card>
+        <Card title={d.month.label} style={{ flex: "1 1 300px" }}>
           <div className="stack-bar" style={{ height: 10 }}>
             {d.buckets.map((b) => (sel?.[b.key] ? <div key={b.key} style={{ flex: `${sel[b.key]} 1 0`, background: BUCKET_COLORS[b.key] }} /> : null))}
           </div>
@@ -100,7 +189,7 @@ export function IncomePage({ o, version, run }: PageProps) {
               </li>
             ))}
           </ul>
-        </FoldCard>
+        </Card>
       </div>
       <FoldCard id="in-categories" title="By category">
         <ul className="cat-list">
@@ -120,10 +209,18 @@ export function IncomePage({ o, version, run }: PageProps) {
           ))}
         </ul>
       </FoldCard>
-      <FoldCard id="in-payers" title="Who pays you" head={<><span className="muted" style={{ fontSize: 12 }}>
-            Confirming a payer tags its deposits automatically
-          </span></>}>
-        {d.sources.length === 0 && <div className="empty">No regular payers found yet. Try “Find regular payers” after a few months of history</div>}
+      <FoldCard
+        id="in-payers"
+        title="Who pays you"
+        sub={<span className="sub">Deposits from confirmed payers are tagged automatically</span>}
+        head={
+          <button className="btn-outline" onClick={() => setAdding(!adding)}>
+            Add payer
+          </button>
+        }
+      >
+        {adding && <PayerForm payers={d.payers} o={o} run={run} onDone={() => setAdding(false)} />}
+        {d.sources.length === 0 && !adding && <div className="empty">No regular payers yet. Add one, or try “Find regular payers” after a few months of history</div>}
         <ul className="rec-list">
           {d.sources.map((s) => (
             <Source key={s.id} s={s} o={o} run={run} />

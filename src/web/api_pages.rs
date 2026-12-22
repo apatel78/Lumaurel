@@ -147,16 +147,28 @@ pub async fn income(State(st): State<AppState>, ctx: Ctx, Query(q): Query<MonthQ
     let month = month_of(&q, ctx.today);
     let months = sources::monthly(&mut conn, month, 12).await?;
     let (average, average_months) = sources::average_monthly(&months, month_start(ctx.today));
+    // The average before the latest full month, to show where it's heading.
+    let latest_full = months.iter().rev().map(|m| m.month).find(|m| *m < month_start(ctx.today));
+    let (average_before, _) = latest_full.map_or((0, 0), |m| sources::average_monthly(&months, m));
     let rows: Vec<(i64, String, String, String, Option<i64>, i64, i32, NaiveDate, String)> = sqlx::query_as(
-        "SELECT id, name, cadence, status, category_id, typical_amount_cents, deposit_count, last_seen, payee_normalized FROM income_sources ORDER BY status = 'suggested' DESC, last_seen DESC",
+        "SELECT id, name, cadence, status, category_id, typical_amount_cents, deposit_count, last_seen, payee_normalized FROM income_sources WHERE status <> 'removed' ORDER BY status = 'suggested' DESC, last_seen DESC",
     )
     .fetch_all(&mut *conn)
     .await?;
     let by_category = sources::by_category(&mut conn, month).await?;
+    // The month before, up to the same day while this one is still going.
+    let before = add_months(month, -1);
+    let until = if month == month_start(ctx.today) { month_end(before).min(before + chrono::Duration::days(ctx.today.day0() as i64)) } else { month_end(before) };
+    let previous = sources::total_between(&mut conn, before, until).await?;
+    let payers = sources::unlisted(&mut conn, ctx.today).await?;
     Ok(Json(json!({
         "month": month_json(month, ctx.today),
         "by_category": by_category.into_iter().map(|(id, total, count)| json!({ "category_id": id, "total_cents": total, "count": count })).collect::<Vec<_>>(),
+        "previous_cents": previous,
+        "previous_until": until,
+        "payers": payers.into_iter().map(|(p, n, last)| json!({ "payee": p, "name": payees::display(&p), "count": n, "last_seen": last })).collect::<Vec<_>>(),
         "average_cents": average,
+        "average_before_cents": average_before,
         "average_months": average_months,
         "months": months.iter().map(|m| json!({ "month": m.month, "total_cents": m.total, "paychecks": m.paychecks, "interest": m.interest, "dividends": m.dividends, "other": m.other })).collect::<Vec<_>>(),
         "buckets": sources::BUCKETS.iter().map(|b| json!({ "key": b, "label": sources::bucket_label(b) })).collect::<Vec<_>>(),

@@ -112,6 +112,34 @@ pub async fn dismiss(State(st): State<AppState>, ctx: Ctx, Path(id): Path<i64>) 
     Ok(ctx.redirect_notice("/income", &format!("Dismissed {name}")))
 }
 
+pub async fn remove_payer(State(st): State<AppState>, ctx: Ctx, Path(id): Path<i64>) -> Res {
+    let mut tx = st.db.begin().await?;
+    let (name, payee): (String, String) = sqlx::query_as("SELECT name, payee_normalized FROM income_sources WHERE id = $1").bind(id).fetch_optional(&mut *tx).await?.or_404()?;
+    let name = crate::categorize::payees::recase(name, &payee);
+    sources::remove(&mut tx, id).await?;
+    tx.commit().await?;
+    Ok(ctx.redirect_notice("/income", &format!("Removed {name}")))
+}
+
+#[derive(Deserialize)]
+pub struct PayerForm {
+    payee: String,
+    #[serde(default)]
+    name: String,
+    category_id: Option<String>,
+}
+
+pub async fn add_payer(State(st): State<AppState>, ctx: Ctx, Form(f): Form<PayerForm>) -> Res {
+    let mut tx = st.db.begin().await?;
+    match sources::add(&mut tx, &f.payee, &f.name, f.category_id.and_then(|c| c.parse().ok()), ctx.today).await {
+        Ok(()) => {
+            tx.commit().await?;
+            Ok(ctx.redirect_notice("/income", "Added. Their deposits are now tagged automatically"))
+        }
+        Err(e) => Ok(ctx.redirect_alert("/income", &e)),
+    }
+}
+
 pub async fn detect_income(State(st): State<AppState>, ctx: Ctx) -> Res {
     let mut conn = st.db.acquire().await?;
     let found = sources::refresh(&mut conn, ctx.today).await?;

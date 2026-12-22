@@ -472,3 +472,74 @@ async fn a_share_count_never_becomes_a_security_name(db: PgPool) {
     sqlx::raw_sql(sql).execute(&db).await.unwrap();
     assert_eq!(name().await, "FIG", "no trade to read it from");
 }
+
+/// Your card through SimpleFIN, named and placed, then the same card through a newly linked Plaid with more history.
+async fn card_then_plaid(db: &PgPool) -> (Uuid, Uuid) {
+    let (sf, pl) = (connection(db, "simplefin").await, connection(db, "plaid").await);
+    let first = account(db, sf, "Sapphire (1234)", "credit_card").await;
+    let new = account(db, pl, "Ultimate Rewards (1234)", "credit_card").await;
+    sqlx::query("UPDATE accounts SET display_name = 'My Sapphire', display_order = 7, created_at = now() - interval '4 days' WHERE id = $1").bind(first).execute(db).await.unwrap();
+    sqlx::query("UPDATE accounts SET display_order = 42 WHERE id = $1").bind(new).execute(db).await.unwrap();
+    txn(db, first, "simplefin", day(-5), -4_100, "SUSHI", false).await;
+    txn(db, first, "simplefin", day(-20), 60_000, "Payment", false).await;
+    for (d, amt, desc) in [(-5, -4_100, "Sushi"), (-20, 60_000, "Payment Thank You"), (-1, -900, "New"), (-200, -5_000, "Old")] {
+        txn(db, new, "plaid", day(d), amt, desc, false).await;
+    }
+    balance(db, first, "simplefin", day(-4), -44_000).await;
+    balance(db, new, "plaid", day(0), -55_000).await;
+    (first, new)
+}
+
+async fn check_card(db: &PgPool, first: Uuid) {
+    let shown: Vec<(Uuid, Option<String>, i32)> = sqlx::query_as("SELECT id, display_name, display_order FROM accounts WHERE NOT hidden").fetch_all(db).await.unwrap();
+    assert_eq!(shown, vec![(first, Some("My Sapphire".into()), 7)], "the account you had, as you had it");
+    let rows = counted(db).await;
+    assert_eq!((rows.len(), rows.iter().map(|r| r.1).sum::<i64>()), (4, 60_000 - 10_000), "both sources' charges, once each");
+    assert_eq!(latest_balance(db, first).await, -55_000, "SimpleFIN is stuck four days back, so Plaid's balance is used");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn linking_a_second_source_adds_to_the_account_you_had(db: PgPool) {
+    let (first, _) = card_then_plaid(&db).await;
+    let mut conn = db.acquire().await.unwrap();
+    assert_eq!(dedupe::link(&mut conn).await.unwrap(), 1);
+    check_card(&db, first).await;
+    // Once SimpleFIN catches up, today's figure is its own again.
+    balance(&db, first, "simplefin", day(0), -53_000).await;
+    merge(&db).await;
+    assert_eq!(latest_balance(&db, first).await, -53_000);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_card_its_newer_copy_replaced_is_put_back(db: PgPool) {
+    let (first, new) = card_then_plaid(&db).await;
+    sqlx::query("UPDATE accounts SET duplicate_of = $2, hidden = true WHERE id = $1").bind(first).bind(new).execute(&db).await.unwrap();
+    // While Plaid's copy counted, its payment was paired as a transfer.
+    sqlx::query("UPDATE transactions SET kind = 'transfer', transfer_group_id = gen_random_uuid(), category_id = (SELECT id FROM categories WHERE kind = 'transfer' LIMIT 1) WHERE account_id = $1 AND amount_cents = 60000")
+        .bind(new)
+        .execute(&db)
+        .await
+        .unwrap();
+    sqlx::raw_sql(include_str!("../migrations/0028_first_copy_counts.sql")).execute(&db).await.unwrap();
+    let mut conn = db.acquire().await.unwrap();
+    dedupe::link(&mut conn).await.unwrap();
+    dedupe::link(&mut conn).await.unwrap(); // only once
+    check_card(&db, first).await;
+    let (kind, paired): (String, bool) =
+        sqlx::query_as("SELECT kind, transfer_group_id IS NOT NULL FROM transactions WHERE account_id = $1 AND amount_cents = 60000").bind(first).fetch_one(&db).await.unwrap();
+    assert_eq!((kind.as_str(), paired), ("transfer", true), "a card payment isn't income");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn stored_card_payments_and_refunds_stop_being_income(db: PgPool) {
+    let c = connection(&db, "plaid").await;
+    let (card, cash) = (account(&db, c, "Card", "credit_card").await, account(&db, c, "Checking", "checking").await);
+    txn(&db, card, "plaid", day(-200), 50_000, "AUTOMATIC PAYMENT - THANK", false).await;
+    txn(&db, card, "plaid", day(-100), 20_000, "AMAZON MKTPLACE PMTS", false).await;
+    let yours = txn(&db, card, "plaid", day(-50), 5_000, "Bonus", false).await;
+    sqlx::query("UPDATE transactions SET kind_locked = true WHERE id = $1").bind(yours).execute(&db).await.unwrap();
+    txn(&db, cash, "plaid", day(-10), 300_000, "PAYMENT FROM ACME", false).await;
+    sqlx::raw_sql(include_str!("../migrations/0029_card_credits_not_income.sql")).execute(&db).await.unwrap();
+    let kinds: Vec<String> = sqlx::query_scalar("SELECT kind FROM transactions ORDER BY posted_date").fetch_all(&db).await.unwrap();
+    assert_eq!(kinds, ["transfer", "refund", "income", "income"]);
+}

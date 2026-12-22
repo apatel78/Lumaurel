@@ -8,7 +8,7 @@ import { RowPanel } from "../components/TxnPanel"
 import { Holdings, payoffLine } from "./Investments"
 import { confirmDialog } from "../confirm"
 import { Grip, SortableList, type Handle } from "../components/Sortable"
-import { FoldCard, FoldHead, useCollapsed } from "../components/Fold"
+import { Card, FoldCard, FoldHead, useCollapsed } from "../components/Fold"
 import type { PageProps } from "./types"
 
 /** Cards in side-by-side columns whose tops line up. Each goes to the shortest column, in order. */
@@ -246,7 +246,7 @@ function DuplicatePair({ x, run }: { x: AccountFull & { kept: AccountFull }; run
   const save = async () => {
     const pick = sides.find((a) => a.id === choice)
     if (!pick) return
-    const ok = await confirmDialog(`Count only ${pick.source} for ${x.kept.name}?\n\nSome transactions may not appear if only one source is used.`, { confirm: "Save", danger: false })
+    const ok = await confirmDialog(`Make ${pick.source} the main copy of ${x.kept.name}?\n\nTransactions from both stay combined.`, { confirm: "Save", danger: false })
     if (!ok) return setChoice(null)
     if (pick.id === x.kept.id) setChoice(null)
     else if (await run(api.useThisCopy(x.id))) setChoice(null)
@@ -261,7 +261,7 @@ function DuplicatePair({ x, run }: { x: AccountFull & { kept: AccountFull }; run
           </div>
         ))}
       </div>
-      <div className="seg dup-seg" role="group" aria-label={`Count only one source for ${x.kept.name}`}>
+      <div className="seg dup-seg" role="group" aria-label={`Main copy of ${x.kept.name}`}>
         {sides.map((a) => (
           <button key={a.id} type="button" aria-pressed={choice === a.id} onClick={() => setChoice(choice === a.id ? null : a.id)}>
             {a.source}
@@ -393,7 +393,7 @@ export function AccountsPage({ version, run }: PageProps) {
           {!isShut("duplicates") && (
             <>
               <p className="hint" style={{ marginTop: -8 }}>
-                {sourcesNote(d.duplicates)} Transactions are combined between them and duplicates are removed. To count just one source, pick it and save.
+                {sourcesNote(d.duplicates)} Transactions are combined between them and each one counts once. The one you had first is the main copy; to change it, pick the other and save.
               </p>
               {linking && (
                 <form
@@ -645,7 +645,7 @@ export function AccountPage({ id, o, version, run }: PageProps & { id: string })
         <Stat label="Source" value={a.is_manual ? "Manual" : "Synced"} sub={a.is_manual ? "You enter balances" : a.stale ? staleNote(a) : d.last_sync_label} />
       </div>
       <div className="row">
-        <FoldCard id="ac-history" title="Balance history" style={{ flex: "2 1 520px" }} head={<>{d.history.length > 1 && (
+        <Card title="Balance history" style={{ flex: "2 1 520px" }} head={<>{d.history.length > 1 && (
               <div className="range-bar">
                 <div className="seg" role="group" aria-label="Date range">
                   {RANGES.map(([k, label]) => (
@@ -681,7 +681,7 @@ export function AccountPage({ id, o, version, run }: PageProps & { id: string })
           ) : (
             <div className="empty">Not enough balances in this range. Try a wider one.</div>
           )}
-        </FoldCard>
+        </Card>
         <FoldCard id="ac-settings" title="Settings" style={{ flex: "1 1 320px" }}>
           <form
             className="form-grid one"
