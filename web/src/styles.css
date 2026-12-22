@@ -768,8 +768,6 @@ tr.is-pending td.num { font-style: italic; opacity: 0.8; }
 
 .hold-name { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .hold-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; max-width: 260px; }
-.hold-accts { flex: none; font-size: 11px; color: var(--muted); border: 1px solid var(--line, #2a2d33); border-radius: 999px; padding: 1px 8px; cursor: help; white-space: nowrap; }
-.hold-accts:hover, .hold-accts:focus { color: var(--text); outline: none; }
 .hold-name .ticker { flex: none; white-space: nowrap; }
 .hold-title { max-width: 190px; }
 .tx-hold th, .tx-hold td { padding-left: 8px; padding-right: 8px; }
@@ -777,3 +775,4 @@ tr.is-pending td.num { font-style: italic; opacity: 0.8; }
 .hold-title { max-width: 120px; }
 .tx-hold th, .tx-hold td { padding-left: 6px; padding-right: 6px; }
 .tx-hold td:nth-child(2) { white-space: nowrap; }
+.hold-title { max-width: 220px; }

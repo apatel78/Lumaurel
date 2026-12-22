@@ -148,12 +148,7 @@ export function Holdings({ d, period = true, scope = "all" }: { d: Pick<InvestPa
                   <tr key={`${h.id}-${h.accounts.join()}`}>
                     <td>
                       <div className="merchant hold-name">
-                        {h.symbol && <span className="ticker">{h.symbol}</span>} <span className="hold-title" title={oneAccount ? h.name : `${h.name}\n${h.accounts.join("\n")}`}>{h.name}</span>
-                        {!oneAccount && h.accounts.length > 1 && (
-                          <span className="hold-accts" title={h.accounts.join("\n")} tabIndex={0}>
-                            {h.accounts.length} accounts
-                          </span>
-                        )}
+                        {h.symbol && <span className="ticker" style={{ color: typeColor(h.type), background: `${typeColor(h.type)}1f` }}>{h.symbol}</span>} <span className="hold-title" title={h.name}>{h.name}</span>
                       </div>
                     </td>
                     <td className="muted">{securityTypeOne(h.type)}</td>
@@ -208,6 +203,9 @@ function useInvest(kind: "investments" | "hsa", version: number) {
   return { d, error, setPeriod, account, setAccount }
 }
 
+/** "Over the last year", "So far this year"… for the period buttons. */
+const periodPhrase = (k: string) => ({ "1M": "Over the last month", "3M": "Over the last 3 months", YTD: "So far this year", "1Y": "Over the last year", ALL: "All time" })[k] ?? `Over ${k}`
+
 export function InvestmentsPage({ version }: PageProps) {
   const { d, error, setPeriod, account, setAccount } = useInvest("investments", version)
   if (error) return <Failed error={error} />
@@ -224,11 +222,10 @@ export function InvestmentsPage({ version }: PageProps) {
       ) : (
         <>
           <div className="kpis">
-            <Stat label="Value" value={dollars(d.perf!.end_value_cents)} sub={`from ${dollars(d.perf!.start_value_cents)}`} />
-            <Stat label="Market gain" value={history ? signed(d.perf!.gain_cents, dollars) : "—"} tone={!history ? undefined : d.perf!.gain_cents >= 0 ? "good" : "bad"} sub={!history ? "Not enough history yet" : d.perf!.return_rate != null ? `${pct(d.perf!.return_rate)} return` : "return unknown"} />
-            <Stat label="You added" value={history ? signed(d.perf!.contributions_cents, dollars) : "—"} sub="deposits minus withdrawals" />
-            {cost && <Stat label="Gain on cost" value={signed(cost.gain_cents, dollars)} tone={cost.gain_cents >= 0 ? "good" : "bad"} sub={`cost basis ${dollars(cost.cost_cents)}${cost.missing ? ` · ${cost.missing} without one` : ""}`} />}
-            <Stat label="Total change" value={history ? signed(d.perf!.change_cents, dollars) : "—"} tone={!history ? undefined : d.perf!.change_cents >= 0 ? "good" : "bad"} sub={`over ${d.period.key === "ALL" ? "all time" : d.period.key}`} />
+            <Stat label="Value" value={dollars(d.perf!.end_value_cents)} />
+            <Stat label="Change" value={history ? signed(d.perf!.change_cents, dollars) : "—"} tone={!history ? undefined : d.perf!.change_cents >= 0 ? "good" : "bad"} sub={!history ? "Not enough history yet" : periodPhrase(d.period.key)} />
+            <Stat label="Market gain" value={history ? signed(d.perf!.gain_cents, dollars) : "—"} tone={!history ? undefined : d.perf!.gain_cents >= 0 ? "good" : "bad"} sub={!history ? "Not enough history yet" : periodPhrase(d.period.key)} />
+            <Stat label="Gain on cost" value={cost ? signed(cost.gain_cents, dollars) : "—"} tone={!cost ? undefined : cost.gain_cents >= 0 ? "good" : "bad"} sub={cost ? <span title={`On ${dollars(cost.cost_cents)} cost basis${cost.missing ? `; ${cost.missing} holdings have no cost basis and are left out` : ""}`}>Since you bought them</span> : "No cost basis reported"} />
           </div>
           <div className="row">
             <div className="acct-chart" style={{ flex: "2 1 520px", minWidth: 0, display: "flex", flexDirection: "column" }}>
