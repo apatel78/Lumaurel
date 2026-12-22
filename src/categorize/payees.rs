@@ -4,7 +4,10 @@
 //!   "AMAZON MKTP US*2K4AB1C23"          -> "AMAZON MKTP US"
 
 use regex::Regex;
+use std::collections::HashSet;
 use std::sync::LazyLock;
+
+use super::casing;
 
 const STATES: &str = "AL|AK|AZ|AR|CA|CO|CT|DE|DC|FL|GA|HI|ID|IL|IN|IA|KS|KY|LA|ME|MD|MA|MI|MN|MS|MO|MT|NE|NV|NH|NJ|NM|NY|NC|ND|OH|OK|OR|PA|RI|SC|SD|TN|TX|UT|VT|VA|WA|WV|WI|WY";
 
@@ -70,9 +73,27 @@ pub fn normalize(raw: &str) -> String {
 
 /// "BLUE BOTTLE COFFEE" -> "Blue Bottle Coffee".
 pub fn display(normalized: &str) -> String {
-    let lower = normalized.to_lowercase();
-    let s = WORD_START.replace_all(&lower, |c: &regex::Captures| format!("{}{}", &c[1], c[2].to_uppercase()));
-    ACRONYMS.replace_all(&s, |c: &regex::Captures| c[0].to_uppercase()).to_string()
+    display_with(normalized, &HashSet::new())
+}
+
+/// As `display`, with these ticker symbols kept in capitals.
+pub fn display_with(normalized: &str, tickers: &HashSet<String>) -> String {
+    // "Purchase" is dropped from card text, but a fund's "purchase into" needs it.
+    let whole = if normalized.starts_with("INTO ") { format!("PURCHASE {normalized}") } else { normalized.to_string() };
+    // A sentence whose amount was taken out ("ACH DEPOSIT OF $ .00 INTO ... - TRANSFER") is named by what it says first.
+    static AMOUNT: LazyLock<Regex> = LazyLock::new(|| re(r" OF \$.*\z"));
+    static KIND: LazyLock<Regex> = LazyLock::new(|| re(r"\A(.*\b(?:INTEREST|DIVIDEND|TRANSFER|DEPOSIT|FEE)\b.*) - (?:INTEREST|DIVIDEND|TRANSFER|DEPOSIT|FEE)\z"));
+    let whole = AMOUNT.replace(&whole, "");
+    casing::title(&KIND.replace(&whole, "$1"), tickers)
+}
+
+/// A name the app once saved for a merchant with a capital on every word ("Department Of Education"),
+/// as it would be named now. One you typed yourself comes back as it is.
+pub fn recase(name: String, payee: &str) -> String {
+    let lower = payee.to_lowercase();
+    let old = WORD_START.replace_all(&lower, |c: &regex::Captures| format!("{}{}", &c[1], c[2].to_uppercase()));
+    let old = ACRONYMS.replace_all(&old, |c: &regex::Captures| c[0].to_uppercase());
+    if !payee.is_empty() && name == old { display(payee) } else { name }
 }
 
 /// Robinhood words a trade as a sentence full of numbers: "Deposit of 0.025000 ETH totaling $41.25." or
@@ -115,8 +136,18 @@ mod tests {
         assert_eq!(normalize("AMAZON MKTP US*2K4AB1C23"), "AMAZON MKTP US");
         assert_eq!(normalize("STARBUCKS STORE 0421"), "STARBUCKS");
         assert_eq!(display("BLUE BOTTLE COFFEE"), "Blue Bottle Coffee");
-        assert_eq!(display("ACME CORP PAYROLL PPD ID"), "Acme Corp Payroll Ppd Id");
+        assert_eq!(display("ACME CORP PAYROLL PPD ID"), "Acme Corp Payroll PPD ID");
         assert_eq!(display("AMAZON MKTP US"), "Amazon Mktp US");
+    }
+
+    #[test]
+    fn names_saved_the_old_way_are_recased_but_yours_are_not() {
+        assert_eq!(recase("Department Of Education".into(), "DEPARTMENT OF EDUCATION"), "Department of Education");
+        assert_eq!(recase("department of ed".into(), "DEPARTMENT OF EDUCATION"), "department of ed");
+        assert_eq!(recase("SimpleFin".into(), ""), "SimpleFin");
+        assert_eq!(display("ACH DEPOSIT OF $ .00 INTO ROBINHOOD ROTH IRA ACCOUNT ENDING IN - TRANSFER"), "ACH Deposit");
+        assert_eq!(display("INTEREST ON CONTRIBUTION (IRA MATCH) - INTEREST"), "Interest on Contribution (IRA Match)");
+        assert_eq!(display("INTO FIDELITY GOVERNMENT MONEY MARKET"), "Purchase into Fidelity Government Money Market");
     }
 
     #[test]

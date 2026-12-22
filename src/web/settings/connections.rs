@@ -164,6 +164,14 @@ fn history_note(plaid: bool, asked: chrono::NaiveDate, oldest: Option<chrono::Na
     })
 }
 
+/// A bank whose balances stopped moving while the link around it kept syncing.
+fn stuck_note(plaid: bool, bank: &str, since: &str) -> String {
+    if plaid {
+        return format!("{bank} hasn't sent Plaid anything newer than {since}. If it stays this way, use Add more accounts to sign in to it again");
+    }
+    format!("{bank}: SimpleFIN has had nothing newer since {since}, so syncing here can't bring more. Open SimpleFIN's website and reconnect {bank} there")
+}
+
 pub async fn connections_page(State(st): State<AppState>, ctx: Ctx) -> Res {
     let mut conn = st.db.acquire().await?;
     let rows: Vec<(Uuid, String, String, Option<DateTime<Utc>>, Value, Option<DateTime<Utc>>)> =
@@ -197,10 +205,17 @@ pub async fn connections_page(State(st): State<AppState>, ctx: Ctx) -> Res {
                 None => by_inst.push(InstAccounts { name: inst, accounts: vec![shown] }),
             }
         }
+        let mut stuck: Vec<(String, chrono::NaiveDate)> = vec![];
+        for g in &by_inst {
+            let dates: Vec<chrono::NaiveDate> = mine.iter().filter(|a| a.institution == g.name).filter_map(|a| a.balance_date).collect();
+            if let Some(d) = dates.iter().max().filter(|d| (ctx.today - **d).num_days() > crate::models::STALE_DAYS) {
+                stuck.push((g.name.clone(), *d));
+            }
+        }
         by_inst.sort_by_key(|g| g.name.to_lowercase());
         let names = mine.len();
         let backfill: Option<Backfill> = settings::get(&mut conn, &backfill_key(id)).await?.and_then(|v| serde_json::from_value(v).ok());
-        let msgs = messages
+        let mut msgs: Vec<(bool, String)> = messages
             .as_array()
             .map(|a| {
                 a.iter()
@@ -213,15 +228,22 @@ pub async fn connections_page(State(st): State<AppState>, ctx: Ctx) -> Res {
             })
             .unwrap_or_default();
         let plaid = provider == "plaid";
+        // The link itself is fine, so nothing else says this: one bank behind it has stopped updating. When the whole
+        // link is failing, its own error covers it.
+        if last_success.is_some_and(|t| Utc::now() - t < chrono::Duration::days(2)) {
+            for (bank, since) in &stuck {
+                msgs.push((false, stuck_note(plaid, bank, &since.format("%b %-d").to_string())));
+            }
+        }
         let oldest = oldest_by_link.get(&id).copied();
         let note = backfill.as_ref().filter(|b| !b.running()).and_then(|b| history_note(plaid, st.cfg.local_date(b.next_end), oldest));
         views.push(ConnView {
             id,
             plaid,
             syncing: syncing.contains(&id),
-            sub: format!("{} · Last success {}", pluralize(names as i64, "account"), ui::time_label(last_success, ctx.tz)),
+            sub: format!("{} · Last success {}", pluralize(names as i64, "account"), ui::within(ui::time_label(last_success, ctx.tz))),
             messages: msgs,
-            paused: backoff.filter(|b| *b > Utc::now()).map(|b| ui::time_label(Some(b), ctx.tz)),
+            paused: backoff.filter(|b| *b > Utc::now()).map(|b| ui::within(ui::time_label(Some(b), ctx.tz))),
             history_running: backfill.as_ref().is_some_and(|b| b.running()),
             history_end: backfill.as_ref().map(|b| b.next_end),
             // Only Plaid can be asked for more than the year already loaded, and only up to two years; and
@@ -310,7 +332,7 @@ pub async fn connections_page(State(st): State<AppState>, ctx: Ctx) -> Res {
         plaid_running: plaid_links.iter().any(|c| c.history_running),
         plaid_syncing: plaid_links.iter().any(|c| c.syncing),
         plaid_more: plaid_links.iter().any(|c| c.history_more) && plaid_note.is_none(),
-        plaid_last: ui::time_label(plaid_last, ctx.tz),
+        plaid_last: ui::within(ui::time_label(plaid_last, ctx.tz)),
         plaid_links,
         connections,
         plaid: st.cfg.plaid_configured(),

@@ -678,6 +678,14 @@ html:has(dialog.panel[open]) { overflow: hidden; }
 .apy-hero .chip-src.yours { color: var(--accent); border-color: var(--accent); }
 .apy-hero .chip-src.estimated { color: var(--good); border-color: var(--good); }
 .tx-head > .fold-head { flex: 1; padding: 0; }
+.tx-head > div > .fold-head { gap: 12px; }
+/* A card's controls drop below its title when there isn't room beside it. */
+.fold-card .fold-head { flex-wrap: wrap; }
+.fold-head .link-btn.small { align-self: center; }
+.fold-card .fold-title { flex: 1 1 140px; }
+.fold-card .fold-title .sub { display: block; }
+/* Beside a taller card, a folded one keeps to its own height. */
+.fold-card.folded { align-self: flex-start; }
 .month-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; font-size: 13px; margin-bottom: -8px; }
 .range-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .range-dates { display: inline-flex; align-items: center; gap: 6px; }

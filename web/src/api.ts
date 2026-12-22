@@ -30,7 +30,10 @@ export interface Txn {
   id: string
   date: string
   title: string
+  /** Exactly as the bank sent it. */
   description: string
+  /** The same in readable capitals, for lists. */
+  text: string
   account: string
   institution?: string
   amount_cents: Cents

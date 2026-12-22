@@ -9,6 +9,7 @@ use rust_decimal::Decimal;
 use sqlx::PgConnection;
 use uuid::Uuid;
 
+use crate::investments::names;
 use crate::models::{guess_security_type, security_key};
 use crate::providers::Holding;
 
@@ -53,18 +54,20 @@ pub async fn ingest(
     }
     let mut ids: Vec<i64> = vec![];
     for (key, h) in &merged {
+        let junk = names::is_junk(&h.name);
         let sec_id: i64 = sqlx::query_scalar(
             "INSERT INTO securities (source_key, symbol, name, security_type) VALUES ($1, $2, $3, $4)
-             -- A file's wording doesn't rename a security your other accounts already hold.
-             ON CONFLICT (source_key) DO UPDATE SET name = CASE WHEN $5 = 'csv' THEN securities.name ELSE excluded.name END,
+             -- A file's wording doesn't rename a security your other accounts already hold, and neither does a non-name (1.000 shares of FIG).
+             ON CONFLICT (source_key) DO UPDATE SET name = CASE WHEN $5 = 'csv' OR $6 THEN securities.name ELSE excluded.name END,
                security_type = CASE WHEN securities.type_locked THEN securities.security_type ELSE excluded.security_type END
              RETURNING id",
         )
         .bind(key)
         .bind(h.symbol.as_ref().map(|s| s.to_uppercase()))
-        .bind(&h.name)
+        .bind(if junk { h.symbol.as_ref().map_or(h.name.clone(), |s| s.to_uppercase()) } else { h.name.clone() })
         .bind(guess_security_type(h.symbol.as_deref(), &h.name))
         .bind(source)
+        .bind(junk)
         .fetch_one(&mut *db)
         .await?;
         sqlx::query(

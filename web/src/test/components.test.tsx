@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { Account, Txn } from "../api"
 import { MonthBars, MonthSwitch } from "../components/Bits"
 import { CategoryPill } from "../components/Transactions"
+import { FoldCard } from "../components/Fold"
 import { Sidebar } from "../components/Sidebar"
 import { Grip, SortableList } from "../components/Sortable"
 import { owedAcross } from "../components/Cards"
@@ -27,7 +28,7 @@ afterEach(() => {
 })
 
 const txn = (over: Partial<Txn>): Txn => ({
-  id: "t", date: "2026-12-01", title: "Rent", description: "RENT", account: "Checking", amount_cents: -100, pending: false, kind: "expense",
+  id: "t", date: "2026-12-01", title: "Rent", description: "RENT", text: "Rent", account: "Checking", amount_cents: -100, pending: false, kind: "expense",
   category_id: null, needs_review: true, split_count: 0, merchant: "Rent", display_name: null, alias: null, trip_id: null, trip_name: null,
   category_locked: false, note: null, ...over,
 })
@@ -160,5 +161,32 @@ describe("Overview and Spending figures", () => {
   it("adds up what's left category by category", () => {
     // Going over Dining doesn't use up what's left on Education; unlimited categories don't count.
     expect(limitsLeft([{ spent_cents: 15476, limit_cents: 10000 }, { spent_cents: 0, limit_cents: 25050 }, { spent_cents: 185000, limit_cents: null }])).toBe(25050)
+  })
+})
+
+describe("FoldCard", () => {
+  const cards = (
+    <>
+      <FoldCard id="t-one" title="One" head={<button>Control</button>}>First body</FoldCard>
+      <FoldCard id="t-two" title="Two">Second body</FoldCard>
+    </>
+  )
+  const chev = (name: string) => el.querySelector<HTMLButtonElement>(`.fold-chev[aria-label$="${name}"]`)!
+  it("hides the body and controls, and every folded card is remembered", () => {
+    localStorage.removeItem("lumaurel-accounts-collapsed")
+    render(cards)
+    act(() => chev("One").click())
+    expect(el.textContent).not.toContain("First body")
+    expect(el.textContent).not.toContain("Control")
+    expect(el.textContent).toContain("Second body")
+    act(() => chev("Two").click())
+    act(() => root.unmount())
+    root = createRoot(el)
+    render(cards)
+    expect(el.textContent).toBe("OneTwo")
+    act(() => chev("One").click())
+    expect(el.textContent).toContain("First body")
+    expect(el.textContent).not.toContain("Second body")
+    localStorage.removeItem("lumaurel-accounts-collapsed")
   })
 })

@@ -5,7 +5,7 @@ use serde_json::Value;
 use sqlx::PgConnection;
 use uuid::Uuid;
 
-use crate::categorize::payees;
+use crate::categorize::{casing, payees};
 
 pub const ACCOUNT_TYPES: [&str; 9] = ["checking", "savings", "hysa", "credit_card", "brokerage", "retirement", "hsa", "loan", "other"];
 pub const LIABILITIES: [&str; 2] = ["credit_card", "loan"];
@@ -159,6 +159,9 @@ pub fn tidy_name(raw: &str) -> String {
     if out.is_empty() { raw.trim().to_string() } else { out }
 }
 
+/// A synced account with nothing newer than this many days is behind.
+pub const STALE_DAYS: i64 = 3;
+
 impl Account {
     pub fn name(&self) -> String {
         self.display_name.clone().filter(|n| !n.trim().is_empty()).unwrap_or_else(|| tidy_name(&self.source_name))
@@ -177,7 +180,10 @@ impl Account {
     }
     pub fn stale(&self, now: impl crate::ui::Num<DateTime<Utc>>) -> bool {
         let now = now.get();
-        !self.is_manual && self.last_new_data_at.is_none_or(|t| now - t > Duration::days(3))
+        // A bank its aggregator can't reach keeps coming back with the same old balance, and sometimes a stray
+        // transaction, so the balance's own date counts too.
+        let old = self.balance_date.is_some_and(|d| (now.date_naive() - d).num_days() > STALE_DAYS);
+        !self.is_manual && (old || self.last_new_data_at.is_none_or(|t| now - t > Duration::days(STALE_DAYS)))
     }
 
     /// All accounts (with their newest balance), in display order.
@@ -252,6 +258,7 @@ pub struct TxnRow {
     pub account_name: String,
     /// Where the account is held (Chase, Fidelity), so two accounts both called "Checking" can be told apart.
     pub account_institution: String,
+    pub account_type: String,
     pub posted_date: NaiveDate,
     pub amount_cents: i64,
     pub description_raw: String,
@@ -270,7 +277,7 @@ pub struct TxnRow {
     pub trip_name: Option<String>,
 }
 
-pub const TXN_ROW_SELECT: &str = "SELECT t.id, t.account_id, coalesce(a.display_name, a.source_name) AS account_name, a.institution AS account_institution, t.posted_date,
+pub const TXN_ROW_SELECT: &str = "SELECT t.id, t.account_id, coalesce(a.display_name, a.source_name) AS account_name, a.institution AS account_institution, a.account_type, t.posted_date,
     t.amount_cents, t.description_raw, t.payee_normalized, t.pending, t.category_id, t.category_locked, t.kind, t.note,
     (SELECT count(*) FROM transaction_splits s WHERE s.transaction_id = t.id) AS split_count,
     t.display_name, al.display_name AS alias, t.trip_id, tr.name AS trip_name
@@ -280,7 +287,23 @@ pub const TXN_ROW_SELECT: &str = "SELECT t.id, t.account_id, coalesce(a.display_
 
 impl TxnRow {
     pub fn payee(&self) -> String {
-        payees::display(&self.payee_normalized)
+        let p = &self.payee_normalized;
+        if !self.investing() {
+            return payees::display(p);
+        }
+        let mut tickers = casing::tickers(&self.description_raw);
+        // A trade is often just the ticker.
+        if p.len() <= 5 && p.chars().all(|c| c.is_ascii_alphabetic()) && p != "CASH" && p != "FEE" {
+            tickers.insert(p.clone());
+        }
+        payees::display_with(p, &tickers)
+    }
+    fn investing(&self) -> bool {
+        matches!(self.account_type.as_str(), "brokerage" | "retirement" | "hsa")
+    }
+    /// The bank's text in readable capitals.
+    pub fn text(&self) -> String {
+        casing::describe(&self.description_raw, self.investing())
     }
     /// Your name for it if you gave one, else the cleaned-up merchant, else the bank's text.
     pub fn title(&self) -> String {
@@ -288,7 +311,7 @@ impl TxnRow {
             return n.clone();
         }
         let p = self.payee();
-        if p.is_empty() { self.description_raw.clone() } else { p }
+        if p.is_empty() { self.text() } else { p }
     }
 
     pub async fn by_ids(db: &mut PgConnection, ids: &[Uuid]) -> sqlx::Result<Vec<TxnRow>> {

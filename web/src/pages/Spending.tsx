@@ -5,6 +5,7 @@ import { categoryColor, dollars, money, signed, toInput, txnDate } from "../form
 import { Failed, Loading, MonthBars, PendingTag, MonthSwitch, PageHead, Stat, useReturnFocus } from "../components/Bits"
 import { CategoryPill } from "../components/Transactions"
 import { RowPanel } from "../components/TxnPanel"
+import { FoldCard } from "../components/Fold"
 import type { PageProps } from "./types"
 
 /** ?month= in the hash, so reloads and back/forward keep it. */
@@ -93,25 +94,17 @@ export function SpendingPage({ o, version, run }: PageProps) {
           }
         />
         <Stat label="Soft limits" value={d.budgeted_cents ? dollars(d.budgeted_cents) : "None"} sub={d.budgeted_cents ? [limitsLeft(d.rows) > 0 && `${dollars(limitsLeft(d.rows))} left`, limitsOver(d.rows) > 0 && `${dollars(limitsOver(d.rows))} over`].filter(Boolean).join(", ") || "All used" : "Set one on any category below"} />
-        <Stat label="Daily average" value={dollars(d.total_cents / Math.max(1, d.month.day))} sub={`over ${d.month.day} days`} />
+        <Stat label="Daily average" value={dollars(d.total_cents / Math.max(1, d.month.day))} sub={`Over ${d.month.day} day${d.month.day === 1 ? "" : "s"}`} />
       </div>
       <MonthlyBudget d={d} run={run} />
-      <section className="card">
-        <div className="card-head">
-          <h2>Last 12 months</h2>
-          <span className="muted" style={{ fontSize: 12 }}>
+      <FoldCard id="sp-months" title="Last 12 months" head={<><span className="muted" style={{ fontSize: 12 }}>
             Pick a month to open it
-          </span>
-        </div>
+          </span></>}>
         <MonthBars points={d.trend} selected={d.month.key} onPick={(k) => setMonth(k >= o.today.slice(0, 7) ? undefined : k)} label="Spending by month" />
-      </section>
-      <section className="card">
-        <div className="card-head">
-          <h2>By category</h2>
-          <span className="muted" style={{ fontSize: 12 }}>
+      </FoldCard>
+      <FoldCard id="sp-categories" title="By category" head={<><span className="muted" style={{ fontSize: 12 }}>
             Limits are soft: going over is fine · <a href="#/rules">Autosort</a>
-          </span>
-        </div>
+          </span></>}>
         {rows.length === 0 && <div className="empty">Nothing spent this month yet</div>}
         <ul className="cat-list">
           {rows.map((r) => {
@@ -147,10 +140,9 @@ export function SpendingPage({ o, version, run }: PageProps) {
             )
           })}
         </ul>
-      </section>
+      </FoldCard>
       {others.length > 0 && (
-        <section className="card">
-          <h2>Nothing spent yet</h2>
+        <FoldCard id="sp-nothing" title="Nothing spent yet">
           <ul className="chip-list">
             {others.map((c) =>
               editing === c.id ? (
@@ -167,7 +159,7 @@ export function SpendingPage({ o, version, run }: PageProps) {
               ),
             )}
           </ul>
-        </section>
+        </FoldCard>
       )}
     </>
   )
@@ -184,10 +176,7 @@ function MonthlyBudget({ d, run }: { d: Data; run: PageProps["run"] }) {
   const days = d.month.days_in_month - d.month.day + 1
   const save = async (value: string) => (await run(api.setBudget(d.month.key, value))) && setEditing(false)
   return (
-    <section className="card">
-      <div className="card-head">
-        <h2>Monthly budget</h2>
-        {!editing && (
+    <FoldCard id="sp-budget" title="Monthly budget" head={<>{!editing && (
           <button
             className="link-btn small"
             onClick={() => {
@@ -197,8 +186,7 @@ function MonthlyBudget({ d, run }: { d: Data; run: PageProps["run"] }) {
           >
             {budget == null ? "Set a budget" : "Change"}
           </button>
-        )}
-      </div>
+        )}</>}>
       {editing ? (
         <BudgetForm start={start} removable={budget != null} onSave={save} onCancel={() => setEditing(false)} />
       ) : budget == null ? (
@@ -217,7 +205,7 @@ function MonthlyBudget({ d, run }: { d: Data; run: PageProps["run"] }) {
           </div>
         </>
       )}
-    </section>
+    </FoldCard>
   )
 }
 
@@ -301,12 +289,10 @@ export function CategoryDetail({ id, o, version, run, kind }: PageProps & { id: 
         )}
       </div>
       <div className="row">
-        <section className="card" style={{ flex: "2 1 480px" }}>
-          <h2>Last 12 months</h2>
+        <FoldCard id="cat-months" title="Last 12 months" style={{ flex: "2 1 480px" }}>
           <MonthBars points={d.trend} selected={d.month.key} onPick={(k) => setMonth(k >= o.today.slice(0, 7) ? undefined : k)} color={color} label={`${c.name} by month`} />
-        </section>
-        <section className="card" style={{ flex: "1 1 300px" }}>
-          <h2>{income ? "Who paid" : "Top merchants"}</h2>
+        </FoldCard>
+        <FoldCard id="cat-merchants" title={income ? "Who paid" : "Top merchants"} style={{ flex: "1 1 300px" }}>
           {d.merchants.length === 0 && <div className="muted">None this month</div>}
           <ul className="legend">
             {d.merchants.slice(0, 8).map((m) => (
@@ -318,12 +304,9 @@ export function CategoryDetail({ id, o, version, run, kind }: PageProps & { id: 
               </li>
             ))}
           </ul>
-        </section>
+        </FoldCard>
       </div>
-      <section className="tx-card">
-        <div className="tx-head">
-          <h2>{d.rows.length === 1 ? "1 transaction" : `${d.rows.length} transactions`}</h2>
-        </div>
+      <FoldCard id="cat-transactions" className="tx-card" title={d.rows.length === 1 ? "1 transaction" : `${d.rows.length} transactions`}>
         <table className="tx tx-mini">
           <tbody>
             {d.rows.map((t) => (
@@ -350,7 +333,7 @@ export function CategoryDetail({ id, o, version, run, kind }: PageProps & { id: 
           </tbody>
         </table>
         {d.rows.length === 0 && <div className="empty">No {c.name.toLowerCase()} {income ? "income" : "spending"} in {d.month.label}</div>}
-      </section>
+      </FoldCard>
       {d.rows.some((t) => t.id === openId) && <RowPanel t={d.rows.find((t) => t.id === openId)!} categories={o.categories} run={run} onClose={() => setOpenId(null)} />}
     </>
   )

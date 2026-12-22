@@ -1,3 +1,4 @@
+import { within } from "../format"
 import type { Account } from "../api"
 import { useEffect, useState } from "react"
 import { getTheme, setTheme, type Theme } from "../theme"
@@ -94,7 +95,7 @@ export function Sidebar({ page, accounts, uncategorized, lastSync, syncing, onSy
           <>
         <div className="sync-status">
           <span className="dot" style={{ background: stale.length ? "#d28e05" : "#16a34a" }} />
-          Synced {lastSync}
+          Synced {within(lastSync)}
         </div>
         <div className="muted" style={{ fontSize: 12 }}>
           {institutions} institution{institutions === 1 ? "" : "s"} · {accounts.length} account{accounts.length === 1 ? "" : "s"}

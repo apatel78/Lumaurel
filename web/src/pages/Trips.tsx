@@ -5,6 +5,7 @@ import { categoryColor, dateRange, dollars, inCurrency, money, signed, toInput, 
 import { CategoryPill } from "../components/Transactions"
 import { confirmDialog } from "../confirm"
 import { PendingTag, useReturnFocus } from "../components/Bits"
+import { FoldCard } from "../components/Fold"
 import type { PageProps } from "./types"
 
 function CategoryBar({ parts, cats }: { parts: { category_id: number | null; spent_cents: number }[]; cats: Category[] }) {
@@ -141,8 +142,7 @@ export function TripsPage({ o, version, run }: PageProps) {
       )}
       {trips && trips.length === 0 && !adding && <div className="card empty">No trips yet. Make one, then add the flights, hotel and dinners to it</div>}
       {!adding && ideas.length > 0 && (
-        <section className="card">
-          <h2>Were these trips?</h2>
+        <FoldCard id="tr-ideas" title="Were these trips?">
           <ul className="rec-list">
             {ideas.map((s) => (
               <li key={s.key} className="rec">
@@ -169,7 +169,7 @@ export function TripsPage({ o, version, run }: PageProps) {
               </li>
             ))}
           </ul>
-        </section>
+        </FoldCard>
       )}
       <div className="trip-grid">
         {trips?.map((t) => (
@@ -345,10 +345,7 @@ export function TripPage({ id, o, version, run }: PageProps & { id: number }) {
       </div>
       {t.note && <p className="muted">{t.note}</p>}
 
-      <section className="tx-card">
-        <div className="tx-head">
-          <h2>{d.rows.length} transaction{d.rows.length === 1 ? "" : "s"} in this trip</h2>
-        </div>
+      <FoldCard id="tr-transactions" className="tx-card" title={`${d.rows.length} transaction${d.rows.length === 1 ? "" : "s"} in this trip`}>
         {d.rows.length ? (
           <TxnTable
             onOpen={setOpenId}
@@ -363,26 +360,23 @@ export function TripPage({ id, o, version, run }: PageProps & { id: number }) {
         ) : (
           <div className="empty">Nothing here yet. Pick from the suggestions below, or select transactions anywhere and choose “Add to trip”</div>
         )}
-      </section>
+      </FoldCard>
 
       {(d.candidates.length + (d.bookings?.length ?? 0)) > 0 && (
-        <section className="tx-card">
-          <div className="tx-head">
-            <div>
-              <h2>Suggested for this trip</h2>
-              <div className="muted" style={{ fontSize: 13 }}>
-                Spending from the trip's dates (a day either side) and travel booked up to 90 days ahead. Repeating bills are left out
-              </div>
-            </div>
-            <div>
+        <FoldCard
+          id="tr-suggested"
+          className="tx-card"
+          title="Suggested for this trip"
+          sub={<span className="sub">Spending from the trip's dates (a day either side) and travel booked up to 90 days ahead. Repeating bills are left out</span>}
+          head={<div className="btn-row">
               <button className="btn-outline" onClick={() => setPicked(new Set(picked.size === (d.candidates.length + (d.bookings?.length ?? 0)) ? [] : [...(d.bookings ?? []), ...d.candidates].map((c) => c.id)))}>
                 {picked.size === (d.candidates.length + (d.bookings?.length ?? 0)) ? "Select none" : "Select all"}
               </button>
               <button className="btn-accent" disabled={!picked.size} onClick={() => act(api.addToTrip(t.id, [...picked]))}>
                 Add {picked.size || ""} to trip
               </button>
-            </div>
-          </div>
+            </div>}
+        >
           <TxnTable
             onOpen={setOpenId}
             rows={[...(d.bookings ?? []), ...d.candidates]}
@@ -398,7 +392,7 @@ export function TripPage({ id, o, version, run }: PageProps & { id: number }) {
               })
             }
           />
-        </section>
+        </FoldCard>
       )}
       {[...d.rows, ...d.candidates, ...(d.bookings ?? [])]
         .filter((r) => r.id === openId)

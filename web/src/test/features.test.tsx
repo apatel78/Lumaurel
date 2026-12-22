@@ -43,7 +43,7 @@ afterEach(() => {
 })
 
 const txn = (over: Partial<Txn>): Txn => ({
-  id: "t", date: "2026-12-01", title: "Card", description: "PAYMENT THANK YOU", account: "Card", amount_cents: 5000, pending: false, kind: "income",
+  id: "t", date: "2026-12-01", title: "Card", description: "PAYMENT THANK YOU", text: "Payment Thank You", account: "Card", amount_cents: 5000, pending: false, kind: "income",
   category_id: null, needs_review: true, split_count: 0, merchant: "Card", display_name: null, alias: null, trip_id: null, trip_name: null,
   category_locked: false, note: null, ...over,
 })

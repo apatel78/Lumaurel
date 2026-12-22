@@ -40,6 +40,8 @@ pub(super) struct TxnJson {
     date: NaiveDate,
     title: String,
     description: String,
+    /// The same in readable capitals, for lists.
+    text: String,
     account: String,
     institution: String,
     amount_cents: i64,
@@ -65,6 +67,7 @@ pub(super) fn txn_json(t: &TxnRow) -> TxnJson {
         date: t.posted_date,
         title: t.title(),
         description: t.description_raw.clone(),
+        text: t.text(),
         account: t.account_name.clone(),
         institution: t.account_institution.clone(),
         amount_cents: t.amount_cents,

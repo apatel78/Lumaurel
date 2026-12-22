@@ -60,7 +60,7 @@ async fn manual_rows(st: &AppState, ctx: &Ctx) -> Res<Vec<ManualRow>> {
             let mut sub = format!("{} · {}", a.institution, a.type_label());
             // Only say so when there has been an import; an account made by hand may never get one.
             if last.is_some() {
-                sub.push_str(&format!(" · Last import {}", ui::time_label(last, ctx.tz)));
+                sub.push_str(&format!(" · Last import {}", ui::within(ui::time_label(last, ctx.tz))));
             }
             if !kinds.is_empty() {
                 sub.push_str(&format!(" · Saved columns: {}", kinds.join(", ")));

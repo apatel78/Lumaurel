@@ -6,6 +6,7 @@ import { Grip, SortableList, type Handle } from "../components/Sortable"
 import { confirmDialog } from "../confirm"
 import { askForPasskey } from "../demo"
 import { isRounded, setRounded } from "../format"
+import { FoldCard } from "../components/Fold"
 import type { PageProps } from "./types"
 
 /** Settings that reach banks, files or sign-in. */
@@ -250,8 +251,7 @@ export function CategoriesPage({ version, run }: PageProps) {
   return (
     <div className="cat-page">
       <PageHead title="Categories" back={{ href: "#/settings", label: "settings" }} />
-      <section className="card">
-        <h2>New category</h2>
+      <FoldCard id="cg-new" title="New category">
         <form
           className="inline-form"
           onSubmit={async (e) => {
@@ -272,22 +272,18 @@ export function CategoriesPage({ version, run }: PageProps) {
             Add
           </button>
         </form>
-      </section>
+      </FoldCard>
       <div className="acct-grid">
         {KINDS.map(([k, l]) => {
           const list = cats.filter((c) => c.kind === k)
           const archived = list.filter((c) => c.archived).length
           return (
-            <section key={k} className="card">
-              <div className="kind-head">
-                <h2>{l}</h2>
-                <span className="count" aria-label={`${list.length - archived} in use`}>
+            <FoldCard key={k} id={`cg-${k}`} title={l} head={<div className="kind-head"><span className="count" aria-label={`${list.length - archived} in use`}>
                   {list.length - archived}
                 </span>
-                {archived > 0 && <span className="muted">{archived} archived</span>}
-              </div>
+                {archived > 0 && <span className="muted">{archived} archived</span>}</div>}>
               <CategoryList cats={list} run={run} />
-            </section>
+            </FoldCard>
           )
         })}
       </div>

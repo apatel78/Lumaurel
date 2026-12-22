@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react"
 import { api, type AccountFull, type AccountPage as One, type AccountsPage as Data, type LoanTerms, type Apy } from "../api"
-import { dollars, monthTitle, longDate, money, signed, toInput, txnDate } from "../format"
+import { dollars, monthTitle, longDate, money, parseDate, signed, toInput, txnDate, within } from "../format"
 import { AreaChart } from "../components/Charts"
 import { Chips, Failed, Loading, MonthSwitch, PageHead, PendingTag, Stat, useReturnFocus } from "../components/Bits"
 import { CategoryPill } from "../components/Transactions"
@@ -8,7 +8,7 @@ import { RowPanel } from "../components/TxnPanel"
 import { Holdings, payoffLine } from "./Investments"
 import { confirmDialog } from "../confirm"
 import { Grip, SortableList, type Handle } from "../components/Sortable"
-import { FoldHead, useCollapsed } from "../components/Fold"
+import { FoldCard, FoldHead, useCollapsed } from "../components/Fold"
 import type { PageProps } from "./types"
 
 /** Cards in side-by-side columns whose tops line up. Each goes to the shortest column, in order. */
@@ -280,18 +280,24 @@ function DuplicatePair({ x, run }: { x: AccountFull & { kept: AccountFull }; run
   )
 }
 
+/** What a synced account that fell behind says: since when, if its balance tells. */
+function staleNote(a: { balance_date: string | null }): string {
+  const old = a.balance_date && Date.now() - parseDate(a.balance_date).getTime() > 3 * 86_400_000
+  return old ? `No new data since ${txnDate(a.balance_date!)}` : "No new data in 3+ days"
+}
+
 function Row({ a, action, grip }: { a: AccountFull; action?: ReactNode; grip?: Handle }) {
   return (
     <li className="rec">
       {grip && <Grip {...grip} />}
       <a className="grow acct-link" href={`#/accounts/${a.id}`}>
         <div className="t">
-          {a.name} {a.is_manual && <span className="pending-tag">Manual</span>} {a.stale && <span className="pending-tag warn-tag">No new data in 3+ days</span>}
+          {a.name} {a.is_manual && <span className="pending-tag">Manual</span>} {a.stale && <span className="pending-tag warn-tag">{staleNote(a)}</span>}
         </div>
         <div className="s">
           {a.institution || "—"} · {a.type_label}
           {a.apy && ` · ${a.apy.percent.toFixed(2)}% ${a.account_type === "loan" ? "interest" : "APY"}${a.apy.source === "estimated" ? " (est.)" : ""}`}
-          {a.balance_date && ` · Updated ${longDate(a.balance_date)}`}
+          {a.balance_date && ` · Updated ${within(longDate(a.balance_date))}`}
         </div>
       </a>
       <div className="num amt">{a.balance_cents == null ? "—" : money(a.balance_cents)}</div>
@@ -327,7 +333,7 @@ export function AccountsPage({ version, run }: PageProps) {
   const owed = total(["credit", "loans"])
   return (
     <>
-      <PageHead title="Accounts" sub={`Synced ${d.last_sync_label}`}>
+      <PageHead title="Accounts" sub={`Synced ${within(d.last_sync_label)}`}>
         <a className="btn-outline" href="/settings/connections">
           Connections
         </a>
@@ -350,7 +356,7 @@ export function AccountsPage({ version, run }: PageProps) {
       <div className="kpis">
         <Stat label="Net worth" value={dollars(assets - owed)} />
         <Stat label="Assets" value={dollars(assets)} tone="good" />
-        <Stat label="Owed" value={dollars(owed)} sub="cards and loans" />
+        <Stat label="Owed" value={dollars(owed)} sub="Cards and loans" />
         <Stat label="Accounts" value={String(d.groups.reduce((s, g) => s + g.accounts.length, 0))} sub={d.hidden.length ? `${d.hidden.length} hidden` : "none hidden"} />
       </div>
       {editing && <EditAccounts d={d} run={run} onDone={() => setEditing(false)} />}
@@ -469,8 +475,7 @@ function LoanTermsCard({ id, balance, terms, run }: { id: string; balance: numbe
   const [payment, setPayment] = useState(toInput(terms.payment_cents))
   const line = payoffLine(balance, terms)
   return (
-    <section className="card">
-      <h2>Payoff</h2>
+    <FoldCard id="ac-payoff" title="Payoff">
       <p className="muted" style={{ margin: 0 }}>
         {!line ? "Add the interest rate to see when it's paid off" : line.startsWith("paid") ? `At this pace it's ${line}` : "At this pace " + line}
       </p>
@@ -491,7 +496,7 @@ function LoanTermsCard({ id, balance, terms, run }: { id: string; balance: numbe
         </label>
         <button className="btn-outline">Save</button>
       </form>
-    </section>
+    </FoldCard>
   )
 }
 
@@ -499,8 +504,7 @@ function ApyCard({ id, apy, run }: { id: string; apy: Apy | null; run: PageProps
   const [rate, setRate] = useState(apy?.source === "yours" ? String(apy.percent) : "")
   const [open, setOpen] = useState(false)
   return (
-    <section className="card">
-      <h2>APY</h2>
+    <FoldCard id="ac-apy" title="APY">
       <div className="apy-hero">
         {apy ? (
           <>
@@ -549,7 +553,7 @@ function ApyCard({ id, apy, run }: { id: string; apy: Apy | null; run: PageProps
           </button>
         </div>
       )}
-    </section>
+    </FoldCard>
   )
 }
 
@@ -635,16 +639,13 @@ export function AccountPage({ id, o, version, run }: PageProps & { id: string })
         <MonthSwitch monthKey={d.month.key} label={d.month.label} current={d.month.current} onChange={(k) => setMonth(k && k >= todayKey ? undefined : k)} />
       </PageHead>
       <div className="kpis">
-        <Stat label={a.group === "credit" || a.group === "loans" ? "Owed" : "Balance"} value={shownBalance == null ? "—" : money(shownBalance)} sub={d.month.current ? (a.balance_date ? `updated ${longDate(a.balance_date)}` : "no balance yet") : shownBalance == null ? `No balance for ${monthName}` : `End of ${monthName}`} />
+        <Stat label={a.group === "credit" || a.group === "loans" ? "Owed" : "Balance"} value={shownBalance == null ? "—" : money(shownBalance)} sub={d.month.current ? (a.balance_date ? `Updated ${within(longDate(a.balance_date))}` : "No balance yet") : shownBalance == null ? `No balance for ${monthName}` : `End of ${monthName}`} />
         <Stat label="Change" value={change == null ? "—" : signed(change, dollars)} tone={change == null || change === 0 ? undefined : change > 0 !== owed ? "good" : "bad"} sub={change == null ? `No balances in ${monthName}` : d.month.current ? `So far in ${monthName}` : `In ${monthName}`} />
         <Stat label="Transactions" value={d.month_count.toLocaleString()} sub={d.month.current ? `So far in ${monthName}` : `In ${monthName}`} />
-        <Stat label="Source" value={a.is_manual ? "Manual" : "Synced"} sub={a.is_manual ? "You enter balances" : `${d.last_sync_label}${a.stale ? " · no new data in 3+ days" : ""}`} />
+        <Stat label="Source" value={a.is_manual ? "Manual" : "Synced"} sub={a.is_manual ? "You enter balances" : a.stale ? staleNote(a) : d.last_sync_label} />
       </div>
       <div className="row">
-        <section className="card" style={{ flex: "2 1 520px" }}>
-          <div className="card-head">
-            <h2>Balance history</h2>
-            {d.history.length > 1 && (
+        <FoldCard id="ac-history" title="Balance history" style={{ flex: "2 1 520px" }} head={<>{d.history.length > 1 && (
               <div className="range-bar">
                 <div className="seg" role="group" aria-label="Date range">
                   {RANGES.map(([k, label]) => (
@@ -669,8 +670,7 @@ export function AccountPage({ id, o, version, run }: PageProps & { id: string })
                   </span>
                 )}
               </div>
-            )}
-          </div>
+            )}</>}>
           {d.history.length <= 1 ? (
             <div className="empty">Not enough history yet. {a.is_manual ? "It grows as you add balances" : "It fills in as daily syncs run"}</div>
           ) : shown.length > 1 ? (
@@ -681,9 +681,8 @@ export function AccountPage({ id, o, version, run }: PageProps & { id: string })
           ) : (
             <div className="empty">Not enough balances in this range. Try a wider one.</div>
           )}
-        </section>
-        <section className="card" style={{ flex: "1 1 320px" }}>
-          <h2>Settings</h2>
+        </FoldCard>
+        <FoldCard id="ac-settings" title="Settings" style={{ flex: "1 1 320px" }}>
           <form
             className="form-grid one"
             onSubmit={async (e) => {
@@ -756,14 +755,14 @@ export function AccountPage({ id, o, version, run }: PageProps & { id: string })
               </button>
             </div>
           )}
-        </section>
+        </FoldCard>
       </div>
       {a.account_type === "hysa" && <ApyCard key={`${a.id}-${d.apy?.percent}-${d.apy?.source}`} id={a.id} apy={d.apy ?? null} run={run} />}
       {d.loan && <LoanTermsCard key={`${a.id}-${d.loan.rate_bps}-${d.loan.payment_cents}`} id={a.id} balance={a.balance_cents} terms={d.loan} run={run} />}
       {!!d.holdings?.length && <Holdings d={{ holdings: d.holdings }} period={false} scope="account" onCost={(securityId, cost) => run(api.saveCost(a.id, securityId, cost))} />}
       <section className="tx-card">
         <div className="tx-head">
-          <FoldHead title={`${monthName} Transactions`} shut={isShut("account-recent")} onToggle={() => toggle("account-recent")}>
+          <FoldHead title={`${monthName} transactions`} shut={isShut("account-recent")} onToggle={() => toggle("account-recent")}>
             <a className="btn-outline" href={`#/transactions?account=${a.id}`}>
               All transactions
             </a>
@@ -783,7 +782,7 @@ export function AccountPage({ id, o, version, run }: PageProps & { id: string })
                     <button className="link-btn">{t.title}</button>
                     <PendingTag pending={t.pending} />
                   </div>
-                  <div className="raw">{t.description}</div>
+                  {t.text !== t.title && <div className="raw">{t.text}</div>}
                 </td>
                 <td style={{ width: 200 }}>
                   <CategoryPill t={t} cats={o.categories} />

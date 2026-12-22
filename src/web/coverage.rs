@@ -164,7 +164,9 @@ impl AccountFacts {
 }
 
 /// Balance older than this many days counts as stale.
-pub const STALE_DAYS: i64 = 4;
+pub const STALE_DAYS: i64 = crate::models::STALE_DAYS;
+/// One you update by hand gets a day longer.
+const MANUAL_STALE_DAYS: i64 = 4;
 
 /// What an account of this type should have once linked.
 pub fn evaluate_account(f: AccountFacts, today: NaiveDate) -> AccountCoverage {
@@ -172,7 +174,8 @@ pub fn evaluate_account(f: AccountFacts, today: NaiveDate) -> AccountCoverage {
     let skipped = |what: &str| f.skipped.iter().any(|s| s == what);
     let balance = if f.balance_cents.is_some() { Check::Ok } else { Check::Missing };
     // A balance you skipped (or didn't need) isn't "stale" either.
-    let fresh = skipped("balance") || f.balance_date.is_some_and(|d| (today - d).num_days() <= STALE_DAYS);
+    let limit = if f.source == "manual / CSV" { MANUAL_STALE_DAYS } else { STALE_DAYS };
+    let fresh = skipped("balance") || f.balance_date.is_some_and(|d| (today - d).num_days() <= limit);
     // Checking and card accounts need transactions (that's where spending shows up). Savings
     // (a HYSA may only post interest monthly), loans and investment accounts may not have any.
     let transactions = match t {

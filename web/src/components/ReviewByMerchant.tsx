@@ -69,7 +69,7 @@ function Group({ g, cats, onSave }: { g: ReviewGroup; cats: Category[]; onSave: 
                 />
                 <span className="muted review-date">{txnDate(r.date)}</span>
                 <span className="grow">
-                  {r.description} <span className="muted">· {r.account}</span>
+                  {r.text} <span className="muted">· {r.account}</span>
                 </span>
                 <span className={`num ${r.amount_cents > 0 ? "good" : ""}`}>{signed(r.amount_cents, money)}</span>
               </label>

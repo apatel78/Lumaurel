@@ -455,3 +455,20 @@ async fn stored_trade_names_and_plan_funds_are_put_right(db: PgPool) {
 fn before_of<'a>(rows: &[(&str, &'a str, &str)], d: &str) -> &'a str {
     rows.iter().find(|r| r.0 == d).unwrap().1
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_share_count_never_becomes_a_security_name(db: PgPool) {
+    let (kept, dup) = linked_pair(&db, "brokerage").await;
+    let name = || async { sqlx::query_scalar::<_, String>("SELECT name FROM securities WHERE symbol = 'FIG'").fetch_one(&db).await.unwrap() };
+    ingest_holdings(&db, kept, day(0), &[holding(Some("FIG"), "1.000 shares of FIG", 1, 2_000, None)], "simplefin").await;
+    assert_eq!(name().await, "FIG", "nothing better known yet");
+    ingest_holdings(&db, dup, day(0), &[holding(Some("FIG"), "Figma Inc", 1, 2_000, None)], "plaid").await;
+    ingest_holdings(&db, kept, day(0), &[holding(Some("FIG"), "1.000 shares of FIG", 1, 2_000, None)], "simplefin").await;
+    assert_eq!(name().await, "Figma Inc");
+
+    // One stored before this is repaired from its own trade.
+    sqlx::query("UPDATE securities SET name = '1.000 shares of FIG' WHERE symbol = 'FIG'").execute(&db).await.unwrap();
+    let sql = include_str!("../migrations/0027_security_names.sql");
+    sqlx::raw_sql(sql).execute(&db).await.unwrap();
+    assert_eq!(name().await, "FIG", "no trade to read it from");
+}

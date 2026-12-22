@@ -147,8 +147,8 @@ pub async fn income(State(st): State<AppState>, ctx: Ctx, Query(q): Query<MonthQ
     let month = month_of(&q, ctx.today);
     let months = sources::monthly(&mut conn, month, 12).await?;
     let (average, average_months) = sources::average_monthly(&months, month_start(ctx.today));
-    let rows: Vec<(i64, String, String, String, Option<i64>, i64, i32, NaiveDate)> = sqlx::query_as(
-        "SELECT id, name, cadence, status, category_id, typical_amount_cents, deposit_count, last_seen FROM income_sources ORDER BY status = 'suggested' DESC, last_seen DESC",
+    let rows: Vec<(i64, String, String, String, Option<i64>, i64, i32, NaiveDate, String)> = sqlx::query_as(
+        "SELECT id, name, cadence, status, category_id, typical_amount_cents, deposit_count, last_seen, payee_normalized FROM income_sources ORDER BY status = 'suggested' DESC, last_seen DESC",
     )
     .fetch_all(&mut *conn)
     .await?;
@@ -161,7 +161,7 @@ pub async fn income(State(st): State<AppState>, ctx: Ctx, Query(q): Query<MonthQ
         "months": months.iter().map(|m| json!({ "month": m.month, "total_cents": m.total, "paychecks": m.paychecks, "interest": m.interest, "dividends": m.dividends, "other": m.other })).collect::<Vec<_>>(),
         "buckets": sources::BUCKETS.iter().map(|b| json!({ "key": b, "label": sources::bucket_label(b) })).collect::<Vec<_>>(),
         "sources": rows.into_iter().map(|r| json!({
-            "id": r.0, "name": r.1, "cadence": r.2, "cadence_label": detect::cadence_label(&r.2), "status": r.3, "category_id": r.4,
+            "id": r.0, "name": payees::recase(r.1, &r.8), "cadence": r.2, "cadence_label": detect::cadence_label(&r.2), "status": r.3, "category_id": r.4,
             "typical_cents": r.5, "deposit_count": r.6, "last_seen": r.7,
         })).collect::<Vec<_>>(),
     }))

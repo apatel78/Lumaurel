@@ -179,9 +179,13 @@ pub struct Item {
 }
 
 pub async fn items(conn: &mut PgConnection) -> sqlx::Result<Vec<Item>> {
-    sqlx::query_as("SELECT id, name, payee_normalized, amount_cents, cadence, next_date, category_id, active, hidden, interest_account_id, loan_account_id FROM recurring ORDER BY active DESC, name")
+    let mut items: Vec<Item> = sqlx::query_as("SELECT id, name, payee_normalized, amount_cents, cadence, next_date, category_id, active, hidden, interest_account_id, loan_account_id FROM recurring ORDER BY active DESC, name")
         .fetch_all(conn)
-        .await
+        .await?;
+    for i in &mut items {
+        i.name = payees::recase(std::mem::take(&mut i.name), &i.payee_normalized);
+    }
+    Ok(items)
 }
 
 /// A month of interest on a balance at a yearly rate (APY, compounding), to the cent.

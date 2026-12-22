@@ -1,9 +1,9 @@
 import { Fragment, useEffect, useState, type ReactNode } from "react"
 import { api, type InvestPage, type LoanTerms, type LoansPage } from "../api"
-import { typeColor, cap, costBasis, payoff, dollars, longDate, money, pct, percents, securityTypeLabel, securityTypeOne, signed, price, shares, parseDate, toInput, txnDate } from "../format"
+import { typeColor, cap, costBasis, payoff, dollars, longDate, money, pct, percents, securityTypeLabel, securityTypeOne, signed, price, shares, parseDate, toInput, txnDate, within } from "../format"
 import { AreaChart } from "../components/Charts"
 import { Failed, Loading, MonthBars, PageHead, PERIODS, Stat } from "../components/Bits"
-import { FoldHead, useCollapsed } from "../components/Fold"
+import { FoldCard, FoldHead, useCollapsed } from "../components/Fold"
 import type { PageProps } from "./types"
 
 function Tabs({ page }: { page: string }) {
@@ -241,18 +241,9 @@ export function Holdings({ d, period = true, scope = "all", onCost }: { d: Pick<
 function Perf({ d, label, picker }: { d: InvestPage; label: string; picker?: ReactNode }) {
   const p = d.perf!
   return (
-    <section className="card">
-      <div className="card-head">
-        <div>
-          <h2>{label}</h2>
-          <p className="sub">
-            {longDate(p.start)} – {longDate(p.finish)}
-          </p>
-        </div>
-        {picker}
-      </div>
+    <FoldCard id="iv-chart" title={label} sub={<span className="sub">{longDate(p.start)} – {longDate(p.finish)}</span>} head={picker}>
       <AreaChart points={d.chart} label={`${label} went from ${money(p.start_value_cents)} to ${money(p.end_value_cents)}`} />
-    </section>
+    </FoldCard>
   )
 }
 
@@ -309,8 +300,7 @@ export function InvestmentsPage({ version }: PageProps) {
             <div className="acct-chart" style={{ flex: "2 1 520px", minWidth: 0, display: "flex", flexDirection: "column" }}>
               <Perf d={d} label={account ? d.accounts.find((a) => a.id === account)?.name ?? "Account" : "All investments"} picker={<PeriodPicker value={d.period.key} onChange={setPeriod} />} />
             </div>
-            <section className="card acct-side" style={{ flex: "1 1 320px" }}>
-              <h2>Accounts</h2>
+            <FoldCard id="iv-accounts" title="Accounts" className="card acct-side" style={{ flex: "1 1 320px" }}>
               <div className="acct-scroll">
               <ul className="rec-list">
                 <li className={`rec acct-pick ${!account ? "on" : ""}`}>
@@ -341,7 +331,7 @@ export function InvestmentsPage({ version }: PageProps) {
                 ))}
               </ul>
               </div>
-            </section>
+            </FoldCard>
           </div>
           <Holdings d={d} />
         </>
@@ -422,11 +412,7 @@ export function LoansPage({ version }: PageProps) {
             <Stat label="Paid, all time" value={dollars(d.paid_total_cents)} />
           </div>
           <div className="row">
-            <section className="card" style={{ flex: "2 1 480px" }}>
-              <div className="card-head">
-                <h2>Amount owed</h2>
-                {d.owed_series.length > 1 && <PeriodPicker value={period} onChange={setPeriod} />}
-              </div>
+            <FoldCard id="iv-owed" title="Amount owed" style={{ flex: "2 1 480px" }} head={<>{d.owed_series.length > 1 && <PeriodPicker value={period} onChange={setPeriod} />}</>}>
               {d.owed_series.length < 2 ? (
                 <div className="empty">Not enough balance history yet</div>
               ) : withinPeriod(d.owed_series, period).length < 2 ? (
@@ -434,19 +420,15 @@ export function LoansPage({ version }: PageProps) {
               ) : (
                 <AreaChart points={withinPeriod(d.owed_series, period)} label="Amount owed over time" />
               )}
-            </section>
-            <section className="card" style={{ flex: "1 1 320px" }}>
-              <div className="card-head">
-                <h2>Payments by month</h2>
-              </div>
+            </FoldCard>
+            <FoldCard id="iv-payments" title="Payments by month" style={{ flex: "1 1 320px" }}>
               <MonthBars points={d.payments} label="Loan payments by month" color="var(--good)" />
               <p className="note">
                 {d.source === "loan" ? "From the loan accounts' own transactions" : d.source === "category" ? "From payments to your loan servicer" : "No payments found yet"}
               </p>
-            </section>
+            </FoldCard>
           </div>
-          <section className="card">
-            <h2>Loans</h2>
+          <FoldCard id="iv-loans" title="Loans">
             <ul className="rec-list">
               {d.loans.map((l) => (
                 <li key={l.id} className="rec">
@@ -454,7 +436,7 @@ export function LoansPage({ version }: PageProps) {
                     <div className="t">{l.name}</div>
                     <div className="s">
                       {l.institution}
-                      {l.balance_date && ` · Updated ${longDate(l.balance_date)}`}
+                      {l.balance_date && ` · Updated ${within(longDate(l.balance_date))}`}
                       {l.rate_bps != null && ` · ${l.rate_bps / 100}%`}
                       {payoffLine(l.balance_cents, l) && ` · ${cap(payoffLine(l.balance_cents, l)!)}`}
                     </div>
@@ -463,7 +445,7 @@ export function LoansPage({ version }: PageProps) {
                 </li>
               ))}
             </ul>
-          </section>
+          </FoldCard>
         </>
       )}
     </>

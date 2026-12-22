@@ -1,8 +1,9 @@
 import { useMemo, useState } from "react"
 import { CategoryMark } from "./CategoryMark"
 import type { Category, Overview } from "../api"
-import { categoryColor, dollars, money, parseDate, pct, percents, securityTypeLabel, shortDate, signed, typeColor } from "../format"
+import { categoryColor, dollars, money, parseDate, pct, percents, securityTypeLabel, shortDate, signed, typeColor, within } from "../format"
 import { AreaChart, Sparkline } from "./Charts"
+import { FoldCard } from "./Fold"
 
 const byId = (cats: Category[]) => new Map(cats.map((c) => [c.id, c]))
 
@@ -28,7 +29,7 @@ const accountCount = (n: number) => `${n} account${n === 1 ? "" : "s"}`
 /** A new install has less than a year on record; say how far back the change really goes. */
 export const overWhat = (series: [string, number][], today: string) => {
   const first = series[0]?.[0]
-  return first && +parseDate(today) - +parseDate(first) < 360 * 864e5 ? `since ${shortDate(first)}` : "over 12 months"
+  return first && +parseDate(today) - +parseDate(first) < 360 * 864e5 ? `since ${within(shortDate(first))}` : "over 12 months"
 }
 
 export function Kpis({ o }: { o: Overview }) {
@@ -93,27 +94,20 @@ export function NetWorthCard({ o }: { o: Overview }) {
   const to = points[points.length - 1]
   const label = from && to ? `Net worth went from ${money(from[1])} to ${money(to[1])}` : "Net worth"
   return (
-    <section className="card" style={{ flex: "2 1 520px", gap: 12 }}>
-      <div className="card-head">
-        <div>
-          <h2>Net worth</h2>
-          <p className="sub">{from && points.length === o.net_worth.length && points.length < 360 ? `Since ${shortDate(from[0])}` : range === "1M" ? "Last month" : range === "3M" ? "Last 3 months" : "Last 12 months"}</p>
-        </div>
-        <div className="seg" role="group" aria-label="Period">
+    <FoldCard id="ov-networth" title="Net worth" style={{ flex: "2 1 520px", gap: 12 }} sub={<span className="sub">{from && points.length === o.net_worth.length && points.length < 360 ? `Since ${within(shortDate(from[0]))}` : range === "1M" ? "Last month" : range === "3M" ? "Last 3 months" : "Last 12 months"}</span>} head={<div className="seg" role="group" aria-label="Period">
           {RANGES.map((r) => (
             <button key={r.key} aria-pressed={range === r.key} onClick={() => setRange(r.key)}>
               {r.key}
             </button>
           ))}
-        </div>
-      </div>
+        </div>}>
       <AreaChart points={points} label={label} />
       <p className="note">
         {from && o.net_worth_since && from[0] < o.net_worth_since
-          ? `Investments are only on record since ${shortDate(o.net_worth_since)}, so before that the line shows them at that day's value. Cash and cards are worked back from transactions`
+          ? `Investments are only on record since ${within(shortDate(o.net_worth_since))}, so before that the line shows them at that day's value. Cash and cards are worked back from transactions`
           : "Cash and card history is worked back from transactions"}
       </p>
-    </section>
+    </FoldCard>
   )
 }
 
@@ -127,13 +121,9 @@ export function MonthCard({ o }: { o: Overview }) {
   const max = Math.max(1, ...m.by_category.map((c) => c.spent_cents))
   const monthParam = m.start.slice(0, 7)
   return (
-    <section className="card" style={{ flex: "1 1 320px" }}>
-      <div className="card-head" style={{ alignItems: "baseline" }}>
-        <h2>{title}</h2>
-        <a href={`#/spending?month=${monthParam}`} style={{ fontSize: 13 }}>
+    <FoldCard id="ov-month" title={title} style={{ flex: "1 1 320px" }} head={<><a href={`#/spending?month=${monthParam}`} style={{ fontSize: 13 }}>
           Spending
-        </a>
-      </div>
+        </a></>}>
       <div className="stat3">
         <div>
           <div className="k">Income</div>
@@ -182,7 +172,7 @@ export function MonthCard({ o }: { o: Overview }) {
           )
         })}
       </div>
-    </section>
+    </FoldCard>
   )
 }
 
@@ -200,13 +190,9 @@ export function InvestmentsCard({ o }: { o: Overview }) {
   const shown = percents(inv.allocation.map((a) => a.value_cents / total))
   const parts = inv.allocation.map((a, i) => ({ ...a, share: a.value_cents / total, percent: shown[i], color: typeColor(a.type) }))
   return (
-    <section className="card" style={{ flex: "1 1 320px" }}>
-      <div className="card-head" style={{ alignItems: "baseline" }}>
-        <h2>Investments</h2>
-        <a href="#/investments" style={{ fontSize: 13 }}>
+    <FoldCard id="ov-investments" title="Investments" style={{ flex: "1 1 320px" }} head={<><a href="#/investments" style={{ fontSize: 13 }}>
           Holdings
-        </a>
-      </div>
+        </a></>}>
       <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
         <span className="num" style={{ fontSize: 30, fontWeight: 600, letterSpacing: "-0.02em" }}>
           {dollars(o.totals.invested_cents)}
@@ -235,20 +221,16 @@ export function InvestmentsCard({ o }: { o: Overview }) {
           </li>
         ))}
       </ul>
-    </section>
+    </FoldCard>
   )
 }
 
 export function UpcomingCard({ o }: { o: Overview }) {
   const cats = byId(o.categories)
   return (
-    <section className="card" style={{ flex: "1 1 320px", gap: 8 }}>
-      <div className="card-head" style={{ alignItems: "baseline" }}>
-        <h2>Upcoming</h2>
-        <a href="#/recurring" style={{ fontSize: 12 }}>
+    <FoldCard id="ov-upcoming" title="Upcoming" style={{ flex: "1 1 320px", gap: 8 }} head={<><a href="#/recurring" style={{ fontSize: 12 }}>
           Next 30 days · Manage
-        </a>
-      </div>
+        </a></>}>
       {o.upcoming.length === 0 && <div className="muted" style={{ fontSize: 13, padding: "8px 0" }}>No regular bills or deposits yet. Add them on the Recurring page</div>}
       <ul className="up-list">
         {o.upcoming.map((u, i) => {
@@ -271,7 +253,7 @@ export function UpcomingCard({ o }: { o: Overview }) {
           )
         })}
       </ul>
-    </section>
+    </FoldCard>
   )
 }
 

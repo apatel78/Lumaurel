@@ -258,8 +258,8 @@ pub async fn holdings(db: &mut PgConnection, ids: &[Uuid], start: NaiveDate) -> 
         .into_iter()
         .map(|r| Holding {
             security_id: r.0,
-            symbol: r.1,
-            name: r.2,
+            name: super::names::display(r.1.as_deref(), &r.2, &r.3),
+            symbol: super::names::ticker(r.1),
             security_type: r.3,
             quantity: quantities::format(&r.4),
             price_cents: r.5,

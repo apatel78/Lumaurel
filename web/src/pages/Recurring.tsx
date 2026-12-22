@@ -1,9 +1,10 @@
 import { useEffect, useState } from "react"
 import { CategoryMark } from "../components/CategoryMark"
 import { api, type Category, type HysaRow, type RecurringItem, type RecurringPage as Data, type Suggestion } from "../api"
-import { CADENCE_LABEL, dollars, longDate, money, signed, toInput } from "../format"
+import { CADENCE_LABEL, dollars, longDate, money, signed, toInput, within } from "../format"
 import { Chips, useReturnFocus } from "../components/Bits"
 import { confirmDialog } from "../confirm"
+import { FoldCard } from "../components/Fold"
 import type { PageProps } from "./types"
 
 interface Draft {
@@ -410,7 +411,7 @@ export function RecurringPage({ o, version, run }: PageProps) {
           <div className="t">{i.name}</div>
           <div className="s">
             {i.interest ? `Monthly · ${i.interest.apy ? `${i.interest.apy.percent.toFixed(2)}% APY${i.interest.apy.source === "estimated" ? " (est.)" : ""}` : "No APY"}` : `${CADENCE_LABEL[i.cadence] ?? i.cadence} · ${cat(i.category_id)?.name ?? "No category"}`}
-            {i.active ? ` · Next ${longDate(i.next_date)}` : " · Paused"}
+            {i.active ? ` · Next ${within(longDate(i.next_date))}` : " · Paused"}
           </div>
         </div>
         <div className={`num amt ${i.amount_cents > 0 ? "good" : ""}`}>
@@ -499,10 +500,7 @@ export function RecurringPage({ o, version, run }: PageProps) {
         </div>
       </div>
 
-      <section className="card">
-        <div className="card-head">
-          <h2>Tracking</h2>
-          <div className="btn-row">
+      <FoldCard id="re-tracking" title="Tracking" head={<><div className="btn-row">
           <div className="seg" role="group" aria-label="Show amounts">
             {VIEWS.map(([k, label]) => (
               <button
@@ -534,15 +532,13 @@ export function RecurringPage({ o, version, run }: PageProps) {
               ))}
             </select>
           )}
-          </div>
-        </div>
+          </div></>}>
         {data.items.length === 0 && <div className="empty">Nothing yet. Track a suggestion below or add one yourself</div>}
         <ul className="rec-list">{sorted.map(row)}</ul>
-      </section>
+      </FoldCard>
 
       {data.suggestions.length > 0 && (
-        <section className="card">
-          <h2>Looks recurring</h2>
+        <FoldCard id="re-suggested" title="Looks recurring">
           <div className="muted" style={{ fontSize: 13 }}>
             Found in your last four months of transactions. Track the ones that are real; dismiss the rest.
           </div>
@@ -558,7 +554,7 @@ export function RecurringPage({ o, version, run }: PageProps) {
                   <div className="grow">
                     <div className="t">{s.name}</div>
                     <div className="s">
-                      {CADENCE_LABEL[s.cadence]} · Seen {s.count} times · Next around {longDate(s.next_date)}
+                      {CADENCE_LABEL[s.cadence]} · Seen {s.count} times · Next around {within(longDate(s.next_date))}
                     </div>
                   </div>
                   <div className={`num amt ${s.amount_cents > 0 ? "good" : ""}`}>{signed(s.amount_cents, money)}</div>
@@ -574,7 +570,7 @@ export function RecurringPage({ o, version, run }: PageProps) {
               ),
             )}
           </ul>
-        </section>
+        </FoldCard>
       )}
     </>
   )

@@ -5,6 +5,7 @@ import { cap, money, shortDate, signed, toInput } from "../format"
 import { CategorySelect } from "../components/Transactions"
 import { BackLink, useReturnFocus } from "../components/Bits"
 import { confirmDialog } from "../confirm"
+import { FoldCard } from "../components/Fold"
 import type { PageProps } from "./types"
 
 interface Draft {
@@ -171,10 +172,7 @@ export function RulesPage({ o, version, run, query, search }: PageProps & { quer
           <RuleForm draft={blank(prefill ?? "")} data={data} o={o} submit="Save rule" onSave={save(null)} onCancel={() => setEditing(null)} />
         </section>
       )}
-      <section className="card">
-        <h2>
-          {rules.length} rule{rules.length === 1 ? "" : "s"}
-        </h2>
+      <FoldCard id="ru-rules" title={`${rules.length} rule${rules.length === 1 ? "" : "s"}`}>
         {rules.length === 0 && <div className="empty">No rules yet. Pick a category on a transaction with “Always use this” checked, or make one here</div>}
         <ul className="rec-list">
           {rules.map((r) => {
@@ -215,7 +213,7 @@ export function RulesPage({ o, version, run, query, search }: PageProps & { quer
             )
           })}
         </ul>
-      </section>
+      </FoldCard>
     </>
   )
 }

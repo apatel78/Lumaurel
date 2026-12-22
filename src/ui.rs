@@ -68,6 +68,14 @@ pub fn day_label(d: NaiveDate, today: NaiveDate) -> String {
     }
 }
 
+/// A day or time after other words: "Last success yesterday, 3:00 AM".
+pub fn within(label: String) -> String {
+    match label.strip_prefix(['T', 'Y']) {
+        Some(rest) if ["oday", "omorrow", "esterday"].iter().any(|d| rest.starts_with(d)) => label.to_lowercase().replace(" am", " AM").replace(" pm", " PM"),
+        _ => label,
+    }
+}
+
 pub fn short_date(d: impl Num<NaiveDate>, today: impl Num<NaiveDate>) -> String {
     day_label(d.get(), today.get())
 }

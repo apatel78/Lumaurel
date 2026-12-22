@@ -5,6 +5,7 @@ import { api, type Account, type Category, type Trip, type Txn, type TxnPage } f
 import { money, signed, txnDate } from "../format"
 import { TxnPanel } from "./TxnPanel"
 import { PendingTag } from "./Bits"
+import { FoldHead, useCollapsed } from "./Fold"
 
 type Show = "all" | "review" | "pending" | "trades"
 
@@ -97,6 +98,9 @@ function DateFilter({ value, onChange }: { value: When; onChange: (w: When) => v
 export function Transactions({ accounts, categories, uncategorized, query, version, onChanged, full }: Props) {
   // #/transactions?account=…&category=none links open the list already filtered.
   const initial = full ? new URLSearchParams(location.hash.split("?")[1] ?? "") : new URLSearchParams()
+  // Only the Overview card folds; the full page is nothing but this list.
+  const { isShut, toggle: fold } = useCollapsed()
+  const shut = !full && isShut("ov-transactions")
   const [show, setShow] = useState<Show>(initial.get("category") === "none" ? "review" : "all")
   const [category, setCategory] = useState(initial.get("category") === "none" ? "" : (initial.get("category") ?? ""))
   const [account, setAccount] = useState(initial.get("account") ?? "")
@@ -213,7 +217,12 @@ export function Transactions({ accounts, categories, uncategorized, query, versi
     <section className="tx-card">
       <div className={selected.size ? "tx-head selecting" : "tx-head"}>
         <div>
-          <h2>{full && meta ? `${meta.count.toLocaleString()} transaction${meta.count === 1 ? "" : "s"}` : "Transactions"}</h2>
+          {full ? (
+            <h2>{meta ? `${meta.count.toLocaleString()} transaction${meta.count === 1 ? "" : "s"}` : "Transactions"}</h2>
+          ) : (
+            <FoldHead title="Transactions" shut={shut} onToggle={() => fold("ov-transactions")} />
+          )}
+          {!shut && (
           <div className="seg" role="group" aria-label="Show">
             <button aria-pressed={show === "all"} title={hideTrades ? "Everything except trades" : undefined} onClick={() => setShow("all")}>
               All
@@ -228,7 +237,9 @@ export function Transactions({ accounts, categories, uncategorized, query, versi
               Trades
             </button>
           </div>
+          )}
         </div>
+        {!shut && (
         <div>
           {canUndo && selected.size === 0 && (
             <button ref={undoButton} className="btn-outline" onClick={async () => (await run(api.bulkUndo())) && setCanUndo(false)}>
@@ -315,6 +326,7 @@ export function Transactions({ accounts, categories, uncategorized, query, versi
             </a>
           )}
         </div>
+        )}
       </div>
       {full && show === "review" && !query.trim() && !account && !when.key && (
         <div className="review-mode">
@@ -329,7 +341,7 @@ export function Transactions({ accounts, categories, uncategorized, query, versi
           {byMerchant && <span className="muted">Pick a category for a merchant, then Save. Open one to leave some out</span>}
         </div>
       )}
-      {merchants ? (
+      {shut ? null : merchants ? (
         <ReviewByMerchant
           cats={categories}
           version={`${version}-${reload}`}
@@ -371,7 +383,7 @@ export function Transactions({ accounts, categories, uncategorized, query, versi
                     <PendingTag pending={t.pending} />
                     {t.trip_name && <span className="trip-tag">{t.trip_name}</span>}
                   </div>
-                  {t.description !== t.title && <div className="raw">{t.description}</div>}
+                  {t.text !== t.title && <div className="raw">{t.text}</div>}
                 </td>
                 <td>
                   <CategoryPill t={t} cats={categories} />
@@ -392,7 +404,7 @@ export function Transactions({ accounts, categories, uncategorized, query, versi
         {!rows && !error && <div className="empty">Loading…</div>}
       </div>
       )}
-      {!merchants && meta && (full ? meta.more : meta.count > shown.length) && (
+      {!shut && !merchants && meta && (full ? meta.more : meta.count > shown.length) && (
         <div className="tx-foot">
           <span>
             Showing {shown.length} of {meta.count.toLocaleString()}

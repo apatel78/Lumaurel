@@ -88,6 +88,8 @@ export const shortDate = (iso: string) => {
   if (Math.abs(days) >= 2 && Math.abs(days) <= 6) return d.toLocaleDateString("en-US", { weekday: "long" })
   return d.toLocaleDateString("en-US", { month: "short", day: "numeric", ...(d.getFullYear() === now.getFullYear() ? {} : { year: "numeric" }) })
 }
+/** A date after other words: "Updated yesterday", "Synced today, 3:00 AM". */
+export const within = (label: string) => label.replace(/^(Today|Yesterday|Tomorrow)/, (d) => d.toLowerCase())
 export const monthKey = (iso: string) => iso.slice(0, 7)
 /** "December", or "December 2024" once it's a year or more back. */
 export const monthTitle = (key: string, todayKey: string) => {

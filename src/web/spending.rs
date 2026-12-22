@@ -92,7 +92,8 @@ pub struct ConfirmForm {
 
 pub async fn confirm(State(st): State<AppState>, ctx: Ctx, Path(id): Path<i64>, Form(f): Form<ConfirmForm>) -> Res {
     let mut tx = st.db.begin().await?;
-    let name: String = sqlx::query_scalar("SELECT name FROM income_sources WHERE id = $1").bind(id).fetch_optional(&mut *tx).await?.or_404()?;
+    let (name, payee): (String, String) = sqlx::query_as("SELECT name, payee_normalized FROM income_sources WHERE id = $1").bind(id).fetch_optional(&mut *tx).await?.or_404()?;
+    let name = crate::categorize::payees::recase(name, &payee);
     match sources::confirm(&mut tx, id, f.category_id.and_then(|c| c.parse().ok())).await {
         Ok(()) => {
             tx.commit().await?;
@@ -104,7 +105,8 @@ pub async fn confirm(State(st): State<AppState>, ctx: Ctx, Path(id): Path<i64>, 
 
 pub async fn dismiss(State(st): State<AppState>, ctx: Ctx, Path(id): Path<i64>) -> Res {
     let mut tx = st.db.begin().await?;
-    let name: String = sqlx::query_scalar("SELECT name FROM income_sources WHERE id = $1").bind(id).fetch_optional(&mut *tx).await?.or_404()?;
+    let (name, payee): (String, String) = sqlx::query_as("SELECT name, payee_normalized FROM income_sources WHERE id = $1").bind(id).fetch_optional(&mut *tx).await?.or_404()?;
+    let name = crate::categorize::payees::recase(name, &payee);
     sources::dismiss(&mut tx, id).await?;
     tx.commit().await?;
     Ok(ctx.redirect_notice("/income", &format!("Dismissed {name}")))

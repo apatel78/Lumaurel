@@ -52,8 +52,8 @@ pub async fn security(State(st): State<AppState>, ctx: Ctx, headers: HeaderMap) 
                 label: p.device_label.clone(),
                 sub: format!(
                     "Added {} · {}{}",
-                    ui::short_date(st.cfg.local_date(p.created_at), ctx.today),
-                    p.last_used_at.map_or("Not used yet".to_string(), |at| format!("Used {}", ui::time_label(Some(at), ctx.tz))),
+                    ui::within(ui::short_date(st.cfg.local_date(p.created_at), ctx.today)),
+                    p.last_used_at.map_or("Not used yet".to_string(), |at| format!("Used {}", ui::within(ui::time_label(Some(at), ctx.tz)))),
                     if p.backed_up { " · Synced" } else { "" }
                 ),
             })
@@ -65,8 +65,8 @@ pub async fn security(State(st): State<AppState>, ctx: Ctx, headers: HeaderMap) 
                 description: policy::describe_user_agent(s.user_agent.as_deref()),
                 sub: format!(
                     "Signed in {} · Active {}{}",
-                    ui::short_date(st.cfg.local_date(s.created_at), ctx.today),
-                    ui::time_label(Some(s.last_seen_at), ctx.tz),
+                    ui::within(ui::short_date(st.cfg.local_date(s.created_at), ctx.today)),
+                    ui::within(ui::time_label(Some(s.last_seen_at), ctx.tz)),
                     if s.trusted { " · Kept signed in" } else { "" }
                 ),
                 current: s.id == current_id,
@@ -134,7 +134,7 @@ pub async fn enroll_link(State(st): State<AppState>, ctx: Ctx) -> Res {
     let mut r = render(EnrollLinkPage {
         l: ctx.layout("Add another device"),
         qr: crate::auth::enroll::qr_svg(&url),
-        expires: ui::time_label(Some(expires), ctx.tz),
+        expires: ui::within(ui::time_label(Some(expires), ctx.tz)),
         url,
     })?;
     // The page holds a live sign-in link: never cache it.
