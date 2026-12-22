@@ -212,3 +212,6 @@ export const inCurrency = (cents: number, currency: string, perDollar: number) =
 export function changed<T extends object>(now: T, saved: T): Partial<T> {
   return Object.fromEntries(Object.entries(now).filter(([k, v]) => v !== saved[k as keyof T])) as Partial<T>
 }
+
+/** How much something grew, as a share of what it was. Null when there's nothing to compare with, or the jump is too big to mean much. */
+export const growth = (now: number, then: number) => (then > 0 && Math.abs(now - then) <= 10 * then ? (now - then) / then : null)

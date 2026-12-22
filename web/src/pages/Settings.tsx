@@ -24,7 +24,7 @@ export function SettingsPage({ version }: PageProps) {
   const items: [string, string, string][] = [
     ["#/settings/general", "General", "Display and other app-wide options"],
     ["#/settings/categories", "Categories", "Categorize spending and income"],
-    ["#/rules", "Autosort", "Autocategorize transactions when they appear"],
+    ["#/rules", "Autocategorize", "Categorize transactions when they appear"],
     ["/settings/connections", "Connections", "Manage financial institutions"],
     ["/settings/import", "Import Data", "Add CSV files from unsupported financial institutions"],
     ["/settings/export", "Export Data", "Download your data as a CSV file"],

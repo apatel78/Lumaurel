@@ -14,7 +14,8 @@ import { RulesPage } from "./pages/Rules"
 import { TripPage, TripsPage } from "./pages/Trips"
 import type { PageProps } from "./pages/types"
 import { AccountPage, AccountsPage } from "./pages/Accounts"
-import { IncomePage, IncomeYearPage } from "./pages/Income"
+import { IncomePage } from "./pages/Income"
+import { YearPage } from "./pages/Year"
 import { HsaPage, InvestmentsPage, LoansPage } from "./pages/Investments"
 import { CategoriesPage, GeneralPage, SettingsPage } from "./pages/Settings"
 import { CategoryDetail, SpendingPage } from "./pages/Spending"
@@ -246,12 +247,14 @@ export default function App() {
     body = <TripPage key={route[1]} id={Number(route[1])} {...props} />
   } else if (page === "trips") {
     body = <TripsPage {...props} />
+  } else if (page === "spending" && route[1] === "year") {
+    body = <YearPage key="spending" kind="spending" {...props} />
   } else if (page === "spending" && route[1]) {
     body = <CategoryDetail key={`expense${route[1]}`} kind="expense" id={Number(route[1])} {...props} />
   } else if (page === "spending") {
     body = <SpendingPage {...props} />
   } else if (page === "income" && route[1] === "year") {
-    body = <IncomeYearPage {...props} />
+    body = <YearPage key="income" kind="income" {...props} />
   } else if (page === "income" && route[1]) {
     body = <CategoryDetail key={`income${route[1]}`} kind="income" id={Number(route[1])} {...props} />
   } else if (page === "income") {

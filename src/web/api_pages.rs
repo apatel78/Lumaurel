@@ -185,6 +185,31 @@ pub struct YearQuery {
     year: Option<i32>,
 }
 
+/// GET /api/v1/spending/year?year=2026: a calendar year's spending, in the same shape as income/year.
+pub async fn spending_year(State(st): State<AppState>, ctx: Ctx, Query(q): Query<YearQuery>) -> Res {
+    let mut conn = st.db.acquire().await?;
+    let years = spending::years(&mut conn).await?;
+    let year = q.year.filter(|y| years.contains(y)).or(years.first().copied()).unwrap_or(ctx.today.year());
+    let (Some(jan), Some(dec)) = (NaiveDate::from_ymd_opt(year, 1, 1), NaiveDate::from_ymd_opt(year, 12, 1)) else { return Err(AppError::NotFound) };
+    let months = spending::monthly_totals(&mut conn, dec, 12, spending::Filter::All).await?;
+    let lines = spending::by_merchant(&mut conn, jan, month_end(dec)).await?;
+    let since: Option<NaiveDate> = sqlx::query_scalar(
+        "SELECT min(t.posted_date) FROM transactions t JOIN accounts a ON a.id = t.account_id WHERE NOT a.hidden AND a.include_in_spending",
+    )
+    .fetch_one(&mut *conn)
+    .await?;
+    Ok(Json(json!({
+        "year": year,
+        "years": years,
+        "through": if year == ctx.today.year() { Some(ctx.today) } else { None },
+        "history_from": since,
+        "total_cents": months.iter().map(|m| m.1).sum::<i64>(),
+        "months": series(&months),
+        "lines": lines.into_iter().map(|(cat, m)| json!({ "payee": m.payee, "name": m.name, "category_id": cat, "total_cents": m.spent_cents, "count": m.count })).collect::<Vec<_>>(),
+    }))
+    .into_response())
+}
+
 /// GET /api/v1/income/year?year=2026: a calendar year's income by month, category and payer, for taxes.
 pub async fn income_year(State(st): State<AppState>, ctx: Ctx, Query(q): Query<YearQuery>) -> Res {
     let mut conn = st.db.acquire().await?;
@@ -205,7 +230,7 @@ pub async fn income_year(State(st): State<AppState>, ctx: Ctx, Query(q): Query<Y
         "years": years,
         // The year under way isn't a full one yet.
         "through": if year == ctx.today.year() { Some(ctx.today) } else { None },
-        "bank_history_from": since,
+        "history_from": since,
         "total_cents": months.iter().map(|m| m.total).sum::<i64>(),
         "months": months.iter().map(|m| json!([m.month, m.total])).collect::<Vec<_>>(),
         "lines": lines.into_iter().map(|l| json!({ "payee": l.payee, "name": l.name.unwrap_or_else(|| payees::display(&l.payee)), "category_id": l.category_id,
@@ -370,7 +395,7 @@ pub async fn loans(State(st): State<AppState>, ctx: Ctx) -> Res {
     let mut list = vec![];
     for a in &loans {
         let mut v = loan_json(&mut conn, a.id, ctx.today).await?;
-        for (key, value) in [("id", json!(a.id)), ("name", json!(a.name())), ("institution", json!(a.institution)), ("balance_cents", json!(a.display_cents())), ("balance_date", json!(a.balance_date))] {
+        for (key, value) in [("id", json!(a.id)), ("name", json!(a.name())), ("institution", json!(a.institution)), ("balance_cents", json!(a.display_cents())), ("updated_on", json!(updated_on(a, ctx.tz)))] {
             v[key] = value;
         }
         list.push(v);
@@ -389,11 +414,16 @@ pub async fn loans(State(st): State<AppState>, ctx: Ctx) -> Res {
 
 // ---- Accounts ------------------------------------------------------------------
 
-fn account_json(a: &Account, now: chrono::DateTime<chrono::Utc>) -> Value {
+/// The day of the last pull, or of the newest balance for one nothing pulls.
+fn updated_on(a: &Account, tz: chrono_tz::Tz) -> Option<NaiveDate> {
+    a.last_pull_at.map(|t| t.with_timezone(&tz).date_naive()).or(a.balance_date)
+}
+
+fn account_json(a: &Account, now: chrono::DateTime<chrono::Utc>, tz: chrono_tz::Tz) -> Value {
     json!({
         "id": a.id, "name": a.name(), "source_name": a.source_name, "institution": a.institution, "account_type": a.account_type,
         "type_label": a.type_label(), "group": a.group(), "group_label": models::group_label(a.group()), "balance_cents": a.display_cents(),
-        "balance_date": a.balance_date, "is_manual": a.is_manual, "hidden": a.hidden, "include_in_spending": a.include_in_spending,
+        "balance_date": a.balance_date, "updated_on": updated_on(a, tz), "is_manual": a.is_manual, "hidden": a.hidden, "include_in_spending": a.include_in_spending,
         "stale": a.stale(now), "last_new_data_at": a.last_new_data_at,
         "source": a.provider.as_deref().map(models::provider_label).unwrap_or(if a.is_manual { "Manual" } else { "Disconnected" }),
         "duplicate_of": a.duplicate_of, "closed_on": a.closed_on,
@@ -446,7 +476,7 @@ pub async fn accounts(State(st): State<AppState>, ctx: Ctx) -> Res {
     // What you typed, apart from what was worked out, so Edit can show it in the box.
     let typed_json: HashMap<Uuid, f64> = typed.iter().map(|(k, v)| (*k, f64::from(*v) / 100.0)).collect();
     let with_spark = |a: &Account| {
-        let mut v = account_json(a, now);
+        let mut v = account_json(a, now, ctx.tz);
         v["sparkline"] = json!(spark.get(&a.id).cloned().unwrap_or_default());
         v["apy"] = rates.get(&a.id).cloned().unwrap_or(Value::Null);
         v["typed_rate"] = json!(typed_json.get(&a.id));
@@ -483,14 +513,14 @@ pub async fn accounts(State(st): State<AppState>, ctx: Ctx) -> Res {
     let last_sync = last_sync_success(&mut conn).await?;
     Ok(Json(json!({
         "groups": groups,
-        "hidden": all.iter().filter(|a| a.hidden && a.duplicate_of.is_none()).map(|a| account_json(a, now)).collect::<Vec<_>>(),
-        "closed": all.iter().filter(|a| !a.hidden && a.closed_on.is_some()).map(|a| account_json(a, now)).collect::<Vec<_>>(),
+        "hidden": all.iter().filter(|a| a.hidden && a.duplicate_of.is_none()).map(|a| account_json(a, now, ctx.tz)).collect::<Vec<_>>(),
+        "closed": all.iter().filter(|a| !a.hidden && a.closed_on.is_some()).map(|a| account_json(a, now, ctx.tz)).collect::<Vec<_>>(),
         // Second copies of an account (the same account through two sources), each with the copy that counts.
         "duplicates": all.iter().filter_map(|a| {
             let kept = all.iter().find(|k| Some(k.id) == a.duplicate_of)?;
-            let mut v = account_json(a, now);
+            let mut v = account_json(a, now, ctx.tz);
             v["stats"] = stats.get(&a.id).cloned().unwrap_or(Value::Null);
-            let mut k = account_json(kept, now);
+            let mut k = account_json(kept, now, ctx.tz);
             k["stats"] = stats.get(&kept.id).cloned().unwrap_or(Value::Null);
             v["kept"] = k;
             Some(v)
@@ -567,7 +597,7 @@ pub async fn account(State(st): State<AppState>, ctx: Ctx, Path(id): Path<Uuid>,
         "loan": loan,
         "apy": apy,
         "holdings": holdings.iter().map(holding_json).collect::<Vec<_>>(),
-        "account": account_json(&a, chrono::Utc::now()),
+        "account": account_json(&a, chrono::Utc::now(), ctx.tz),
         "history": series(&history),
         "balances": series(&recorded),
         "txn_count": txn_count,

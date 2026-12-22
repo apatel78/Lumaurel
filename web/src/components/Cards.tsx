@@ -64,7 +64,7 @@ export function Kpis({ o }: { o: Overview }) {
           <span className="sub">{accountCount(count(["investments", "hsa"]))}</span>
         )}
       </a>
-      <a className="kpi" href="#/accounts">
+      <a className="kpi" href="#/spending">
         <span className="label">{o.month.current ? "Owed" : "Owed today"}</span>
         <span className="value num">{dollars(o.totals.debt_cents)}</span>
         <span className="sub">{owedAcross(o)}</span>

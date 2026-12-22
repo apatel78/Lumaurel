@@ -152,7 +152,7 @@ export function RulesPage({ o, version, run, query, search }: PageProps & { quer
       <header className="head">
         <div className="head-left">
           <BackLink href="#/settings" label="Back to settings" />
-          <h1>Autosort</h1>
+          <h1>Autocategorize</h1>
         </div>
         <div className="head-right">
           {search}

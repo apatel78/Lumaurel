@@ -126,6 +126,8 @@ pub struct Account {
     pub last_new_data_at: Option<DateTime<Utc>>,
     pub balance_cents: Option<i64>,
     pub balance_date: Option<NaiveDate>,
+    /// When its source last answered (either source, for one seen through two). A quiet account still counts as asked.
+    pub last_pull_at: Option<DateTime<Utc>>,
     /// Set when this is a second copy of another account (see sync::dedupe); always hidden.
     pub duplicate_of: Option<Uuid>,
     /// "simplefin", "plaid", or None for manual accounts.
@@ -137,6 +139,7 @@ pub struct Account {
 const ACCOUNT_SELECT: &str = "SELECT a.id, a.connection_id, a.institution, a.source_name, a.display_name, a.account_type,
     a.is_manual, a.hidden, a.include_in_spending,
     greatest(a.last_new_data_at, (SELECT max(d.last_new_data_at) FROM accounts d WHERE d.duplicate_of = a.id)) AS last_new_data_at, l.balance_cents, l.as_of_date AS balance_date,
+    greatest(c.last_success_at, (SELECT max(dc.last_success_at) FROM accounts d JOIN connections dc ON dc.id = d.connection_id WHERE d.duplicate_of = a.id)) AS last_pull_at,
     a.duplicate_of, c.provider, a.closed_on
   FROM accounts a
   LEFT JOIN connections c ON c.id = a.connection_id

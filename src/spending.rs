@@ -137,6 +137,33 @@ pub async fn merchants(db: &mut PgConnection, category_id: i64, month: NaiveDate
         .collect())
 }
 
+/// The calendar years with spending in them, newest first.
+pub async fn years(db: &mut PgConnection) -> sqlx::Result<Vec<i32>> {
+    sqlx::query_scalar(&format!("SELECT DISTINCT extract(year FROM posted_date)::int FROM ({LINES}) l ORDER BY 1 DESC"))
+        .bind(NaiveDate::from_ymd_opt(1900, 1, 1))
+        .bind(NaiveDate::from_ymd_opt(2200, 1, 1))
+        .fetch_all(db)
+        .await
+}
+
+/// Everywhere the money went between two dates, by merchant and category, biggest first.
+pub async fn by_merchant(db: &mut PgConnection, from: NaiveDate, to: NaiveDate) -> sqlx::Result<Vec<(Option<i64>, Merchant)>> {
+    let rows: Vec<(String, Option<i64>, i64, i64, Option<String>)> = sqlx::query_as(&format!(
+        "SELECT payee_normalized, category_id, (-sum(amount_cents))::bigint, count(DISTINCT transaction_id),
+                coalesce((SELECT display_name FROM payee_aliases al WHERE al.payee_normalized = l.payee_normalized),
+                         (SELECT min(t.display_name) FROM transactions t WHERE t.id = ANY(array_agg(l.transaction_id)))) FROM ({LINES}) l
+         GROUP BY payee_normalized, category_id ORDER BY -sum(amount_cents) DESC, payee_normalized"
+    ))
+    .bind(from)
+    .bind(to)
+    .fetch_all(db)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(payee, category_id, spent_cents, count, name)| (category_id, Merchant { name: name.unwrap_or_else(|| payees::display(&payee)), payee, spent_cents, count }))
+        .collect())
+}
+
 /// The limit in force for each category in a month (newest row on or before it).
 pub async fn limits_for(db: &mut PgConnection, month: NaiveDate) -> sqlx::Result<HashMap<i64, i64>> {
     let rows: Vec<(i64, Option<i64>)> = sqlx::query_as(

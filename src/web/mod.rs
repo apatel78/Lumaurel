@@ -173,6 +173,7 @@ fn owner_routes() -> Router<AppState> {
         .route("/api/v1/spending/{id}", get(api_pages::spending_category))
         .route("/api/v1/income", get(api_pages::income))
         .route("/api/v1/income/year", get(api_pages::income_year))
+        .route("/api/v1/spending/year", get(api_pages::spending_year))
         .route("/api/v1/income/{id}", get(api_pages::income_category))
         .route("/api/v1/investments", get(api_pages::investments))
         .route("/api/v1/hsa", get(api_pages::hsa))

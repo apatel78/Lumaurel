@@ -2,7 +2,7 @@ import { useEffect, useState } from "react"
 import { useLoad } from "../components/load"
 import { CategoryMark, categoryLabel } from "../components/CategoryMark"
 import { api, type Category, type SpendingCategoryPage, type SpendingPage as Data } from "../api"
-import { categoryColor, dollars, money, signed, toInput, txnDate } from "../format"
+import { addMonths, categoryColor, dollars, growth, money, monthTitle, signed, toInput, txnDate } from "../format"
 import { MonthBars, PendingTag, MonthSwitch, PageHead, Stat, useReturnFocus } from "../components/Bits"
 import { CategoryPill } from "../components/Transactions"
 import { RowPanel } from "../components/TxnPanel"
@@ -72,28 +72,32 @@ export function SpendingPage({ o, version, run }: PageProps) {
   const pace = d.month.current ? d.month.day / d.month.days_in_month : null
   const max = Math.max(1, ...rows.map((r) => Math.max(r.spent_cents, r.limit_cents ?? 0)))
   const before = d.previous_same_days_cents ?? d.previous_cents
-  const change = d.total_cents - before
+  const change = before > 0 ? d.total_cents - before : null
+  const monthName = monthTitle(d.month.key, o.today)
+  const lastMonth = monthTitle(addMonths(d.month.key, -1), o.today)
+  const average = usualMonth(d.trend, o.today)
+  const [left, past] = [limitsLeft(d.rows), limitsOver(d.rows)]
 
   return (
     <>
       <PageHead title="Spending">
+        <a className="btn-outline" href={`#/spending/year?year=${d.month.key.slice(0, 4)}`}>
+          By year
+        </a>
         <MonthSwitch monthKey={month ?? d.month.key} label={d.month.label} current={!month || d.month.current} onChange={(k) => setMonth(k && k >= o.today.slice(0, 7) ? undefined : k)} />
       </PageHead>
       {trouble}
       <div className="kpis">
-        <Stat label={d.month.current ? "Spent so far" : "Spent"} value={dollars(d.total_cents)} sub={`${d.month.label}`} />
+        <Stat label="Spent" value={dollars(d.total_cents)} sub={d.month.current ? `Since ${txnDate(d.month.start)}` : `Over ${monthName}`} />
         <Stat
-          label={d.month.current ? "Last month by now" : "Month before"}
-          value={dollars(before)}
-          sub={
-            <>
-              <span className={change > 0 ? "bad" : "good"}>{dollars(Math.abs(change))} {change > 0 ? "more" : "less"} {d.month.current ? "so far this month" : `in ${d.month.label.split(" ")[0]}`}</span>
-              {d.month.current && ` · Whole month ${dollars(d.previous_cents)}`}
-            </>
-          }
+          label="Change"
+          rate={growth(d.total_cents, before)}
+          value={change == null ? "—" : signed(change, dollars)}
+          tone={!change ? undefined : change > 0 ? "bad" : "good"}
+          sub={change == null ? "Not enough history yet" : d.month.current ? <span title={`Compared with the same days of ${lastMonth}`}>Since last month</span> : `Since ${lastMonth}`}
         />
-        <Stat label="Soft limits" value={d.budgeted_cents ? dollars(d.budgeted_cents) : "None"} sub={d.budgeted_cents ? [limitsLeft(d.rows) > 0 && `${dollars(limitsLeft(d.rows))} left`, limitsOver(d.rows) > 0 && `${dollars(limitsOver(d.rows))} over`].filter(Boolean).join(", ") || "All used" : "Set one on any category below"} />
-        <Stat label="Daily average" value={dollars(d.total_cents / Math.max(1, d.month.day))} sub={`Over ${d.month.day} day${d.month.day === 1 ? "" : "s"}`} />
+        <Stat label="Average" rate={average.rate} rateTone={(average.rate ?? 0) > 0 ? "bad" : "good"} value={dollars(average.cents)} sub={average.months ? `Over the last ${average.months === 1 ? "month" : `${average.months} months`}` : "Not enough history yet"} />
+        <Stat label="Last 12 months" value={dollars(d.trend.reduce((s, p) => s + p[1], 0))} sub="" />
       </div>
       <MonthlyBudget d={d} run={run} />
       <Card title="Last 12 months" head={<><span className="muted" style={{ fontSize: 12 }}>
@@ -102,7 +106,7 @@ export function SpendingPage({ o, version, run }: PageProps) {
         <MonthBars points={d.trend} selected={d.month.key} onPick={(k) => setMonth(k >= o.today.slice(0, 7) ? undefined : k)} label="Spending by month" />
       </Card>
       <FoldCard id="sp-categories" title="By category" head={<><span className="muted" style={{ fontSize: 12 }}>
-            Limits are soft: going over is fine · <a href="#/rules">Autosort</a>
+            {d.budgeted_cents ? `Limits: ${[left > 0 && `${dollars(left)} left`, past > 0 && `${dollars(past)} over`].filter(Boolean).join(", ") || "all used"} · ` : ""}<a href="#/rules">Autocategorize</a>
           </span></>}>
         {rows.length === 0 && <div className="empty">Nothing spent this month yet</div>}
         <ul className="cat-list">
@@ -246,11 +250,7 @@ export function CategoryDetail({ id, o, version, run, kind }: PageProps & { id: 
   if (!d) return waiting
   const c = d.category
   const color = categoryColor(c)
-  // Months before the first one with anything in it are missing history, not zeros.
-  const before = d.trend.slice(0, -1)
-  const first = before.findIndex((p) => p[1] !== 0)
-  const counted = first < 0 ? [] : before.slice(first)
-  const avg = counted.reduce((s, p) => s + p[1], 0) / Math.max(1, counted.length)
+  const average = usualMonth(d.trend, o.today)
   // Opened from Settings → Categories, Back goes there.
   const back = new URLSearchParams(location.hash.split("?")[1] ?? "").get("from") === "categories"
     ? { href: "#/settings/categories", label: "Categories" }
@@ -262,8 +262,8 @@ export function CategoryDetail({ id, o, version, run, kind }: PageProps & { id: 
       </PageHead>
       {trouble}
       <div className="kpis">
-        <Stat label={income ? "Received" : "Spent"} value={dollars(d.spent_cents)} sub={d.month.label} />
-        <Stat label="Monthly average" value={dollars(avg)} sub={counted.length ? `Previous ${counted.length} month${counted.length === 1 ? "" : "s"}` : "No earlier months"} />
+        <Stat label={income ? "Received" : "Spent"} value={dollars(d.spent_cents)} sub={d.month.current ? `Since ${txnDate(d.month.start)}` : `Over ${monthTitle(d.month.key, o.today)}`} />
+        <Stat label="Average" value={dollars(average.cents)} sub={average.months ? `Over the last ${average.months === 1 ? "month" : `${average.months} months`}` : "Not enough history yet"} />
         {income ? (
           <Stat label="Last 12 months" value={dollars(d.trend.reduce((sum, p) => sum + p[1], 0))} />
         ) : (
@@ -335,6 +335,18 @@ export function CategoryDetail({ id, o, version, run, kind }: PageProps & { id: 
 
 /** A split shows the part counted in this category. */
 const shown = (t: SpendingCategoryPage["rows"][number]) => t.in_category_cents ?? t.amount_cents
+
+/**
+ * The usual full month, and what it was before the latest one, to show where it's heading (Income's cards do the same).
+ * The month under way isn't counted, and months before the first with anything in it are missing history, not zeros.
+ */
+export function usualMonth(trend: Data["trend"], today: string) {
+  const full = trend.filter(([m]) => m.slice(0, 7) < today.slice(0, 7)).map((p) => p[1])
+  const first = full.findIndex((c) => c !== 0)
+  const counted = first < 0 ? [] : full.slice(first)
+  const mean = (list: number[]) => list.reduce((s, c) => s + c, 0) / Math.max(1, list.length)
+  return { cents: mean(counted), months: counted.length, rate: counted.length > 1 ? growth(mean(counted), mean(counted.slice(0, -1))) : null }
+}
 
 /** What's left under the limits you set, category by category (going over one doesn't use up another). */
 export function limitsOver(rows: { spent_cents: number; limit_cents: number | null }[]) {

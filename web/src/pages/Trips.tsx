@@ -367,7 +367,6 @@ export function TripPage({ id, o, version, run }: PageProps & { id: number }) {
           id="tr-suggested"
           className="tx-card"
           title="Suggested for this trip"
-          sub={<span className="sub">Spending from the trip's dates (a day either side) and travel booked up to 90 days ahead. Repeating bills are left out</span>}
           head={<div className="btn-row">
               <button className="btn-outline" onClick={() => setPicked(new Set(picked.size === (d.candidates.length + (d.bookings?.length ?? 0)) ? [] : [...(d.bookings ?? []), ...d.candidates].map((c) => c.id)))}>
                 {picked.size === (d.candidates.length + (d.bookings?.length ?? 0)) ? "Select none" : "Select all"}

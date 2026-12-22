@@ -15,6 +15,7 @@ import { TxnPanel } from "../components/TxnPanel"
 import { changed, pct } from "../format"
 import { AccountsPage } from "../pages/Accounts"
 import { RecurringPage } from "../pages/Recurring"
+import { usualMonth } from "../pages/Spending"
 import { TripPage } from "../pages/Trips"
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -239,5 +240,14 @@ describe("holdings", () => {
     await render(<Holdings d={{ holdings: [h(1, { quantity: "900" }), cash, h(3, { quantity: "5" })] }} period={false} scope="account" />)
     await act(async () => [...el.querySelectorAll<HTMLElement>(".sort-btn")].find((b) => b.textContent!.includes("Shares"))!.click())
     expect([...el.querySelectorAll(".ticker")].map((t) => t.textContent)).toEqual(["S1", "S3", "S2"])
+  })
+})
+
+describe("spending average", () => {
+  it("leaves out the month under way and any before your history starts", () => {
+    const trend: Series = [["2026-08-01", 0], ["2026-09-01", 100], ["2026-10-01", 0], ["2026-11-01", 200], ["2026-12-01", 900]]
+    // It was 50 a month before November, and 100 with it.
+    expect(usualMonth(trend, "2026-12-22")).toEqual({ cents: 100, months: 3, rate: 1 })
+    expect(usualMonth([["2026-12-01", 900]], "2026-12-22")).toEqual({ cents: 0, months: 0, rate: null })
   })
 })

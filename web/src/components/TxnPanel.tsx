@@ -214,7 +214,7 @@ export function TxnPanel({ t, categories, trips, onClose, run }: Props) {
                 <button className="link-btn" onClick={() => setSplitting(true)}>
                   Split across categories
                 </button>{" "}
-                · Need more control (match on text, amount or account)? <a href={`#/rules?pattern=${encodeURIComponent(t.merchant || t.description)}`}>Make an Autosort rule</a>
+                · Need more control (match on text, amount or account)? <a href={`#/rules?pattern=${encodeURIComponent(t.merchant || t.description)}`}>Make an Autocategorize rule</a>
               </div>
             </>
           )}

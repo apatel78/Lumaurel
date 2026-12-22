@@ -298,7 +298,7 @@ function Row({ a, action, grip }: { a: AccountFull; action?: ReactNode; grip?: H
         <div className="s">
           {a.institution || "—"} · {a.type_label}
           {a.apy && ` · ${a.apy.percent.toFixed(2)}% ${a.account_type === "loan" ? "interest" : "APY"}${a.apy.source === "estimated" ? " (est.)" : ""}`}
-          {a.closed_on ? ` · Closed ${within(longDate(a.closed_on))}` : a.balance_date && ` · Updated ${within(longDate(a.balance_date))}`}
+          {a.closed_on ? ` · Closed ${within(longDate(a.closed_on))}` : a.updated_on && ` · Updated ${within(longDate(a.updated_on))}`}
         </div>
       </a>
       <div className="num amt">{a.balance_cents == null ? "—" : money(a.balance_cents)}</div>
@@ -833,7 +833,7 @@ export function AccountPage({ id, o, version, run }: PageProps & { id: string })
       </PageHead>
       {trouble}
       <div className="kpis">
-        <Stat label={a.group === "credit" || a.group === "loans" ? "Owed" : "Balance"} value={shownBalance == null ? "—" : money(shownBalance)} sub={d.month.current ? (a.balance_date ? `Updated ${within(longDate(a.balance_date))}` : "No balance yet") : shownBalance == null ? `No balance for ${monthName}` : `End of ${monthName}`} />
+        <Stat label={a.group === "credit" || a.group === "loans" ? "Owed" : "Balance"} value={shownBalance == null ? "—" : money(shownBalance)} sub={d.month.current ? (a.updated_on ? `Updated ${within(longDate(a.updated_on))}` : "No balance yet") : shownBalance == null ? `No balance for ${monthName}` : `End of ${monthName}`} />
         <Stat label="Change" value={change == null ? "—" : signed(change, dollars)} tone={change == null || change === 0 ? undefined : change > 0 !== owed ? "good" : "bad"} sub={change == null ? "Not enough balances to tell" : d.month.current ? `So far in ${monthName}` : `In ${monthName}`} />
         <Stat label="Transactions" value={d.month_count.toLocaleString()} sub={d.month.current ? `So far in ${monthName}` : `In ${monthName}`} />
         <Stat label="Source" value={a.is_manual ? "Manual" : "Synced"} sub={a.is_manual ? "You enter balances" : a.stale ? staleNote(a) : d.last_sync_label} />

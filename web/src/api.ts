@@ -416,17 +416,17 @@ export interface IncomePage {
   sources: IncomeSource[]
 }
 
-/** A calendar year's income, for taxes. */
-export interface IncomeYear {
+/** A calendar year's income or spending. */
+export interface Year {
   year: number
   years: number[]
   /** Set for the year under way: how far it goes. */
   through: string | null
-  /** The first transaction in any checking or savings account. */
-  bank_history_from?: string | null
+  /** The first transaction in the accounts it's counted from. */
+  history_from?: string | null
   total_cents: Cents
   months: Series
-  /** One per payer and category. */
+  /** One per payer or merchant and category. */
   lines: { payee: string; name: string; category_id: number | null; total_cents: Cents; count: number }[]
 }
 
@@ -477,7 +477,7 @@ export interface LoanTerms {
 }
 
 export interface LoansPage {
-  loans: ({ id: string; name: string; institution: string; balance_cents: Cents | null; balance_date: string | null } & LoanTerms)[]
+  loans: ({ id: string; name: string; institution: string; balance_cents: Cents | null; updated_on: string | null } & LoanTerms)[]
   owed_cents: Cents
   paid_12_cents: Cents
   paid_total_cents: Cents
@@ -490,6 +490,8 @@ export interface AccountFull extends Account {
   source_name: string
   account_type: string
   balance_date: string | null
+  /** The last time it was asked and answered (for one kept by hand, the day of its newest balance). */
+  updated_on?: string | null
   is_manual: boolean
   hidden: boolean
   include_in_spending: boolean
@@ -647,11 +649,10 @@ export const api = {
   setLimit: (categoryId: number, month: string, limit: string) => post<Done>("/spending/limits", pairs({ category_id: categoryId, month, limit })),
 
   income: (month?: string) => get<IncomePage>(`/api/v1/income${month ? `?month=${month}` : ""}`),
-  incomeYear: (year?: string) => get<IncomeYear>(`/api/v1/income/year${year ? `?year=${year}` : ""}`),
+  year: (kind: "income" | "spending", year?: string) => get<Year>(`/api/v1/${kind}/year${year ? `?year=${year}` : ""}`),
   confirmIncome: (id: number, categoryId: number | null) => post<Done>(`/income/sources/${id}/confirm`, pairs({ category_id: categoryId })),
   removePayer: (id: number) => post<Done>(`/income/sources/${id}/remove`, []),
   addPayer: (f: { payee: string; name: string; category_id: number | null }) => post<Done>("/income/sources/add", pairs(f)),
-  detectIncome: () => post<Done>("/income/detect", []),
 
   investments: (p?: string, account?: string) => get<InvestPage>(`/api/v1/investments?${new URLSearchParams(Object.entries({ p, account }).filter((e): e is [string, string] => !!e[1]))}`),
   hsa: (p?: string) => get<InvestPage>(`/api/v1/hsa${p ? `?p=${p}` : ""}`),

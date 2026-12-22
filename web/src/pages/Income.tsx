@@ -1,9 +1,8 @@
 import { useState } from "react"
 import { useLoad } from "../components/load"
-import { api, type IncomePage as Data, type IncomeSource, type IncomeYear } from "../api"
-import { dollars, longDate, money, monthTitle, signed, txnDate, within } from "../format"
+import { api, type IncomePage as Data, type IncomeSource } from "../api"
+import { dollars, growth, longDate, money, monthTitle, signed, txnDate, within } from "../format"
 import { CategoryMark } from "../components/CategoryMark"
-import { INext, IPrev } from "../components/Icons"
 import { MonthBars, MonthSwitch, PageHead, Stat, useReturnFocus } from "../components/Bits"
 import { useHashMonth } from "./Spending"
 import { Card, FoldCard } from "../components/Fold"
@@ -144,17 +143,13 @@ export function IncomePage({ o, version, run }: PageProps) {
   const change = d.previous_cents > 0 ? total - d.previous_cents : null
   // Worded like the Investments cards: "Since ...", "Over the last ...".
   const lastMonth = monthTitle(d.previous_until.slice(0, 7), o.today)
-  const past = (now: number, then: number) => (then > 0 && Math.abs(now - then) <= 10 * then ? (now - then) / then : null)
-  const averageRate = d.average_months > 1 ? past(d.average_cents, d.average_before_cents) : null
+  const averageRate = d.average_months > 1 ? growth(d.average_cents, d.average_before_cents) : null
   return (
     <>
       <PageHead title="Income">
         <a className="btn-outline" href={`#/income/year?year=${d.month.key.slice(0, 4)}`}>
           By year
         </a>
-        <button className="btn-outline" onClick={() => run(api.detectIncome())}>
-          Find regular payers
-        </button>
         <MonthSwitch monthKey={month ?? d.month.key} label={d.month.label} current={!month || d.month.current} onChange={pick} />
       </PageHead>
       {trouble}
@@ -162,7 +157,7 @@ export function IncomePage({ o, version, run }: PageProps) {
         <Stat label="Income" value={dollars(total)} tone="good" sub={d.month.current ? `Since ${txnDate(d.month.start)}` : `Over ${monthName}`} />
         <Stat
           label="Change"
-          rate={past(total, d.previous_cents)}
+          rate={growth(total, d.previous_cents)}
           value={change == null ? "—" : signed(change, dollars)}
           tone={!change ? undefined : change > 0 ? "good" : "bad"}
           sub={change == null ? "Not enough history yet" : d.month.current ? <span title={`Compared with ${lastMonth} 1–${Number(d.previous_until.slice(8))}`}>Since last month</span> : `Since ${lastMonth}`}
@@ -224,103 +219,12 @@ export function IncomePage({ o, version, run }: PageProps) {
         }
       >
         {adding && <PayerForm payers={d.payers} o={o} run={run} onDone={() => setAdding(false)} />}
-        {d.sources.length === 0 && !adding && <div className="empty">No regular payers yet. Add one, or try “Find regular payers” after a few months of history</div>}
+        {d.sources.length === 0 && !adding && <div className="empty">No regular payers yet. Add one, or they're suggested here after a few months of history</div>}
         <ul className="rec-list">
           {d.sources.map((s) => (
             <Source key={s.id} s={s} o={o} run={run} />
           ))}
         </ul>
-      </FoldCard>
-    </>
-  )
-}
-
-/** A calendar year's income, the way a tax return wants it. */
-export function IncomeYearPage({ o, version }: PageProps) {
-  const [year, setYear] = useState(() => new URLSearchParams(location.hash.split("?")[1] ?? "").get("year")?.match(/^\d{4}$/)?.[0])
-  const { d, trouble, waiting } = useLoad<IncomeYear>(() => api.incomeYear(year), [year, version])
-  if (!d) return waiting
-  const pick = (y: number) => {
-    history.replaceState(history.state, "", `#/income/year?year=${y}`)
-    window.lumaurelTrail?.record()
-    setYear(String(y))
-  }
-  // Newest first; the arrows step through the years that have income, from the one asked for.
-  const at = d.years.indexOf(Number(year ?? d.year))
-  const now = at < 0 ? d.years.indexOf(d.year) : at
-  const cat = (id: number | null) => o.categories.find((c) => c.id === id)
-  const byCategory = new Map<number | null, { total: number; count: number }>()
-  for (const l of d.lines) {
-    const c = byCategory.get(l.category_id) ?? { total: 0, count: 0 }
-    byCategory.set(l.category_id, { total: c.total + l.total_cents, count: c.count + l.count })
-  }
-  const cats = [...byCategory].sort((a, b) => b[1].total - a[1].total)
-  const payers = new Set(d.lines.map((l) => l.payee)).size
-  // Months before your bank history starts are missing, not zero, so the average leaves them out.
-  const from = d.bank_history_from && d.bank_history_from > `${d.year}-01-07` && d.bank_history_from <= `${d.year}-12-31` ? d.bank_history_from : null
-  const counted = d.months.slice(from ? Number(from.slice(5, 7)) - 1 : 0, d.through ? Number(d.through.slice(5, 7)) : 12)
-  const months = counted.length
-  const sub = d.through ? "Since Jan 1" : "The whole year"
-  return (
-    <>
-      <PageHead title="Income by year" back={{ href: "#/income", label: "Income" }}>
-        <div className="month-switch">
-          <button className="icon-btn" aria-label="Previous year" disabled={now < 0 || now >= d.years.length - 1} onClick={() => pick(d.years[now + 1])}>
-            <IPrev />
-          </button>
-          <span>{d.year}</span>
-          <button className="icon-btn" aria-label="Next year" disabled={now <= 0} onClick={() => pick(d.years[now - 1])}>
-            <INext />
-          </button>
-        </div>
-      </PageHead>
-      {trouble}
-      <div className="kpis">
-        <Stat label="Income" value={money(d.total_cents)} tone="good" sub={sub} />
-        <Stat label="Monthly average" value={dollars(counted.reduce((s, m) => s + m[1], 0) / Math.max(1, months))} sub={`Over ${months} month${months === 1 ? "" : "s"}`} />
-        <Stat label="Payers" value={String(payers)} sub={`In ${d.year}`} />
-      </div>
-      {from && <p className="hint">Your checking and savings history starts {longDate(from)}, so anything paid into them before that isn't counted here</p>}
-      <Card title="By month">
-        <MonthBars solid points={d.months} onPick={(k) => k <= o.today.slice(0, 7) && (location.hash = `#/income?month=${k}`)} color="var(--good)" label={`Income by month in ${d.year}`} />
-      </Card>
-      <FoldCard id="iy-categories" title="By category">
-        {cats.length === 0 && <div className="empty">No income in {d.year}</div>}
-        <ul className="cat-list">
-          {cats.map(([id, c]) => (
-            <li key={id ?? "none"} className="cat-row">
-              <a className="cat-main" href={`#/transactions?category=${id ?? "none"}&show=all&from=${d.year}-01-01&to=${d.year}-12-31`}>
-                <CategoryMark c={cat(id)} />
-                <span className="grow">
-                  <span className="t">{cat(id)?.name ?? "Uncategorized"}</span>
-                  <span className="s">
-                    {c.count} deposit{c.count === 1 ? "" : "s"}
-                  </span>
-                </span>
-                <span className="num amt">{money(c.total)}</span>
-              </a>
-            </li>
-          ))}
-        </ul>
-      </FoldCard>
-      <FoldCard id="iy-payers" title="By payer">
-        {d.lines.length === 0 && <div className="empty">No income in {d.year}</div>}
-        <ul className="rec-list">
-          {d.lines.map((l) => (
-            <li key={`${l.payee}-${l.category_id}`} className="rec">
-              <div className="grow">
-                <div className="t">{l.name}</div>
-                <div className="s">
-                  {cat(l.category_id)?.name ?? "Uncategorized"} · {l.count} deposit{l.count === 1 ? "" : "s"}
-                </div>
-              </div>
-              <div className="num amt">{money(l.total_cents)}</div>
-            </li>
-          ))}
-        </ul>
-        <p className="hint">
-          What reached your accounts, so paychecks are after tax and anything withheld. Refunds, transfers and hidden accounts are left out. For your return, use the W-2 and 1099 forms you're sent and check them against this.
-        </p>
       </FoldCard>
     </>
   )

@@ -34,7 +34,7 @@ function Group({ g, cats, onSave }: { g: ReviewGroup; cats: Category[]; onSave: 
         <div className="review-pick">
           <CategorySelect cats={cats} value={cat} label={`Category for ${g.name}`} onChange={setCat} />
           {cat != null && g.payee && (
-            <label className="check" title={all ? "Makes an Autosort rule for this merchant" : "A rule covers the whole merchant, so none can be left out"}>
+            <label className="check" title={all ? "Makes an Autocategorize rule for this merchant" : "A rule covers the whole merchant, so none can be left out"}>
               <input type="checkbox" checked={always && all} disabled={!all} onChange={(e) => setAlways(e.target.checked)} /> Also new ones
             </label>
           )}

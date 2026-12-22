@@ -3363,7 +3363,7 @@ async fn a_years_income_adds_up_by_payer_and_month(db: PgPool) {
     let lines: Vec<(&str, i64, i64)> = y["lines"].as_array().unwrap().iter().map(|l| (l["payee"].as_str().unwrap(), l["total_cents"].as_i64().unwrap(), l["count"].as_i64().unwrap())).collect();
     assert_eq!(lines, [("CLIENT ONE", 250_000, 2), ("CLIENT TWO", 40_000, 1)]);
     assert_eq!(a.get_api("/api/v1/income/year").await["year"], 2025, "the newest with income");
-    assert_eq!(y["bank_history_from"], "2024-12-31");
+    assert_eq!(y["history_from"], "2024-12-31");
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -3445,4 +3445,37 @@ async fn undoing_an_import_takes_its_suggested_payer_too(db: PgPool) {
     let id: i64 = a.scalar("SELECT id FROM csv_imports").await;
     undo(&a, id).await;
     assert_eq!(a.scalar::<i64>("SELECT count(*) FROM income_sources").await, 1);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn accounts_say_when_they_were_last_pulled(db: PgPool) {
+    let a = signed_in_with_bank(db).await;
+    // The bank's own balance date is old, but it was asked just now.
+    sqlx::query("UPDATE balance_snapshots SET as_of_date = as_of_date - 5").execute(&a.state.db).await.unwrap();
+    sqlx::query("UPDATE connections SET last_success_at = now()").execute(&a.state.db).await.unwrap();
+    let hand = manual_account(&a, "checking", "By hand").await;
+    a.post_api(&format!("/accounts/{hand}/balances"), &[("date", "2026-01-05".into()), ("balance", "10".into())]).await;
+    let page = a.get_api("/api/v1/accounts").await;
+    let all: Vec<&serde_json::Value> = page["groups"].as_array().unwrap().iter().flat_map(|g| g["accounts"].as_array().unwrap()).collect();
+    let today = a.state.cfg.today().to_string();
+    assert!(all.len() > 1);
+    for x in all {
+        assert_eq!(x["updated_on"], if x["is_manual"] == true { json!("2026-01-05") } else { json!(today) }, "{x}");
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_years_spending_adds_up_by_merchant_and_month(db: PgPool) {
+    let mut a = app(db);
+    a.sign_in().await;
+    let card = plain_account(&a, "Card", "credit_card").await;
+    for (day, cents, payee, kind) in [("2025-02-10", -10_000, "SHOP ONE", "expense"), ("2025-03-10", -5_000, "SHOP ONE", "expense"), ("2025-03-12", 2_000, "SHOP ONE", "refund"), ("2025-03-11", -4_000, "SHOP TWO", "expense"), ("2025-04-01", 9_000, "PAYMENT", "transfer"), ("2024-12-31", -700, "SHOP ONE", "expense")] {
+        let id = plain_txn(&a, card, 0, cents, payee, kind).await;
+        sqlx::query("UPDATE transactions SET posted_date = $2::date WHERE id = $1").bind(id).bind(day.parse::<chrono::NaiveDate>().unwrap()).execute(&a.state.db).await.unwrap();
+    }
+    let y = a.get_api("/api/v1/spending/year?year=2025").await;
+    assert_eq!((&y["years"], &y["total_cents"], &y["history_from"]), (&json!([2025, 2024]), &json!(17_000), &json!("2024-12-31")));
+    assert_eq!(y["months"][2], json!(["2025-03-01", 7_000]));
+    let lines: Vec<(&str, i64, i64)> = y["lines"].as_array().unwrap().iter().map(|l| (l["payee"].as_str().unwrap(), l["total_cents"].as_i64().unwrap(), l["count"].as_i64().unwrap())).collect();
+    assert_eq!(lines, [("SHOP ONE", 13_000, 3), ("SHOP TWO", 4_000, 1)]);
 }
