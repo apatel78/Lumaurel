@@ -48,6 +48,9 @@ pub enum PostError {
     Network(String),
 }
 
+/// Message code for "Plaid hasn't finished loading this login's transactions": the window has to be asked for again.
+pub const NOT_READY: &str = "plaid.not_ready";
+
 const LOGIN_CODES: [&str; 4] = ["ITEM_LOGIN_REQUIRED", "PENDING_EXPIRATION", "INVALID_CREDENTIALS", "ACCESS_NOT_GRANTED"];
 /// "This institution or item doesn't have that product": skip the call, keep syncing.
 const SKIP_CODES: [&str; 8] = [
@@ -72,6 +75,7 @@ fn investments_note(institution: &str, what: &str, code: Option<&str>) -> Messag
             "{institution}: Plaid needs your permission to share {what}. On Settings → Connections press Add more accounts next to it and approve investments ({})",
             "ADDITIONAL_CONSENT_REQUIRED"
         ),
+        Some("PRODUCT_NOT_READY") => format!("{institution}: Plaid is still loading {what}; it will arrive on a later sync"),
         Some(code) => format!("{institution}: Plaid isn't providing {what} for this login ({code})"),
         None => format!("{institution}: Plaid sent no {what} for this login"),
     };
@@ -303,6 +307,15 @@ impl Plaid {
         Plaid { item, cfg, http, on_request }
     }
 
+    fn not_ready(&self, what: &str) -> Message {
+        Message {
+            code: NOT_READY.into(),
+            message: format!("{}: Plaid is still loading {what}; it will arrive on a later sync", self.item.institution),
+            institution: Some(self.item.institution.clone()),
+            account_source_id: None,
+        }
+    }
+
     async fn call(&self, path: &str, mut body: Value) -> Result<Value, PostError> {
         body["access_token"] = json!(self.item.access_token);
         post(&self.cfg, self.http.as_ref(), path, body).await
@@ -334,12 +347,7 @@ impl Plaid {
             .await;
             match r {
                 Ok(()) => {}
-                Err(PostError::Api(e)) if e.code == "PRODUCT_NOT_READY" => messages.push(Message {
-                    code: "plaid.not_ready".into(),
-                    message: format!("{}: Plaid is still loading history; it will arrive on a later sync", self.item.institution),
-                    institution: Some(self.item.institution.clone()),
-                    account_source_id: None,
-                }),
+                Err(PostError::Api(e)) if e.code == "PRODUCT_NOT_READY" => messages.push(self.not_ready("history")),
                 // Loan-only or HSA-only logins often have no transactions product: balances still sync.
                 Err(PostError::Api(e)) if SKIP_CODES.contains(&e.code.as_str()) => messages.push(Message {
                     code: "plaid.no_transactions".into(),
@@ -376,8 +384,9 @@ impl Plaid {
             .await;
             match r {
                 Ok(()) => {}
-                // Not ready yet, or not offered for this login: holdings and balances still sync.
-                Err(PostError::Api(e)) if e.code == "PRODUCT_NOT_READY" || SKIP_CODES.contains(&e.code.as_str()) => {
+                Err(PostError::Api(e)) if e.code == "PRODUCT_NOT_READY" => messages.push(self.not_ready("investment activity")),
+                // Not offered for this login: holdings and balances still sync.
+                Err(PostError::Api(e)) if SKIP_CODES.contains(&e.code.as_str()) => {
                     messages.push(investments_note(&self.item.institution, "investment activity", Some(&e.code)))
                 }
                 Err(e) => return Err(e),
@@ -392,7 +401,10 @@ impl Plaid {
                         messages.push(investments_note(&self.item.institution, "holdings", None));
                     }
                 }
-                Err(PostError::Api(e)) if SKIP_CODES.contains(&e.code.as_str()) => messages.push(investments_note(&self.item.institution, "holdings", Some(&e.code))),
+                // Not worth losing the balances and transactions over: every routine sync asks for holdings again.
+                Err(PostError::Api(e)) if e.code == "PRODUCT_NOT_READY" || SKIP_CODES.contains(&e.code.as_str()) => {
+                    messages.push(investments_note(&self.item.institution, "holdings", Some(&e.code)))
+                }
                 Err(e) => return Err(e),
             }
         }
@@ -401,7 +413,7 @@ impl Plaid {
         if range.include_pending && owes {
             match self.call("/liabilities/get", json!({})).await {
                 Ok(l) => liabilities = l["liabilities"].clone(),
-                Err(PostError::Api(e)) if SKIP_CODES.contains(&e.code.as_str()) => {}
+                Err(PostError::Api(e)) if e.code == "PRODUCT_NOT_READY" || SKIP_CODES.contains(&e.code.as_str()) => {}
                 Err(e) => return Err(e),
             }
         }

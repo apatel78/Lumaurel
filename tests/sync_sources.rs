@@ -86,11 +86,13 @@ struct Banks {
     simplefin: FakeSimpleFin,
     sf: Knobs,
     plaid: Knobs,
+    /// Plaid endpoints that answer with this error code instead.
+    refuse: Mutex<Vec<(&'static str, &'static str)>>,
 }
 
 impl Banks {
     fn new(cfg: &Config) -> Self {
-        Banks { today: cfg.today(), simplefin: FakeSimpleFin::new(cfg.today(), 400, cfg.tz), sf: Knobs::default(), plaid: Knobs::default() }
+        Banks { today: cfg.today(), simplefin: FakeSimpleFin::new(cfg.today(), 400, cfg.tz), sf: Knobs::default(), plaid: Knobs::default(), refuse: Mutex::default() }
     }
 
     fn plaid_reply(&self, path: &str, body: &Value) -> Value {
@@ -150,6 +152,9 @@ impl Http for Banks {
                     return Err(ProviderError::new("timed out", ErrorKind::Network));
                 }
                 return Ok(Response { status, body: json!({ "error_code": code, "error_message": format!("Plaid said {code}") }).to_string() });
+            }
+            if let Some((_, code)) = self.refuse.lock().unwrap().iter().find(|(p, _)| *p == path) {
+                return Ok(Response { status: 400, body: json!({ "error_code": code, "error_message": code }).to_string() });
             }
             let body: Value = serde_json::from_str(body.as_deref().unwrap_or("{}")).unwrap_or(json!({}));
             return Ok(Response { status: 200, body: self.plaid_reply(path, &body).to_string() });
@@ -916,4 +921,66 @@ async fn a_made_up_bank_is_not_rationed(db: PgPool) {
     assert_eq!(again.status, "ok", "no 15-minute wait for the demo: {again:?}");
     // The real fake still is.
     assert_eq!(a.runner().run(Trigger::Manual).await.unwrap().status, "skipped");
+}
+
+// ---- Holdings and history right after linking --------------------------------------
+
+#[sqlx::test(migrations = "./migrations")]
+async fn linking_through_plaid_brings_cost_basis_to_the_simplefin_copy_at_once(db: PgPool) {
+    let a = app(db).await;
+    // Fidelity through SimpleFIN: counted, holds VTI, never says what it cost.
+    let sf = a.simplefin().await;
+    let counted: Uuid = sqlx::query_scalar(
+        "INSERT INTO accounts (connection_id, source_account_id, institution, source_name, account_type) VALUES ($1, 'fid', 'Fidelity Investments', 'Individual - TOD (5555)', 'brokerage') RETURNING id",
+    )
+    .bind(sf)
+    .fetch_one(&a.state.db)
+    .await
+    .unwrap();
+    let vti: i64 = a.scalar("INSERT INTO securities (source_key, symbol, name, security_type) VALUES ('sym:VTI', 'VTI', 'Vanguard Total Stock Market', 'etf') RETURNING id").await;
+    for back in 0..3 {
+        let day = a.state.cfg.today() - Days::days(back);
+        sqlx::query("INSERT INTO holding_snapshots (account_id, security_id, as_of_date, quantity, market_value_cents, source) VALUES ($1, $2, $3, 10, 500000, 'simplefin')")
+            .bind(counted).bind(vti).bind(day).execute(&a.state.db).await.unwrap();
+        sqlx::query("INSERT INTO balance_snapshots (account_id, as_of_date, balance_cents, source) VALUES ($1, $2, 500000, 'simplefin')").bind(counted).bind(day).execute(&a.state.db).await.unwrap();
+    }
+    let body = json!({ "public_token": "Fidelity", "institution": "Fidelity" }).to_string();
+    let r = a.send(a.post("/settings/connections/plaid_exchange").header(header::CONTENT_TYPE, "application/json").body(Body::from(body)).unwrap()).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    // No other sync: linking alone is enough.
+    let dup: Option<Uuid> = a.scalar("SELECT duplicate_of FROM accounts WHERE source_account_id = 'pi-Fidelity'").await;
+    assert_eq!(dup, Some(counted), "the SimpleFIN copy stays the counted one");
+    let cost: Option<i64> =
+        sqlx::query_scalar("SELECT cost_basis_cents FROM holding_snapshots WHERE account_id = $1 ORDER BY as_of_date DESC LIMIT 1").bind(counted).fetch_one(&a.state.db).await.unwrap();
+    assert_eq!(cost, Some(400_000));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn approving_investments_later_brings_holdings_without_another_sync(db: PgPool) {
+    let a = app(db).await;
+    *a.banks.refuse.lock().unwrap() = vec![("/investments/holdings/get", "ADDITIONAL_CONSENT_REQUIRED")];
+    let id = a.plaid("Fidelity").await;
+    a.runner().run_only(Trigger::Connect, Some(&[id])).await.unwrap();
+    assert_eq!(a.scalar::<i64>("SELECT count(*) FROM holding_snapshots").await, 0);
+    assert!(a.conn_row(id).await.1.to_string().contains("approve investments"), "linking says what is missing: {}", a.conn_row(id).await.1);
+    a.banks.refuse.lock().unwrap().clear();
+    let r = a.send(a.post(&format!("/settings/connections/{id}/reconnected")).header(header::CONTENT_TYPE, "application/json").body(Body::from("{}")).unwrap()).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(a.scalar::<Option<i64>>("SELECT cost_basis_cents FROM holding_snapshots").await, Some(400_000));
+    assert_eq!(a.conn_row(id).await.1, json!([]), "and the note is gone");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn history_plaid_was_still_preparing_is_asked_for_again(db: PgPool) {
+    let a = app(db).await;
+    *a.banks.refuse.lock().unwrap() = vec![("/transactions/get", "PRODUCT_NOT_READY"), ("/investments/holdings/get", "PRODUCT_NOT_READY")];
+    let id = a.plaid("Chase").await;
+    let r = a.runner().run_only(Trigger::Connect, Some(&[id])).await.unwrap();
+    assert_eq!(r.status, "ok", "accounts and balances still arrive: {r:?}");
+    assert_eq!((r.accounts_seen, r.txns_added, a.banks.plaid.fetches()), (2, 0, 1), "no point asking for older windows yet");
+    a.banks.refuse.lock().unwrap().clear();
+    a.runner().run_only(Trigger::Cron, Some(&[id])).await.unwrap();
+    let oldest: NaiveDate = a.scalar("SELECT min(posted_date) FROM transactions").await;
+    assert!(oldest < a.state.cfg.today() - Days::days(360), "the whole year arrives once it's ready, got {oldest}");
+    assert_eq!(a.scalar::<i64>("SELECT count(*) FROM holding_snapshots").await, 1);
 }

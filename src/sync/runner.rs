@@ -32,7 +32,7 @@ use crate::config::Config;
 use crate::income;
 use crate::models::{NOT_SPENDING, guess_account_type, settings};
 use crate::providers::http::Http;
-use crate::providers::plaid::{Item, Plaid};
+use crate::providers::plaid::{Item, NOT_READY, Plaid};
 use crate::providers::simplefin::SimpleFin;
 use crate::providers::{Message, Provider, Txn, ProviderError, Range, Snapshot, secret_box};
 
@@ -124,6 +124,11 @@ pub struct Runner {
     pub http: Arc<dyn Http>,
     pub now: Option<DateTime<Utc>>,
     pub backfill_time_budget: StdDuration,
+}
+
+/// The source answered but is still loading this login's transactions.
+fn not_ready(s: &Snapshot) -> bool {
+    s.messages.iter().any(|m| m.code == NOT_READY)
 }
 
 /// Inserts a new account or refreshes a known one. Your type choice (type_locked) survives.
@@ -375,7 +380,8 @@ impl Runner {
         let r = ingest_snapshot(&mut tx, &self.cfg, c.id, &c.provider, &snap, now, Some(w)).await?;
         // Transfers, categories and kinds for what just arrived.
         classifier::classify_range(&mut tx, Some(self.cfg.local_date(w.start)), Some(self.cfg.local_date(w.finish))).await?;
-        let next = backfill.map(|b| policy::advance_backfill(b, r.txn_count, now));
+        // A window the source wasn't ready to answer isn't done: it is asked for again next time.
+        let next = backfill.map(|b| if not_ready(&snap) { b.clone() } else { policy::advance_backfill(b, r.txn_count, now) });
         if let Some(b) = &next {
             settings::set(&mut tx, &policy::backfill_key(c.id), &serde_json::to_value(b).unwrap()).await?;
         }
@@ -703,7 +709,11 @@ impl Runner {
         let provider = self.provider_for(c, statuses.clone()).map_err(Failure::Other)?;
         let mut backfill = self.backfill_state(c.id).await?;
         let synced_before = c.last_success_at.is_some();
-        if !trigger.downloads_history() {
+        // The source is still preparing its history: asking for older windows now would only find them empty.
+        let mut waiting = false;
+        // A plain history download only reads old windows. Everything else starts with today's state, which is the
+        // only fetch that asks for holdings: without it, approving investments on a link would bring none.
+        if trigger != Trigger::Backfill {
             let window = policy::routine_window(c.last_success_at, now);
             let (r, snap, _) = self.fetch_and_store(c, provider.as_ref(), statuses, window, true, now, None, o).await?;
             used += 1;
@@ -727,23 +737,28 @@ impl Runner {
             // First sync, or a new account appeared: fetch its history too.
             backfill = match backfill {
                 None if synced_before => Some(policy::start_backfill(now)),
+                None if not_ready(&snap) => Some(policy::start_backfill(now)),
                 None => Some(policy::advance_backfill(&policy::start_backfill(now), r.txn_count, now)),
                 Some(b) if r.new_accounts > 0 && !b.running() => Some(policy::start_backfill(now)),
+                // Signed in again or approved more: what's newly shared has a history of its own.
+                Some(b) if trigger == Trigger::Connect && !b.running() => Some(policy::start_backfill(now)),
                 Some(b) => policy::resume_to_a_year(&b, now).or(Some(b)),
             };
+            waiting = not_ready(&snap);
         } else if backfill.as_ref().is_none_or(|b| !b.running()) {
             backfill = Some(policy::start_backfill(now));
         }
         let mut b = backfill.expect("set above");
         self.save_backfill(c.id, &b).await?;
         let reserve = if trigger.downloads_history() { 0 } else { limits.backfill_reserve };
-        while b.running() && used < limits.daily_requests - reserve && Instant::now() < deadline {
-            let (r, _, next) = self.fetch_and_store(c, provider.as_ref(), statuses, policy::backfill_window(&b), false, now, Some(&b), o).await?;
+        while b.running() && !waiting && used < limits.daily_requests - reserve && Instant::now() < deadline {
+            let (r, snap, next) = self.fetch_and_store(c, provider.as_ref(), statuses, policy::backfill_window(&b), false, now, Some(&b), o).await?;
             used += 1;
             o.accounts_seen = o.accounts_seen.max(r.accounts_seen);
             o.source.txns_added += r.added;
             o.updated += r.updated;
             b = next.expect("a backfill was passed");
+            waiting = not_ready(&snap);
             self.heartbeat(c.id, run_id).await?;
         }
         if b.running() {
