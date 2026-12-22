@@ -4,12 +4,12 @@ import { StrictMode, useEffect, useState } from "react"
 import { createRoot } from "react-dom/client"
 import { api, tabCache, type SidebarData } from "./api"
 import { Sidebar } from "./components/Sidebar"
-import { lockDemoIfAsked, mayLeaveDemo } from "./demo"
+import { mayLeaveDemo, mayStartDemo } from "./demo"
 import { isDemo, setDemo } from "./format"
 import css from "./sidebar.css?inline"
 import confirmCss from "./confirm.css?inline"
 import { confirmDialog } from "./confirm"
-import { toastMs, useSync } from "./syncStatus"
+import { busyHere, settleHere, toastMs, useSync } from "./syncStatus"
 
 const FLASH = "lumaurel-sync-flash"
 
@@ -44,6 +44,15 @@ function takeFlash(): { message: string; failed: boolean } | null {
   }
 }
 
+/** Something typed, being saved, or a bank's sign-in window open: a reload would throw it away. */
+function midway(): boolean {
+  if (document.body.dataset.busy) return true
+  if ([...document.querySelectorAll("iframe[id^='plaid-link']")].some((f) => f.getClientRects().length > 0)) return true
+  return [...document.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>(".main input[type=text], .main textarea")].some((f) => f.value !== f.defaultValue)
+}
+
+const onConnections = () => location.pathname.startsWith("/settings/connections")
+
 function Shell({ page }: { page: string }) {
   // Drawn at once from this tab's last copy, then refreshed.
   const [data, setData] = useState<SidebarData | null>(() => tabCache.get<SidebarData>("sidebar"))
@@ -58,12 +67,16 @@ function Shell({ page }: { page: string }) {
     if (f) showToast(f.message, f.failed)
   }, [])
   // The page shows what the sync changed (Connections lists the runs), so it reloads, and says
-  // what happened once it has. A sync this tab only watched just updates the sidebar: a reload
-  // could throw away something you were typing.
+  // what happened once it has. Not while you're in the middle of something, though: then only the
+  // sidebar updates. A sync this tab just watched matters to Connections alone.
   const { syncing: syncingNow, sync } = useSync({
     running: data?.sync_running,
     onDone: (message, failed) => {
-      if (message === undefined) return void load()
+      if (message === undefined ? !onConnections() || midway() : midway()) {
+        if (message) showToast(message, !!failed)
+        return void load()
+      }
+      if (message === undefined) return location.reload()
       try {
         sessionStorage.setItem(FLASH, JSON.stringify({ message, failed: !!failed }))
       } catch {
@@ -76,13 +89,22 @@ function Shell({ page }: { page: string }) {
   // on top of it would cut its page off (static/app.js marks the page busy).
   const [pageBusy, setPageBusy] = useState(false)
   useEffect(() => {
-    const on = () => setPageBusy(true)
+    const on = () => {
+      setPageBusy(true)
+      if (onConnections()) busyHere()
+    }
+    const off = () => {
+      setPageBusy(false)
+      settleHere()
+    }
     document.addEventListener("lumaurel:busy", on)
+    document.addEventListener("lumaurel:idle", off)
     // Coming back to this page with the browser's Back button shows it as it was left.
     const back = (e: PageTransitionEvent) => e.persisted && setPageBusy(false)
     window.addEventListener("pageshow", back)
     return () => {
       document.removeEventListener("lumaurel:busy", on)
+      document.removeEventListener("lumaurel:idle", off)
       window.removeEventListener("pageshow", back)
     }
   }, [])
@@ -99,9 +121,9 @@ function Shell({ page }: { page: string }) {
       onSync={sync}
       demo={isDemo()}
       onToggleDemo={async () => {
-        if (isDemo() && !(await mayLeaveDemo((m) => alert(m)))) return
+        const failed = (m: string) => showToast(m, true)
+        if (!(await (isDemo() ? mayLeaveDemo(failed) : mayStartDemo(failed)))) return
         setDemo(!isDemo())
-        if (isDemo()) await lockDemoIfAsked()
         tabCache.clear()
         location.reload()
       }}

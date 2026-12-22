@@ -2,7 +2,7 @@
 import { act } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import type { Overview, Series, Txn } from "../api"
+import { api, type Category, type Overview, type Series, type Txn } from "../api"
 import { AreaChart } from "../components/Charts"
 import { Chips } from "../components/Bits"
 import { costGain } from "../components/Cards"
@@ -12,6 +12,7 @@ import { Holdings } from "../pages/Investments"
 import { useLoad } from "../components/load"
 import { Transactions } from "../components/Transactions"
 import { TxnPanel } from "../components/TxnPanel"
+import { mayStartDemo } from "../demo"
 import { changed, pct } from "../format"
 import { AccountsPage } from "../pages/Accounts"
 import { RecurringPage } from "../pages/Recurring"
@@ -248,6 +249,53 @@ describe("spending average", () => {
     const trend: Series = [["2026-08-01", 0], ["2026-09-01", 100], ["2026-10-01", 0], ["2026-11-01", 200], ["2026-12-01", 900]]
     // It was 50 a month before November, and 100 with it.
     expect(usualMonth(trend, "2026-12-22")).toEqual({ cents: 100, months: 3, rate: 1 })
+    // History that starts partway through a month: that month isn't a usual one.
+    expect(usualMonth([["2026-10-01", 5], ["2026-11-01", 100], ["2026-12-01", 900]], "2026-12-22", "2026-10-29")?.cents).toBe(100)
     expect(usualMonth([["2026-12-01", 900]], "2026-12-22")).toEqual({ cents: 0, months: 0, rate: null })
+  })
+})
+
+describe("a transaction's categories", () => {
+  const cat = (id: number, name: string, kind = "expense") => ({ id, key: null, name, kind, color: "#888888", icon: null, archived: false }) as unknown as Category
+  const cats = [cat(1, "Dining"), cat(2, "Travel"), cat(3, "Pay", "income")]
+  const show = (over: Partial<Txn>) => render(<TxnPanel t={txn({ category_id: 1, ...over })} categories={cats} trips={[]} onClose={() => {}} run={async (p) => (await p, true)} />)
+  const always = () => document.querySelector<HTMLInputElement>("input[role=switch]")!
+  it("can be more than one, of the same kind", async () => {
+    const set = vi.spyOn(api, "setAlso").mockResolvedValue({ message: "" })
+    await show({})
+    const add = document.querySelector<HTMLSelectElement>("[aria-label='Add another category']")!
+    expect([...add.options].map((x) => x.textContent!.trim())).toEqual(["+ Add another category", "Travel"])
+    await show({ also_category_ids: [2] })
+    expect(document.querySelector("dialog")!.textContent).toContain("The money counts in Dining")
+    await act(async () => document.querySelector<HTMLButtonElement>("[aria-label='Remove Travel']")!.click())
+    expect(set).toHaveBeenCalledWith("t", [])
+  })
+  it("says whether the merchant has a rule, and turning it off removes that", async () => {
+    const remove = vi.spyOn(api, "deleteRule").mockResolvedValue({ message: "" })
+    await show({})
+    expect(always().checked).toBe(false)
+    await show({ merchant_rule: 7 })
+    expect(always().checked).toBe(true)
+    await act(async () => always().click())
+    expect(remove).toHaveBeenCalledWith(7)
+  })
+})
+
+describe("turning on demo mode", () => {
+  it("doesn't start when the server can't be asked to lock it", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => { throw new TypeError("offline") }))
+    const said: string[] = []
+    expect(await mayStartDemo((m) => said.push(m))).toBe(false)
+    expect(said[0]).toContain("real numbers are still showing")
+    serve({})
+    expect(await mayStartDemo(() => {})).toBe(true)
+  })
+})
+
+describe("a chart over several years", () => {
+  it("says which year a month is in", async () => {
+    await render(<AreaChart label="x" points={[["2024-01-15", 1], ["2025-06-01", 2], ["2026-12-01", 3]]} />)
+    const text = el.querySelector("svg")!.textContent!
+    for (const y of ["’24", "’25", "’26"]) expect(text).toContain(y)
   })
 })

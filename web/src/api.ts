@@ -40,6 +40,10 @@ export interface Txn {
   pending: boolean
   kind: string
   category_id: number | null
+  /** Other categories you filed it under too; its money counts only in category_id. */
+  also_category_ids?: number[]
+  /** The rule that files this merchant under this category, if there is one. */
+  merchant_rule?: number | null
   needs_review: boolean
   split_count: number
   /** The cleaned-up merchant name; "rename every one" applies to all of these. */
@@ -182,6 +186,8 @@ export interface TxnPage {
   count: number
   inflow_cents: Cents
   outflow_cents: Cents
+  /** Listed under the picked category, but counted in their main one. */
+  elsewhere?: number
 }
 
 /** POST a JSON body (the passkey and settings endpoints speak JSON, not forms). */
@@ -362,6 +368,8 @@ export interface MonthInfo { start: string; key: string; label: string; current:
 export type Series = [string, Cents][]
 
 export interface SpendingPage {
+  /** The first day on record in the accounts that count. */
+  history_from?: string | null
   month: MonthInfo
   total_cents: Cents
   previous_cents: Cents
@@ -381,6 +389,7 @@ export interface SpendingCategoryPage {
   limit_cents: Cents | null
   trend: Series
   merchants: { payee: string; name: string; spent_cents: Cents; count: number }[]
+  history_from?: string | null
   /** in_category_cents: the signed amount counted here (a split's lines in this category). */
   rows: (Txn & { in_category_cents?: Cents })[]
   more: boolean
@@ -595,9 +604,11 @@ export const api = {
   /** always: also make a rule so future transactions from this payee get the category. */
   setCategory: (id: string, categoryId: number, always = false) =>
     post<Msg>(`/transactions/${id}/category`, pairs({ category_id: categoryId, always: always ? "1" : undefined })),
-  /** Let rules decide again; also removes a split. */
+  /** The other categories it's filed under; replaces the ones it had. */
+  setAlso: (id: string, ids: number[]) => post<Msg>(`/transactions/${id}/also`, pairs({ ids: ids.map(String) })),
   /** One category again: the one it had before it was split. */
   removeSplit: (id: string) => post<Msg>(`/transactions/${id}/splits/remove`, []),
+  /** Let rules decide again; also removes a split. */
   clearCategory: (id: string) => post<Msg>(`/transactions/${id}/category/clear`, []),
   splits: (id: string) => get<Splits>(`/api/v1/transactions/${id}/splits`),
   /** Lines are positive dollars ("12.50"); they must add up to the transaction exactly. */

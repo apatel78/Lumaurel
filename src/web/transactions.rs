@@ -70,6 +70,19 @@ pub async fn set_category(State(st): State<AppState>, ctx: Ctx, Path(id): Path<U
     }
 }
 
+/// POST /transactions/{id}/also: every other category it's filed under (ids; none takes them all off).
+pub async fn set_also(State(st): State<AppState>, ctx: Ctx, Path(id): Path<Uuid>, Form(pairs): Form<Vec<(String, String)>>) -> Res {
+    let ids: Vec<i64> = all_values(&pairs, "ids").iter().map(|v| v.parse().unwrap_or(0)).collect();
+    let mut tx = st.db.begin().await?;
+    match edits::set_also(&mut tx, id, &ids).await {
+        Ok(()) => {
+            tx.commit().await?;
+            change_reply(&ctx, "Saved")
+        }
+        Err(e) => edit_failed(&ctx, e),
+    }
+}
+
 pub async fn bulk_category(State(st): State<AppState>, ctx: Ctx, Form(pairs): Form<Vec<(String, String)>>) -> Res {
     let ids = match edits::distinct(&all_values(&pairs, "ids")) {
         Ok(ids) => ids,

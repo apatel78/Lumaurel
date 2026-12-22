@@ -13,7 +13,8 @@ use super::csv_file;
 use super::mappings::{HoldingsMapping, TxnMapping};
 use crate::providers::{Holding, Txn};
 
-static TOTAL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\A(total|totals|account total|grand total)\b").unwrap());
+/// A sum line at the bottom of a file, not a fund whose name starts with "Total" (Total Stock Market Index).
+static TOTAL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\A(grand |account |portfolio )?totals?( (account|portfolio|market))?( (value|assets|holdings|positions|securities|balance))?( (for|of) .*)?[ :*]*\z").unwrap());
 static SPACES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s+").unwrap());
 
 #[derive(Clone, Debug)]

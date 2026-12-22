@@ -65,7 +65,7 @@
 /* Narrow Mac windows: one row of links across the top. */
 @media (max-width: 900px) {
   .side { width: auto; height: auto; position: static; border-right: 0; border-bottom: 1px solid var(--line-soft); padding: 12px; gap: 10px; }
-  .side .nav { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 4px; }
+  .side .nav { display: grid; grid-template-columns: repeat(9, minmax(0, 1fr)); gap: 4px; }
   .side .nv { position: relative; flex-direction: column; justify-content: center; gap: 4px; min-height: 50px; padding: 6px 2px; font-size: 12px; }
   .side .nv .grow { flex: none; }
   .side .nv[aria-current="page"] { box-shadow: inset 0 -2px 0 var(--accent); }
@@ -103,3 +103,6 @@
   .side .side-menu { padding-left: 2px; padding-right: 2px; }
   .side .nv { font-size: 10.5px; }
 }
+.side .attention { font-size: 12px; color: var(--muted); display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.side .attention a { padding-bottom: 3px; color: var(--text); text-decoration: underline; text-underline-offset: 2px; text-decoration-color: var(--dash, #8a8d96); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (pointer: coarse) { .side .attention a { padding: 10px 0; } }

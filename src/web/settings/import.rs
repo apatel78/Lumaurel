@@ -126,6 +126,10 @@ struct MappingPage {
 }
 
 impl MappingPage {
+    /// The warnings on screen, sent back with Import so it only stops for ones you haven't seen.
+    pub fn seen(&self) -> String {
+        self.result.as_ref().map(|r| r.warnings.join("\n")).unwrap_or_default()
+    }
     pub fn sel(&self, key: &str, col: &str) -> bool {
         self.m.get(key).is_some_and(|v| v == col)
     }
@@ -188,6 +192,18 @@ pub async fn inspect_import(State(st): State<AppState>, ctx: Ctx, mut mp: Multip
             return Ok(ctx.redirect_alert("/settings/import", "Choose what kind of account it is"));
         }
         let mut conn = st.db.acquire().await?;
+        // One left at "Check columns" was never really made, so it doesn't hold its name for another type.
+        let unused: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM accounts WHERE pending_import AND lower(institution) = lower($1) AND lower(coalesce(display_name, source_name)) = lower($2) AND account_type <> $3",
+        )
+        .bind(&institution)
+        .bind(&name)
+        .bind(&new_type)
+        .fetch_all(&mut *conn)
+        .await?;
+        for id in unused {
+            discard_unused(&st.db, id).await?;
+        }
         // The same account named twice in a row is reused, not doubled.
         let same: Option<Uuid> = sqlx::query_scalar("SELECT id FROM accounts WHERE is_manual AND lower(institution) = lower($1) AND lower(coalesce(display_name, source_name)) = lower($2) LIMIT 1")
             .bind(&institution)
@@ -332,6 +348,15 @@ pub async fn run_import(State(st): State<AppState>, ctx: Ctx, Form(pairs): Form<
         save_mapping: true,
         file_name: Some(file_name.clone()).filter(|f| !f.is_empty()),
     };
+    // Import pressed without Preview: something that looks wrong (signs flipped, say) is shown first.
+    if !dry_run
+        && let Ok(check) = importer::run(&st.db, &st.cfg, ImportRequest { dry_run: true, save_mapping: false, ..req.clone() }).await
+        && check.warnings.iter().any(|w| !importer::only_a_note(w))
+        && check.warnings.join("\n") != get("seen_warnings").replace("\r\n", "\n")
+    {
+        let info = importer::inspect_file(&st.db, account_id, &kind, &csv).await.map_err(|e| anyhow::anyhow!(e.to_string()))?;
+        return render(page(Some(check), Some("Nothing was imported yet. Check the note under Preview, then press Import again if it's right".into()), info));
+    }
     match importer::run(&st.db, &st.cfg, req).await {
         Ok(r) if r.dry_run => {
             let info = importer::inspect_file(&st.db, account_id, &kind, &csv).await.map_err(|e| anyhow::anyhow!(e.to_string()))?;
@@ -372,7 +397,8 @@ pub fn import_message(r: &ImportResult) -> String {
         let skipped =
             if r.errors.is_empty() { String::new() } else { format!(". {} skipped ({})", pluralize(r.errors.len() as i64, "row"), which.join("; ")) };
         let newer = r.newer_balance.map(|d| format!(". The balance from {} is newer, so it stays current", d.format("%b %-d, %Y"))).unwrap_or_default();
-        format!("Imported: {} new, {} updated, {} already there{skipped}{newer}", r.added, r.updated, r.unchanged)
+        let notes: String = r.warnings.iter().filter(|w| importer::only_a_note(w)).map(|w| format!(". {w}")).collect();
+        format!("Imported: {} new, {} updated, {} already there{skipped}{newer}{notes}", r.added, r.updated, r.unchanged)
     }
 }
 
@@ -393,9 +419,14 @@ async fn is_fresh(db: &sqlx::PgPool, id: Uuid) -> bool {
 
 /// Cancel on "Check columns": drops the account made for this file if nothing was imported into it.
 pub async fn discard_import(State(st): State<AppState>, Path(id): Path<Uuid>) -> Res {
-    if is_fresh(&st.db, id).await {
-        sqlx::query("DELETE FROM csv_mappings WHERE account_id = $1").bind(id).execute(&st.db).await?;
-        sqlx::query("DELETE FROM accounts WHERE id = $1").bind(id).execute(&st.db).await?;
-    }
+    discard_unused(&st.db, id).await?;
     Ok(redirect("/settings/import"))
+}
+
+async fn discard_unused(db: &sqlx::PgPool, id: Uuid) -> sqlx::Result<()> {
+    if is_fresh(db, id).await {
+        sqlx::query("DELETE FROM csv_mappings WHERE account_id = $1").bind(id).execute(db).await?;
+        sqlx::query("DELETE FROM accounts WHERE id = $1").bind(id).execute(db).await?;
+    }
+    Ok(())
 }

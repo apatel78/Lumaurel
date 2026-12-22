@@ -29,11 +29,19 @@ export function CategoryPill({ t, cats }: { t: Txn; cats: Category[] }) {
   // A buy or sell isn't spending, so it has no category to miss.
   if (!cat && t.kind === "investment" && !t.needs_review) return null
   if (!cat) return <span className="pill-empty">{t.needs_review ? "Choose category" : "No category"}</span>
+  const also = cats.filter((c) => t.also_category_ids?.includes(c.id)).map((c) => c.name)
   return (
-    <span className="pill">
-      <CategoryMark c={cat} />
-      <span className="pill-name">{cat.name}</span>
-    </span>
+    <>
+      <span className="pill">
+        <CategoryMark c={cat} />
+        <span className="pill-name">{cat.name}</span>
+      </span>
+      {also.length > 0 && (
+        <span className="pill pill-more" title={`Also in ${also.join(", ")}`} aria-label={`Also in ${also.join(", ")}`} role="img">
+          +{also.length}
+        </span>
+      )}
+    </>
   )
 }
 
@@ -147,6 +155,8 @@ function filtersIn(p: URLSearchParams) {
     show: (show === "pending" || show === "trades" ? show : none && show !== "all" ? "review" : "all") as Show,
     category: none && show !== "all" ? "" : (p.get("category") ?? ""),
     account: p.get("account") ?? "",
+    // Opened from a figure on Spending or Income: only what that counts, so the list adds up to it.
+    counts: (["spending", "income"] as const).find((c) => c === p.get("counts")),
     when: (from || to ? { key: "custom", from, to } : { key: WHENS.find((w) => w === p.get("when")) ?? "" }) as When,
     amount: (AMOUNTS.find((a) => a.min === min && a.max === max) ?? { key: "custom", min, max }) as HowMuch,
   }
@@ -160,6 +170,7 @@ function addressOf(f: ReturnType<typeof filtersIn>, q: string) {
   put("account", f.account)
   put("category", f.show === "review" ? "none" : f.category)
   put("show", f.show === "review" || (f.show === "all" && f.category !== "none") ? undefined : f.show)
+  put("counts", f.counts)
   if (f.when.key === "custom") {
     put("from", f.when.from)
     put("to", f.when.to)
@@ -178,6 +189,7 @@ export function Transactions({ accounts, categories, uncategorized, query, versi
   const [show, setShow] = useState<Show>(initial.show)
   const [category, setCategory] = useState(initial.category)
   const [account, setAccount] = useState(initial.account)
+  const [counts, setCounts] = useState(initial.counts)
   const [when, setWhen] = useState<When>(initial.when)
   const [amount, setAmount] = useState<HowMuch>(initial.amount)
   const [adding, setAdding] = useState(false)
@@ -208,21 +220,22 @@ export function Transactions({ accounts, categories, uncategorized, query, versi
       account: account || undefined,
       kind: show === "trades" ? "investment" : undefined,
       trades: hideTrades ? "hide" : undefined,
+      counts,
       min: amount.min?.trim() || undefined,
       max: amount.max?.trim() || undefined,
       ...datesOf(when),
     }),
-    [query, show, category, account, hideTrades, when, amount],
+    [query, show, category, account, hideTrades, counts, when, amount],
   )
 
   // Kept in the address: opening an account and coming Back finds the same list.
   useEffect(() => {
     if (!full) return
-    const hash = addressOf({ show, category, account, when, amount }, query.trim())
+    const hash = addressOf({ show, category, account, counts, when, amount }, query.trim())
     if (hash === location.hash) return
     history.replaceState(history.state, "", hash)
     window.lumaurelTrail?.record()
-  }, [full, show, category, account, when, amount, query])
+  }, [full, show, category, account, counts, when, amount, query])
 
   useEffect(() => setPages(1), [params])
   useEffect(() => {
@@ -234,7 +247,7 @@ export function Transactions({ accounts, categories, uncategorized, query, versi
         if (!live) return
         setRows(ps.flatMap((p) => p.rows))
         const last = ps[ps.length - 1]
-        setMeta({ more: last.more, count: last.count, inflow_cents: last.inflow_cents, outflow_cents: last.outflow_cents })
+        setMeta({ more: last.more, count: last.count, inflow_cents: last.inflow_cents, outflow_cents: last.outflow_cents, elsewhere: last.elsewhere })
       })
       .catch((e: Error) => live && setError(e.message))
     return () => {
@@ -451,6 +464,12 @@ export function Transactions({ accounts, categories, uncategorized, query, versi
           <span>
             Net <b>{signed(meta.inflow_cents + meta.outflow_cents, money)}</b>
           </span>
+          {counts && (
+            <span>
+              Only what counts as {counts} · <button className="link-btn small" onClick={() => setCounts(undefined)}>Show everything</button>
+            </span>
+          )}
+          {!!meta.elsewhere && <span>{meta.elsewhere === 1 ? "1 is" : `${meta.elsewhere.toLocaleString()} are`} counted under another category</span>}
         </div>
       )}
       {shut ? null : merchants ? (

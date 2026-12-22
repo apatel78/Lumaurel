@@ -4,6 +4,7 @@ import { EditByHand } from "./AddTransaction"
 import { PendingTag } from "./Bits"
 import { txnDate, money, signed, looksLikeCardPayment } from "../format"
 import { SplitEditor } from "./SplitEditor"
+import { CategoryMark, categoryLabel } from "./CategoryMark"
 import { CategorySelect } from "./Transactions"
 
 interface Props {
@@ -89,6 +90,7 @@ export function TxnPanel({ t, categories, trips, onClose, run }: Props) {
     }
   }, [])
 
+  const picked = categories.find((c) => c.id === t.category_id)
   const changed = name.trim() !== t.title
   const renamed = t.display_name != null
   const aliased = t.alias != null
@@ -196,25 +198,37 @@ export function TxnPanel({ t, categories, trips, onClose, run }: Props) {
                   run(api.setCategory(t.id, c, forGood))
                 }}
               />
+              <AlsoIn t={t} categories={categories} run={run} />
               {t.merchant && (
-                <label className="check">
-                  <input
-                    type="checkbox"
-                    checked={always}
-                    onChange={(e) => {
-                      // With a category already picked, ticking applies it for good right away.
-                      if (e.target.checked && t.category_id != null) run(api.setCategory(t.id, t.category_id, true))
-                      else setAlways(e.target.checked)
-                    }}
-                  />
-                  Always use this for {merchant} (makes a rule, and re-files past ones)
+                <label className="switch-row">
+                  <span>
+                    <strong>Always use {picked ? picked.name : "this"}</strong>
+                    <span className="muted">
+                      {t.merchant_rule != null ? `${merchant} is filed here by a rule` : `For every ${merchant}, past ones too`}
+                    </span>
+                  </span>
+                  <span className="switch">
+                    <input
+                      type="checkbox"
+                      role="switch"
+                      aria-label={`Always use this category for ${merchant}`}
+                      checked={t.merchant_rule != null || always}
+                      onChange={(e) => {
+                        // With a category already picked it applies right away; without one, to the next pick.
+                        if (t.merchant_rule != null) run(api.deleteRule(t.merchant_rule))
+                        else if (e.target.checked && t.category_id != null) run(api.setCategory(t.id, t.category_id, true))
+                        else setAlways(e.target.checked)
+                      }}
+                    />
+                    <span />
+                  </span>
                 </label>
               )}
-              <div className="hint">
+              <div className="panel-links">
                 <button className="link-btn" onClick={() => setSplitting(true)}>
-                  Split across categories
-                </button>{" "}
-                · Need more control (match on text, amount or account)? <a href={`#/rules?pattern=${encodeURIComponent(t.merchant || t.description)}`}>Make an Autocategorize rule</a>
+                  Split the amount
+                </button>
+                <a href={`#/rules?pattern=${encodeURIComponent(t.merchant || t.description)}`}>Make a rule</a>
               </div>
             </>
           )}
@@ -262,6 +276,48 @@ export function TxnPanel({ t, categories, trips, onClose, run }: Props) {
         </form>
         {t.by_hand && <EditByHand t={t} run={run} onDeleted={onClose} />}
     </dialog>
+  )
+}
+
+/** The other categories it's filed under. Only you add these: rules pick the main category and nothing else. */
+function AlsoIn({ t, categories, run }: Pick<Props, "t" | "categories" | "run">) {
+  const main = categories.find((c) => c.id === t.category_id)
+  if (!main) return null
+  const also = t.also_category_ids ?? []
+  const rest = categories.filter((c) => c.kind === main.kind && !c.archived && c.id !== main.id && !also.includes(c.id))
+  if (!also.length && !rest.length) return null
+  return (
+    <>
+      <div className="also-in">
+        {also.map((id) => {
+          const c = categories.find((x) => x.id === id)
+          return (
+            c && (
+              <span className="pill" key={id}>
+                <CategoryMark c={c} />
+                <span className="pill-name">{c.name}</span>
+                <button aria-label={`Remove ${c.name}`} onClick={() => run(api.setAlso(t.id, also.filter((x) => x !== id)))}>
+                  ✕
+                </button>
+              </span>
+            )
+          )
+        })}
+        {rest.length > 0 && (
+          <select className="also-add" aria-label="Add another category" value="" onChange={(e) => run(api.setAlso(t.id, [...also, Number(e.target.value)]))}>
+            <option value="" disabled>
+              + Add another category
+            </option>
+            {rest.map((c) => (
+              <option key={c.id} value={c.id}>
+                {categoryLabel(c)}
+              </option>
+            ))}
+          </select>
+        )}
+      </div>
+      {also.length > 0 && <div className="hint">The money counts in {main.name}. It's listed in the others too</div>}
+    </>
   )
 }
 

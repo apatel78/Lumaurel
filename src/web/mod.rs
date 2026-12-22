@@ -101,6 +101,7 @@ fn owner_routes() -> Router<AppState> {
         .route("/transactions/bulk_undo", post(transactions::bulk_undo))
         .route("/transactions/{id}/category", post(transactions::set_category))
         .route("/transactions/{id}/category/clear", post(transactions::clear_category))
+        .route("/transactions/{id}/also", post(transactions::set_also))
         .route("/transactions/{id}/splits", post(transactions::save_splits))
         .route("/transactions/{id}/splits/remove", post(transactions::remove_split))
         .route("/transactions/{id}/note", post(transactions::note))

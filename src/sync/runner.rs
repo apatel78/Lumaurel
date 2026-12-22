@@ -126,6 +126,20 @@ pub struct Runner {
     pub backfill_time_budget: StdDuration,
 }
 
+/// "Load 2 years" pressed while this run was going is kept: the saved target only ever grows.
+async fn keep_asked(db: &mut PgConnection, connection_id: Uuid, b: &mut Backfill, now: DateTime<Utc>) -> sqlx::Result<()> {
+    let saved: Option<serde_json::Value> =
+        sqlx::query_scalar("SELECT value FROM app_settings WHERE key = $1 FOR UPDATE").bind(policy::backfill_key(connection_id)).fetch_optional(&mut *db).await?;
+    let asked = saved.and_then(|v| serde_json::from_value::<Backfill>(v).ok()).map_or(0, |s| s.target_days);
+    if asked > b.target_days {
+        b.target_days = asked;
+        if let Some(more) = policy::resume_to_a_year(b, now) {
+            *b = more;
+        }
+    }
+    Ok(())
+}
+
 /// The source answered but is still loading this login's transactions.
 fn not_ready(s: &Snapshot) -> bool {
     s.messages.iter().any(|m| m.code == NOT_READY)
@@ -381,8 +395,9 @@ impl Runner {
         // Transfers, categories and kinds for what just arrived.
         classifier::classify_range(&mut tx, Some(self.cfg.local_date(w.start)), Some(self.cfg.local_date(w.finish))).await?;
         // A window the source wasn't ready to answer isn't done: it is asked for again next time.
-        let next = backfill.map(|b| if not_ready(&snap) { b.clone() } else { policy::advance_backfill(b, r.txn_count, now) });
-        if let Some(b) = &next {
+        let mut next = backfill.map(|b| if not_ready(&snap) { b.clone() } else { policy::advance_backfill(b, r.txn_count, now) });
+        if let Some(b) = &mut next {
+            keep_asked(&mut tx, c.id, b, now).await?;
             settings::set(&mut tx, &policy::backfill_key(c.id), &serde_json::to_value(b).unwrap()).await?;
         }
         tx.commit().await?;
@@ -445,9 +460,11 @@ impl Runner {
         Ok(settings::get(&mut conn, &policy::backfill_key(connection_id)).await?.and_then(|v| serde_json::from_value(v).ok()))
     }
 
-    async fn save_backfill(&self, connection_id: Uuid, b: &Backfill) -> sqlx::Result<()> {
-        let mut conn = self.db.acquire().await?;
-        settings::set(&mut conn, &policy::backfill_key(connection_id), &serde_json::to_value(b).unwrap()).await
+    async fn save_backfill(&self, connection_id: Uuid, b: &mut Backfill, now: DateTime<Utc>) -> sqlx::Result<()> {
+        let mut tx = self.db.begin().await?;
+        keep_asked(&mut tx, connection_id, b, now).await?;
+        settings::set(&mut tx, &policy::backfill_key(connection_id), &serde_json::to_value(b).unwrap()).await?;
+        tx.commit().await
     }
 
     /// Syncs every connection.
@@ -677,8 +694,9 @@ impl Runner {
     #[allow(clippy::too_many_arguments)]
     async fn try_sync(&self, c: &Conn, trigger: Trigger, now: DateTime<Utc>, deadline: Instant, run_id: Uuid, statuses: &Statuses, o: &mut Outcome) -> Result<(), Failure> {
         let limits = o.limits;
+        // A request that failed counts toward the day's limit, but not toward the "already up to date" wait.
         let (mut used, last_at, budget_at): (i64, Option<DateTime<Utc>>, Option<DateTime<Utc>>) = sqlx::query_as(
-            "SELECT count(*), max(requested_at), (array_agg(requested_at ORDER BY requested_at DESC))[$3]
+            "SELECT count(*), max(requested_at) FILTER (WHERE status BETWEEN 200 AND 299), (array_agg(requested_at ORDER BY requested_at DESC))[$3]
              FROM provider_requests WHERE connection_id = $1 AND requested_at >= $2",
         )
         .bind(c.id)
@@ -749,7 +767,7 @@ impl Runner {
             backfill = Some(policy::start_backfill(now));
         }
         let mut b = backfill.expect("set above");
-        self.save_backfill(c.id, &b).await?;
+        self.save_backfill(c.id, &mut b, now).await?;
         let reserve = if trigger.downloads_history() { 0 } else { limits.backfill_reserve };
         while b.running() && !waiting && used < limits.daily_requests - reserve && Instant::now() < deadline {
             let (r, snap, next) = self.fetch_and_store(c, provider.as_ref(), statuses, policy::backfill_window(&b), false, now, Some(&b), o).await?;

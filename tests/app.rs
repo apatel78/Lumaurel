@@ -325,7 +325,7 @@ async fn syncing_too_soon_says_so_once_however_many_logins(db: PgPool) {
         .execute(&a.state.db)
         .await
         .unwrap();
-    sqlx::query("INSERT INTO provider_requests (connection_id, requested_at, endpoint) SELECT id, now(), 'accounts' FROM connections")
+    sqlx::query("INSERT INTO provider_requests (connection_id, requested_at, endpoint, status) SELECT id, now(), 'accounts', 200 FROM connections")
         .execute(&a.state.db)
         .await
         .unwrap();
@@ -344,9 +344,9 @@ async fn a_login_out_of_requests_gives_one_message_with_the_real_wait(db: PgPool
     sqlx::query("DELETE FROM provider_requests").execute(&a.state.db).await.unwrap();
     sqlx::query(
         "WITH c AS (SELECT id, row_number() OVER (ORDER BY created_at) AS n FROM connections)
-         INSERT INTO provider_requests (connection_id, requested_at, endpoint)
-         SELECT id, now() - interval '20 hours' + (i * interval '1 minute'), 'accounts' FROM c, generate_series(0, 15) i WHERE n = 1
-         UNION ALL SELECT id, now() - interval '5 minutes', 'accounts' FROM c WHERE n = 2",
+         INSERT INTO provider_requests (connection_id, requested_at, endpoint, status)
+         SELECT id, now() - interval '20 hours' + (i * interval '1 minute'), 'accounts', 200 FROM c, generate_series(0, 15) i WHERE n = 1
+         UNION ALL SELECT id, now() - interval '5 minutes', 'accounts', 200 FROM c WHERE n = 2",
     )
     .execute(&a.state.db)
     .await
@@ -1084,7 +1084,7 @@ async fn csv_upload_in_the_app_checks_columns_then_imports(db: PgPool) {
     a.sign_in().await;
     let loan = manual_account(&a, "loan", "Student loan").await;
     let boundary = "XBOUNDARY";
-    let csv = "Date,Description,Amount\n11/01/2026,Payment,350.00\n";
+    let csv = "Date,Description,Amount\n11/21/2026,Payment,350.00\n";
     let body = format!(
         "--{boundary}\r\nContent-Disposition: form-data; name=\"account_id\"\r\n\r\n{loan}\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"kind\"\r\n\r\ntransactions\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.csv\"\r\nContent-Type: text/csv\r\n\r\n{csv}\r\n--{boundary}--\r\n"
     );
@@ -2084,7 +2084,10 @@ async fn a_high_yield_savings_account_shows_its_apy(db: PgPool) {
     let loan = manual_account(&a, "loan", "Car").await;
     assert_eq!(a.post_api(&format!("/accounts/{loan}/apy"), &[("rate", "29.5".into())]).await.status, StatusCode::OK);
     assert_eq!(a.get_api("/api/v1/accounts").await["groups"].as_array().unwrap().iter().flat_map(|g| g["accounts"].as_array().unwrap().clone()).find(|x| x["name"] == "Car").unwrap()["typed_rate"], 29.5);
+    // Any savings account can have one; a card can't.
     let other = manual_account(&a, "savings", "Plain").await;
+    assert_eq!(a.post_api(&format!("/accounts/{other}/apy"), &[("rate", "1".into())]).await.status, StatusCode::OK);
+    let other = manual_account(&a, "credit_card", "Card").await;
     assert_eq!(a.post_api(&format!("/accounts/{other}/apy"), &[("rate", "1".into())]).await.status, StatusCode::UNPROCESSABLE_ENTITY);
 }
 
@@ -2567,7 +2570,7 @@ async fn connections_group_plaid_links_and_transactions_name_their_institution(d
     let page = a.get("/settings/connections").await.body;
     assert_eq!(page.matches("<h2>Plaid</h2>").count(), 1, "one Plaid card");
     assert!(page.contains("2 institutions") && page.contains("Chase</h3>") && page.contains("Fidelity</h3>"));
-    assert_eq!(page.matches("Add more accounts").count(), 2, "each link still has its own button");
+    assert_eq!(page.matches("data-plaid-open>Add more accounts").count(), 2, "each link still has its own button");
 
     // A copy another link already brings in is labelled, not silently counted.
     sqlx::query("UPDATE accounts SET hidden = true, duplicate_of = (SELECT id FROM accounts WHERE institution <> 'Chase' LIMIT 1) WHERE institution = 'Chase'").execute(&a.state.db).await.unwrap();
@@ -3478,4 +3481,201 @@ async fn a_years_spending_adds_up_by_merchant_and_month(db: PgPool) {
     assert_eq!(y["months"][2], json!(["2025-03-01", 7_000]));
     let lines: Vec<(&str, i64, i64)> = y["lines"].as_array().unwrap().iter().map(|l| (l["payee"].as_str().unwrap(), l["total_cents"].as_i64().unwrap(), l["count"].as_i64().unwrap())).collect();
     assert_eq!(lines, [("SHOP ONE", 13_000, 3), ("SHOP TWO", 4_000, 1)]);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn one_charge_can_be_in_several_categories_but_counts_once(db: PgPool) {
+    let mut a = app(db);
+    a.sign_in().await;
+    let card = plain_account(&a, "Card", "credit_card").await;
+    let (dining, travel, health, pay) = (a.category_id("Dining").await, a.category_id("Travel").await, a.category_id("Health").await, a.category_id("Paycheck").await);
+    let id = plain_txn(&a, card, 0, -6_000, "AIRPORT CAFE", "expense").await;
+    let other = plain_txn(&a, card, 0, -1_000, "AIRPORT CAFE", "expense").await;
+    let also = format!("/transactions/{id}/also");
+    let ids = |list: &[i64]| list.iter().map(|c| ("ids", c.to_string())).collect::<Vec<_>>();
+    assert_eq!(a.post_api(&also, &ids(&[travel])).await.status, StatusCode::UNPROCESSABLE_ENTITY, "a main one comes first");
+    a.post_api(&format!("/transactions/{id}/category"), &[("category_id", dining.to_string())]).await;
+    assert_eq!(a.post_api(&also, &ids(&[pay])).await.status, StatusCode::UNPROCESSABLE_ENTITY, "income isn't spending");
+    assert_eq!(a.post_api(&also, &ids(&[travel, dining, health, travel])).await.status, StatusCode::OK);
+    let row = |v: serde_json::Value| v["rows"].as_array().unwrap().iter().find(|r| r["id"] == id.to_string()).cloned();
+    let all = a.get_api("/api/v1/transactions").await;
+    assert_eq!(row(all.clone()).unwrap()["also_category_ids"], json!([travel, health]));
+    assert_eq!(all["rows"].as_array().unwrap().iter().find(|r| r["id"] == other.to_string()).unwrap()["also_category_ids"], json!([]), "the merchant's others aren't touched");
+
+    // Listed under Travel, adding nothing there or to the total.
+    let t = a.get_api(&format!("/api/v1/transactions?category={travel}")).await;
+    assert_eq!((&t["count"], &t["outflow_cents"], &t["elsewhere"]), (&json!(1), &json!(0), &json!(1)));
+    let page = a.get_api(&format!("/api/v1/spending/{travel}")).await;
+    assert_eq!((&page["spent_cents"], &row(page.clone()).unwrap()["in_category_cents"]), (&json!(0), &json!(0)));
+    assert_eq!(a.get_api("/api/v1/spending").await["total_cents"], 7_000);
+
+    // Always is for the main one only, and rules leave the others alone.
+    a.post_api(&format!("/transactions/{id}/category"), &[("category_id", dining.to_string()), ("always", "1".into())]).await;
+    a.post_api("/settings/rules/rerun", &[]).await;
+    let all = a.get_api("/api/v1/transactions").await;
+    let r = row(all.clone()).unwrap();
+    assert_eq!((&r["also_category_ids"], r["merchant_rule"].is_i64()), (&json!([travel, health]), true));
+    let o = all["rows"].as_array().unwrap().iter().find(|r| r["id"] == other.to_string()).cloned().unwrap();
+    assert_eq!((&o["category_id"], &o["also_category_ids"]), (&json!(dining), &json!([])));
+
+    // Making another one the main takes it off the extras; undoing a bulk change puts both back.
+    a.post_api("/transactions/bulk_category", &[("ids", id.to_string()), ("category_id", travel.to_string())]).await;
+    assert_eq!(row(a.get_api("/api/v1/transactions").await).unwrap()["also_category_ids"], json!([health]));
+    assert_eq!(a.post_api("/transactions/bulk_undo", &[]).await.status, StatusCode::OK);
+    let r = row(a.get_api("/api/v1/transactions").await).unwrap();
+    assert_eq!((&r["category_id"], &r["also_category_ids"]), (&json!(dining), &json!([travel, health])));
+
+    // A deleted category goes from it, and a split has a category per line instead.
+    a.post_api(&format!("/settings/categories/{health}/archive"), &[("archived", "1".into())]).await;
+    a.post_api(&format!("/settings/categories/{health}/delete"), &[]).await;
+    assert_eq!(row(a.get_api("/api/v1/transactions").await).unwrap()["also_category_ids"], json!([travel]));
+    let split = [("lines[0][category_id]", dining.to_string()), ("lines[0][amount]", "40".into()), ("lines[1][category_id]", travel.to_string()), ("lines[1][amount]", "20".into())];
+    assert_eq!(a.post_api(&format!("/transactions/{id}/splits"), &split).await.status, StatusCode::OK);
+    assert_eq!(row(a.get_api("/api/v1/transactions").await).unwrap()["also_category_ids"], json!([]));
+    assert_eq!(a.post_api(&also, &ids(&[travel])).await.status, StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn funds_called_total_are_imported_and_only_the_sum_line_is_left_out(db: PgPool) {
+    let a = signed_in_with_bank(db).await;
+    let ira = manual_account(&a, "retirement", "IRA").await;
+    let csv = "Name,Shares,Value\nTotal Stock Market Index Fund,10,2500.00\nTotal Bond Market Fund,5,500.00\nSP500 Fund,7,700.00\nTotal,,3700.00\n";
+    let mut req = import_req(ira, "holdings", csv);
+    req.balance_from_holdings = true;
+    let r = importer::run(&a.state.db, &a.state.cfg, req).await.unwrap();
+    assert_eq!(r.holdings, 3);
+    assert_eq!(display_balance(&a, ira).await, Some(370_000));
+}
+
+async fn put(a: &App, account: Uuid, id: &str, days_ago: i32, cents: i64, desc: &str, kind: &str) {
+    sqlx::query(
+        "INSERT INTO transactions (account_id, source_txn_id, posted_date, amount_cents, description_raw, payee_normalized, kind, source)
+         VALUES ($1, $2, $3::date - $4::int, $5, $6, upper($6), $7, 'test')",
+    )
+    .bind(account)
+    .bind(id)
+    .bind(a.state.cfg.today())
+    .bind(days_ago)
+    .bind(cents)
+    .bind(desc)
+    .bind(kind)
+    .execute(&a.state.db)
+    .await
+    .unwrap();
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn money_in_and_out_of_an_hsa_is_counted_one_by_one(db: PgPool) {
+    let a = signed_in_with_bank(db).await;
+    let hsa = manual_account(&a, "hsa", "HSA").await;
+    let today = a.state.cfg.today();
+    for (id, cents, desc, kind) in [("1", 25_000, "Payroll deposit", "income"), ("2", -12_000, "Withdrawal", "expense"), ("3", -9_000, "CORNER PHARMACY", "expense"), ("4", 700, "Dividend", "investment"), ("5", 5_000, "Transfer to funds", "transfer"), ("6", -5_000, "Transfer to funds", "transfer")] {
+        put(&a, hsa, id, 0, cents, desc, kind).await;
+    }
+    let mut conn = a.state.db.acquire().await.unwrap();
+    let moves = lumaurel::investments::report::moves(&mut conn, &[hsa]).await.unwrap();
+    let mut cents: Vec<i64> = moves[&hsa].iter().map(|m| m.cents).collect();
+    cents.sort();
+    // Same day, but not netted; the pharmacy is money out, not a market loss; the dividend and the move into funds are neither.
+    assert_eq!(cents, vec![-12_000, -9_000, 25_000]);
+    assert!(moves[&hsa].iter().all(|m| m.date == today));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn an_account_turned_into_savings_starts_counting_as_spending(db: PgPool) {
+    let a = signed_in_with_bank(db).await;
+    let id = manual_account(&a, "brokerage", "Pot").await;
+    let counts = async || -> bool { sqlx::query_scalar("SELECT include_in_spending FROM accounts WHERE id = $1").bind(id).fetch_one(&a.state.db).await.unwrap() };
+    assert!(!counts().await);
+    a.post_api(&format!("/accounts/{id}"), &[("display_name", "Pot".into()), ("account_type", "savings".into())]).await;
+    assert!(counts().await);
+    a.post_api(&format!("/accounts/{id}"), &[("display_name", "Pot".into()), ("account_type", "brokerage".into())]).await;
+    assert!(!counts().await);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn the_transactions_behind_a_spending_figure_add_up_to_it(db: PgPool) {
+    let a = signed_in_with_bank(db).await;
+    let year = a.state.cfg.today().format("%Y").to_string();
+    let d = a.get_api(&format!("/api/v1/spending/year?year={year}")).await;
+    let list = a.get_api(&format!("/api/v1/transactions?counts=spending&from={year}-01-01&to={year}-12-31")).await;
+    let total = d["total_cents"].as_i64().expect("a year's total");
+    assert!(total > 0);
+    assert_eq!(-(list["outflow_cents"].as_i64().unwrap() + list["inflow_cents"].as_i64().unwrap()), total, "{}", list["count"]);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_name_left_at_check_columns_can_be_used_for_another_type(db: PgPool) {
+    let a = signed_in_with_bank(db).await;
+    let upload = async |kind: &str| {
+        let part = |k: &str, v: &str| format!("--X\r\nContent-Disposition: form-data; name=\"{k}\"\r\n\r\n{v}\r\n");
+        let body = [part("account_id", "new"), part("new_name", "joint pot"), part("new_institution", "Corner Bank"), part("new_type", kind)].concat()
+            + "--X\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.csv\"\r\nContent-Type: text/csv\r\n\r\nDate,Description,Amount\n11/01/2026,Payment,350.00\n\r\n--X--\r\n";
+        a.send(a.req("POST", "/settings/import/inspect").header(header::CONTENT_TYPE, "multipart/form-data; boundary=X").body(Body::from(body)).unwrap()).await
+    };
+    assert_eq!(upload("checking").await.status, StatusCode::OK);
+    let r = upload("savings").await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.location());
+    assert!(r.body.contains("joint pot"), "the name as typed");
+    let kinds: Vec<String> = sqlx::query_scalar("SELECT account_type FROM accounts WHERE institution = 'Corner Bank'").fetch_all(&a.state.db).await.unwrap();
+    assert_eq!(kinds, vec!["savings"]);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn import_without_a_preview_still_stops_for_a_warning_once(db: PgPool) {
+    let a = signed_in_with_bank(db).await;
+    let bank = manual_account(&a, "checking", "Joint").await;
+    let csv: String = "Date,Description,Amount\n".to_string() + &(1..6).map(|d| format!("11/0{d}/2026,Shop {d},-{d}.00\n")).collect::<String>();
+    let send = async |negate: &str, seen: &str| {
+        let pairs = [("account_id", bank.to_string()), ("kind", "transactions".into()), ("csv", csv.clone()), ("mapping[date]", "Date".into()), ("mapping[description]", "Description".into()), ("mapping[amount]", "Amount".into()), ("mapping[date_order]", "MDY".into()), ("mapping[negate]", negate.into()), ("seen_warnings", seen.into()), ("commit_action", "import".into())];
+        a.post_form("/settings/import", &pairs).await
+    };
+    let count = async || -> i64 { sqlx::query_scalar("SELECT count(*) FROM transactions WHERE account_id = $1").bind(bank).fetch_one(&a.state.db).await.unwrap() };
+    assert_eq!(send("0", "").await.status, StatusCode::SEE_OTHER);
+    assert_eq!(count().await, 5);
+    let r = send("1", "").await;
+    assert!(r.status == StatusCode::OK && r.body.contains("Nothing was imported yet"), "the flipped signs are shown first");
+    assert_eq!(count().await, 5);
+    let seen = r.body.split("name=\"seen_warnings\" hidden>").nth(1).unwrap().split("</textarea>").next().unwrap().replace("&#39;", "'").replace("&#x27;", "'").replace("&quot;", "\"").replace("&amp;", "&").replace("&#34;", "\"").replace("&#38;", "&");
+    assert_eq!(send("1", &seen).await.status, StatusCode::SEE_OTHER, "it's your call: {seen}");
+    assert_eq!(count().await, 10);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_demo_screen_cant_start_a_real_sync(db: PgPool) {
+    let mut a = signed_in_with_bank(db).await;
+    let runs: i64 = a.scalar("SELECT count(*) FROM sync_runs").await;
+    sqlx::query("UPDATE owner_sessions SET demo_locked = true").execute(&a.state.db).await.unwrap();
+    assert_eq!(a.post_json("/api/sync", serde_json::json!({}), None).await.status, StatusCode::FORBIDDEN);
+    sqlx::query("UPDATE owner_sessions SET demo_locked = false").execute(&a.state.db).await.unwrap();
+    let real = a.cookie.clone().unwrap();
+    a.cookie = Some(format!("{real}; lumaurel_demo=1"));
+    assert_eq!(a.post_json("/api/sync", serde_json::json!({}), None).await.status, StatusCode::FORBIDDEN);
+    assert_eq!(a.scalar::<i64>("SELECT count(*) FROM sync_runs").await, runs);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn tracked_bills_follow_payments_not_refunds(db: PgPool) {
+    let a = signed_in_with_bank(db).await;
+    let bank = manual_account(&a, "checking", "Joint").await;
+    sqlx::query("INSERT INTO recurring (name, payee_normalized, amount_cents, cadence, next_date) VALUES ('Corner Gym', 'CORNER GYM', -4000, 'monthly', current_date + 5)").execute(&a.state.db).await.unwrap();
+    put(&a, bank, "g1", 9, -4_500, "Corner Gym", "expense").await;
+    put(&a, bank, "g2", 2, 1_000, "Corner Gym", "refund").await;
+    let mut conn = a.state.db.acquire().await.unwrap();
+    lumaurel::recurring::refresh_actuals(&mut conn).await.unwrap();
+    assert_eq!(a.scalar::<i64>("SELECT amount_cents FROM recurring WHERE name = 'Corner Gym'").await, -4_500);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn balances_worked_out_from_your_transactions_follow_the_recorded_ones(db: PgPool) {
+    let a = signed_in_with_bank(db).await;
+    let jar = manual_account(&a, "checking", "Jar").await;
+    let day = |n: i64| (a.state.cfg.today() - chrono::Duration::days(n)).to_string();
+    a.post_api(&format!("/accounts/{jar}/balances"), &[("date", day(5)), ("balance", "100.00".into())]).await;
+    let r = a.post_api("/api/v1/transactions", &[("account_id", jar.to_string()), ("direction", "out".into()), ("name", "Night market".into()), ("amount", "25.00".into()), ("date", day(1)), ("balance", "1".into())]).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(display_balance(&a, jar).await, Some(7_500));
+    // The recorded one was a typo.
+    a.post_api(&format!("/accounts/{jar}/balances"), &[("date", day(5)), ("balance", "200.00".into())]).await;
+    assert_eq!(display_balance(&a, jar).await, Some(17_500));
 }

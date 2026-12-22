@@ -81,6 +81,32 @@ async fn shift(db: &mut PgConnection, account: Uuid, from: NaiveDate, cents: i64
     Ok(())
 }
 
+/// Works the worked-out balances out again after a recorded one or a transaction changed: each is the last recorded balance
+/// plus what you've added since. One that no transaction needs any more goes.
+pub async fn rework_balances(db: &mut PgConnection, account: Uuid) -> sqlx::Result<()> {
+    let moved = format!("{BY_HAND} AND coalesce((t.raw->>'balance_moved')::boolean, false)");
+    sqlx::query(&format!(
+        "DELETE FROM balance_snapshots b WHERE b.account_id = $1 AND b.source = $2
+           AND NOT EXISTS (SELECT 1 FROM transactions t WHERE t.account_id = $1 AND t.posted_date = b.as_of_date AND {moved})"
+    ))
+    .bind(account)
+    .bind(WORKED_OUT)
+    .execute(&mut *db)
+    .await?;
+    sqlx::query(&format!(
+        "UPDATE balance_snapshots b SET balance_cents = r.balance_cents
+             + (SELECT coalesce(sum(t.amount_cents), 0) FROM transactions t WHERE t.account_id = $1 AND t.posted_date > r.as_of_date AND t.posted_date <= b.as_of_date AND {moved})
+         FROM balance_snapshots r
+         WHERE b.account_id = $1 AND b.source = $2 AND r.account_id = $1 AND r.source <> $2
+           AND r.as_of_date = (SELECT max(x.as_of_date) FROM balance_snapshots x WHERE x.account_id = $1 AND x.source <> $2 AND x.as_of_date < b.as_of_date)"
+    ))
+    .bind(account)
+    .bind(WORKED_OUT)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
 /// Takes a transaction back out of the balance, unless you've recorded a balance since: that one is right as it is.
 async fn unmove_balance(db: &mut PgConnection, account: Uuid, date: NaiveDate, cents: i64, since: DateTime<Utc>) -> sqlx::Result<()> {
     let recorded: bool =
@@ -148,7 +174,13 @@ pub async fn create(State(st): State<AppState>, ctx: Ctx, Form(p): Pairs) -> Res
         Err(EditError::Db(e)) => return Err(e.into()),
     }
     tx.commit().await?;
-    let message = format!("Added {}{}", e.name, if moved { ". The balance moved with it" } else { "" });
+    let message = format!("Added {}{}", e.name, if moved {
+        ". The balance moved with it"
+    } else if moves {
+        ". The balance stays, since the last one on record is newer"
+    } else {
+        ""
+    });
     Ok(Json(json!({ "ok": true, "id": id, "message": message })).into_response())
 }
 
@@ -205,6 +237,9 @@ pub async fn update(State(st): State<AppState>, ctx: Ctx, Path(id): Path<Uuid>, 
     .bind(json!({ "balance_moved": moved }))
     .execute(&mut *tx)
     .await?;
+    if old.moved {
+        rework_balances(&mut tx, old.account).await?;
+    }
     classifier::classify_edited(&mut tx, &[id], old.date.min(e.date), old.date.max(e.date)).await?;
     tx.commit().await?;
     Ok(ctx.redirect_notice("/transactions", "Saved"))
@@ -218,6 +253,9 @@ pub async fn delete(State(st): State<AppState>, ctx: Ctx, Path(id): Path<Uuid>) 
         unmove_balance(&mut tx, old.account, old.date, old.cents, old.created).await?;
     }
     sqlx::query("DELETE FROM transactions WHERE id = $1").bind(id).execute(&mut *tx).await?;
+    if old.moved {
+        rework_balances(&mut tx, old.account).await?;
+    }
     // The other side of a transfer it was paired with stands alone again.
     classifier::classify_edited(&mut tx, &[], old.date, old.date).await?;
     tx.commit().await?;

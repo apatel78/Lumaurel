@@ -257,6 +257,7 @@
       if (b.dataset.idle !== undefined) { b.textContent = b.dataset.idle; delete b.dataset.idle }
       b.disabled = false
     })
+    document.dispatchEvent(new CustomEvent("lumaurel:idle"))
   }
 
   // Forms marked data-keepalive send their request so it outlives the page: closing the tab or
@@ -333,8 +334,10 @@
   function rememberFolds() {
     document.querySelectorAll("details[data-remember]").forEach((d) => {
       const key = "lumaurel-fold-" + d.dataset.remember
-      try { if (localStorage.getItem(key) === "closed") d.open = false } catch (_) {}
-      d.addEventListener("toggle", () => { try { localStorage.setItem(key, d.open ? "open" : "closed") } catch (_) {} })
+      try { const v = localStorage.getItem(key); if (v) d.open = v === "open" } catch (_) {}
+      // The browser also says "toggle" for a card that simply starts open; only a change of yours is kept.
+      let was = d.open
+      d.addEventListener("toggle", () => { if (d.open === was) return; was = d.open; try { localStorage.setItem(key, d.open ? "open" : "closed") } catch (_) {} })
     })
   }
 

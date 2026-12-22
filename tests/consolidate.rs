@@ -139,9 +139,10 @@ async fn a_copy_gives_way_to_the_counted_source_and_keeps_what_you_set(db: PgPoo
     merge(&db).await;
     let copy: Uuid = sqlx::query_scalar("SELECT id FROM transactions WHERE account_id = $1 AND merged_from = $2").bind(kept).bind(dup).fetch_one(&db).await.unwrap();
     let groceries: i64 = sqlx::query_scalar("SELECT id FROM categories ORDER BY id LIMIT 1").fetch_one(&db).await.unwrap();
-    sqlx::query("UPDATE transactions SET note = 'party snacks', category_id = $2, category_locked = true, display_name = 'TJ' WHERE id = $1")
+    sqlx::query("UPDATE transactions SET note = 'party snacks', category_id = $2, category_locked = true, display_name = 'TJ', also_category_ids = ARRAY[$3] WHERE id = $1")
         .bind(copy)
         .bind(groceries)
+        .bind(groceries + 1)
         .execute(&db)
         .await
         .unwrap();
@@ -153,6 +154,8 @@ async fn a_copy_gives_way_to_the_counted_source_and_keeps_what_you_set(db: PgPoo
     let (note, cat, locked, name): (Option<String>, Option<i64>, bool, Option<String>) =
         sqlx::query_as("SELECT note, category_id, category_locked, display_name FROM transactions WHERE id = $1").bind(own).fetch_one(&db).await.unwrap();
     assert_eq!((note.as_deref(), cat, locked, name.as_deref()), (Some("party snacks"), Some(groceries), true, Some("TJ")), "your changes moved to the row that counts");
+    let also: Vec<i64> = sqlx::query_scalar("SELECT also_category_ids FROM transactions WHERE id = $1").bind(own).fetch_one(&db).await.unwrap();
+    assert_eq!(also, [groceries + 1]);
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -542,4 +545,30 @@ async fn stored_card_payments_and_refunds_stop_being_income(db: PgPool) {
     sqlx::raw_sql(include_str!("../migrations/0029_card_credits_not_income.sql")).execute(&db).await.unwrap();
     let kinds: Vec<String> = sqlx::query_scalar("SELECT kind FROM transactions ORDER BY posted_date").fetch_all(&db).await.unwrap();
     assert_eq!(kinds, ["transfer", "refund", "income", "income"]);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn your_latest_edits_and_each_accounts_own_name_survive_switching_copies(db: PgPool) {
+    let (kept, dup) = linked_pair(&db, "checking").await;
+    let mine = txn(&db, kept, "simplefin", day(-5), -1_000, "A", false).await;
+    let theirs = txn(&db, dup, "plaid", day(-5), -1_000, "A", false).await;
+    sqlx::query("UPDATE accounts SET display_name = 'Second name', interest_rate_bps = 385 WHERE id = $1").bind(dup).execute(&db).await.unwrap();
+    merge(&db).await;
+    let mut conn = db.acquire().await.unwrap();
+    let write = async |id: Uuid, text: &str| {
+        sqlx::query("UPDATE transactions SET note = $2 WHERE id = $1").bind(id).bind(text).execute(&db).await.unwrap();
+    };
+    let note = async |id: Uuid| -> Option<String> { sqlx::query_scalar("SELECT note FROM transactions WHERE id = $1").bind(id).fetch_one(&db).await.unwrap() };
+    write(mine, "first").await;
+    assert!(dedupe::swap(&mut conn, dup).await.unwrap());
+    assert_eq!(note(theirs).await.as_deref(), Some("first"));
+    assert!(dedupe::swap(&mut conn, kept).await.unwrap());
+    write(mine, "second").await;
+    assert!(dedupe::swap(&mut conn, dup).await.unwrap());
+    assert_eq!(note(theirs).await.as_deref(), Some("second"), "not the note it had before");
+    assert!(dedupe::separate(&mut conn, kept).await.unwrap());
+    let names: Vec<(Uuid, Option<String>, Option<i32>)> = sqlx::query_as("SELECT id, display_name, interest_rate_bps FROM accounts WHERE id IN ($1, $2)").bind(kept).bind(dup).fetch_all(&db).await.unwrap();
+    let of = |id: Uuid| names.iter().find(|n| n.0 == id).map(|n| (n.1.clone(), n.2)).unwrap();
+    assert_eq!(of(dup), (Some("Second name".into()), Some(385)));
+    assert_eq!(of(kept), (None, None), "it never had one of its own");
 }

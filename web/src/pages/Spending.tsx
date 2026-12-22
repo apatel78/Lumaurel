@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react"
 import { useLoad } from "../components/load"
 import { CategoryMark, categoryLabel } from "../components/CategoryMark"
-import { api, type Category, type SpendingCategoryPage, type SpendingPage as Data } from "../api"
+import { api, type Category, type SpendingCategoryPage, type SpendingPage as Data, type Txn } from "../api"
 import { addMonths, categoryColor, dollars, growth, money, monthTitle, signed, toInput, txnDate } from "../format"
 import { MonthBars, PendingTag, MonthSwitch, PageHead, Stat, useReturnFocus } from "../components/Bits"
 import { CategoryPill } from "../components/Transactions"
@@ -75,7 +75,7 @@ export function SpendingPage({ o, version, run }: PageProps) {
   const change = before > 0 ? d.total_cents - before : null
   const monthName = monthTitle(d.month.key, o.today)
   const lastMonth = monthTitle(addMonths(d.month.key, -1), o.today)
-  const average = usualMonth(d.trend, o.today)
+  const average = usualMonth(d.trend, o.today, d.history_from)
   const [left, past] = [limitsLeft(d.rows), limitsOver(d.rows)]
 
   return (
@@ -113,7 +113,7 @@ export function SpendingPage({ o, version, run }: PageProps) {
           {rows.map((r) => {
             const c = r.category_id != null ? cats.get(r.category_id) : undefined
             const over = r.limit_cents != null && r.spent_cents > r.limit_cents
-            const href = c ? `#/spending/${c.id}?month=${d.month.key}` : "#/transactions?category=none"
+            const href = c ? `#/spending/${c.id}?month=${d.month.key}` : `#/transactions?category=none&show=all&counts=spending&from=${d.month.key}-01&to=${d.month.key}-${d.month.days_in_month}`
             return (
               <li key={r.category_id ?? "none"} className="cat-row has-limit">
                 <a className="cat-main" href={href}>
@@ -121,11 +121,11 @@ export function SpendingPage({ o, version, run }: PageProps) {
                   <span className="grow">
                     <span className="t">{c?.name ?? "Uncategorized"}</span>
                     <span className="s">
-                      {r.count} purchase{r.count === 1 ? "" : "s"}
+                      {r.count} {r.spent_cents < 0 ? "refund" : "purchase"}{r.count === 1 ? "" : "s"}
                       {r.limit_cents != null && (over ? ` · ${dollars(r.spent_cents - r.limit_cents)} over` : ` · ${dollars(r.limit_cents - r.spent_cents)} left of ${dollars(r.limit_cents)}`)}
                     </span>
                   </span>
-                  <span className={`num amt ${over ? "bad" : ""}`}>{money(r.spent_cents)}</span>
+                  <span className={`num amt ${over ? "bad" : ""}`}>{r.spent_cents < 0 ? signed(r.spent_cents, money) : money(r.spent_cents)}</span>
                 </a>
                 <div className="bar wide-bar">
                   <div style={{ width: `${Math.min(100, Math.max(0, (r.spent_cents / (r.limit_cents || max)) * 100))}%`, background: over ? "var(--bad)" : categoryColor(c) }} />
@@ -250,7 +250,7 @@ export function CategoryDetail({ id, o, version, run, kind }: PageProps & { id: 
   if (!d) return waiting
   const c = d.category
   const color = categoryColor(c)
-  const average = usualMonth(d.trend, o.today)
+  const average = usualMonth(d.trend, o.today, d.history_from)
   // Opened from Settings → Categories, Back goes there.
   const back = new URLSearchParams(location.hash.split("?")[1] ?? "").get("from") === "categories"
     ? { href: "#/settings/categories", label: "Categories" }
@@ -304,7 +304,7 @@ export function CategoryDetail({ id, o, version, run, kind }: PageProps & { id: 
         <table className="tx tx-mini">
           <tbody>
             {d.rows.map((t) => (
-              <tr key={t.id} onClick={() => setOpenId(t.id)}>
+              <tr key={t.id} className={t.pending ? "is-pending" : undefined} onClick={() => setOpenId(t.id)}>
                 <td className="muted" style={{ width: 80 }}>
                   {txnDate(t.date)}
                 </td>
@@ -318,9 +318,13 @@ export function CategoryDetail({ id, o, version, run, kind }: PageProps & { id: 
                 <td style={{ width: 200 }}>
                   <CategoryPill t={t} cats={o.categories} />
                 </td>
-                <td className={`r num ${shown(t) > 0 ? "good" : ""}`} style={{ width: 130 }}>
-                  {signed(shown(t), money)}
-                  {shown(t) !== t.amount_cents && <div className="raw">of {money(Math.abs(t.amount_cents))} (split)</div>}
+                <td className={`r num ${elsewhere(t, id) ? "muted" : shown(t) > 0 ? "good" : ""}`} style={{ width: 130 }}>
+                  {signed(elsewhere(t, id) ? t.amount_cents : shown(t), money)}
+                  {elsewhere(t, id) ? (
+                    <div className="raw">Counted in {o.categories.find((x) => x.id === t.category_id)?.name ?? "another category"}</div>
+                  ) : (
+                    shown(t) !== t.amount_cents && <div className="raw">of {money(Math.abs(t.amount_cents))} (split)</div>
+                  )}
                 </td>
               </tr>
             ))}
@@ -335,13 +339,17 @@ export function CategoryDetail({ id, o, version, run, kind }: PageProps & { id: 
 
 /** A split shows the part counted in this category. */
 const shown = (t: SpendingCategoryPage["rows"][number]) => t.in_category_cents ?? t.amount_cents
+/** Filed here too, but its money counts in its main category. */
+const elsewhere = (t: Txn, id: number) => t.category_id !== id && !!t.also_category_ids?.includes(id)
 
 /**
  * The usual full month, and what it was before the latest one, to show where it's heading (Income's cards do the same).
- * The month under way isn't counted, and months before the first with anything in it are missing history, not zeros.
+ * The month under way isn't counted, nor one your history (`from`) starts partway through, and months before the first with
+ * anything in it are missing history, not zeros.
  */
-export function usualMonth(trend: Data["trend"], today: string) {
-  const full = trend.filter(([m]) => m.slice(0, 7) < today.slice(0, 7)).map((p) => p[1])
+export function usualMonth(trend: Data["trend"], today: string, from?: string | null) {
+  const partial = from && from.slice(8) > "07" ? from.slice(0, 7) : ""
+  const full = trend.filter(([m]) => m.slice(0, 7) < today.slice(0, 7) && m.slice(0, 7) !== partial).map((p) => p[1])
   const first = full.findIndex((c) => c !== 0)
   const counted = first < 0 ? [] : full.slice(first)
   const mean = (list: number[]) => list.reduce((s, c) => s + c, 0) / Math.max(1, list.length)

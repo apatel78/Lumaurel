@@ -75,10 +75,36 @@ interface Options {
   onDone: (message?: string, failed?: boolean) => void
 }
 
+const BUSY_HERE = "lumaurel-busy-here"
+
+/** Connecting or downloading history from the Connections page is a sync too: tell the other tabs. */
+export function busyHere() {
+  try {
+    sessionStorage.setItem(BUSY_HERE, "1")
+  } catch {
+    return
+  }
+  writeMarker({ started: Date.now() })
+}
+
+/** It has its answer, or this tab moved on (a sync that carries on shows up as `sync_running`). */
+export function settleHere() {
+  try {
+    if (!sessionStorage.getItem(BUSY_HERE)) return
+    sessionStorage.removeItem(BUSY_HERE)
+  } catch {
+    return
+  }
+  writeMarker({ done: Date.now() })
+}
+
 export function useSync({ running, onDone }: Options) {
   const [mine, setMine] = useState(false)
   // Since when a sync this tab didn't start has been going.
-  const [watching, setWatching] = useState<number | null>(() => startedAt(readMarker(), Date.now()))
+  const [watching, setWatching] = useState<number | null>(() => {
+    settleHere()
+    return startedAt(readMarker(), Date.now())
+  })
   const done = useRef(onDone)
   done.current = onDone
 

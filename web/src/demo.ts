@@ -22,7 +22,7 @@ export async function askForPasskey(): Promise<unknown> {
       publicKey: { ...o, challenge: fromB64(o.challenge), allowCredentials: (o.allowCredentials ?? []).map((c) => ({ ...c, id: fromB64(c.id) })) } as PublicKeyCredentialRequestOptions,
     })) as PublicKeyCredential
   } catch (e) {
-    throw new Error((e as Error).name === "NotAllowedError" ? "Cancelled or timed out. Demo mode is still on" : "Couldn't use your passkey")
+    throw new Error((e as Error).name === "NotAllowedError" ? "Cancelled or timed out" : "Couldn't use your passkey")
   }
   const r = credential.response as AuthenticatorAssertionResponse
   return {
@@ -58,17 +58,22 @@ export async function mayLeaveDemo(onError: (message: string) => void): Promise<
     await proveItsYou()
     return true
   } catch (e) {
-    onError((e as Error).message)
+    onError(`${(e as Error).message}. Demo mode is still on`)
     return false
   }
 }
 
-/** After demo mode goes on: the server locks this device in if the setting is on. */
-export async function lockDemoIfAsked(): Promise<void> {
+/**
+ * Before demo mode goes on: the server locks this device in if the setting is on. False means it couldn't
+ * be asked, so demo mode doesn't start: it would look locked while anyone could turn it off.
+ */
+export async function mayStartDemo(onError: (message: string) => void): Promise<boolean> {
   try {
     await api.demoLockStart()
+    return true
   } catch {
-    // Not signed in properly (or offline): there's nothing to lock.
+    onError("Couldn't turn on demo mode, so your real numbers are still showing. Check your connection and try again")
+    return false
   }
 }
 

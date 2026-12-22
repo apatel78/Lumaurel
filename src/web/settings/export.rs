@@ -53,10 +53,11 @@ pub async fn export_download(State(st): State<AppState>, ctx: Ctx, Path(kind): P
     match kind.as_str() {
         // A split transaction is one row per piece.
         "transactions" => {
-            type Row = (Uuid, NaiveDate, String, String, String, String, i64, Option<String>, String, Option<String>, bool, bool, String, Option<String>);
+            type Row = (Uuid, NaiveDate, String, String, String, String, i64, Option<String>, String, Option<String>, bool, bool, String, Option<String>, String);
             let rows: Vec<Row> = sqlx::query_as(
                 "SELECT t.id, t.posted_date, a.institution, coalesce(a.display_name, a.source_name), t.payee_normalized, t.description_raw,
-                   coalesce(s.amount_cents, t.amount_cents), c.name, t.kind, coalesce(s.note, t.note), t.pending, s.id IS NOT NULL, t.source, coalesce(t.display_name, al.display_name)
+                   coalesce(s.amount_cents, t.amount_cents), c.name, t.kind, coalesce(s.note, t.note), t.pending, s.id IS NOT NULL, t.source, coalesce(t.display_name, al.display_name),
+                   array_to_string(ARRAY(SELECT x.name FROM categories x WHERE x.id = ANY(t.also_category_ids) AND x.id IS DISTINCT FROM t.category_id ORDER BY x.name), ', ')
                  FROM transactions t JOIN accounts a ON a.id = t.account_id AND a.duplicate_of IS NULL
                  LEFT JOIN payee_aliases al ON al.payee_normalized = t.payee_normalized
                  LEFT JOIN transaction_splits s ON s.transaction_id = t.id
@@ -68,7 +69,7 @@ pub async fn export_download(State(st): State<AppState>, ctx: Ctx, Path(kind): P
             .bind(to)
             .fetch_all(&mut *conn)
             .await?;
-            w.write_record(["Date", "Account", "Institution", "Payee", "Bank description", "Amount", "Category", "Kind", "Note", "Pending", "Split", "Source", "Id"])?;
+            w.write_record(["Date", "Account", "Institution", "Payee", "Bank description", "Amount", "Category", "Kind", "Note", "Pending", "Split", "Source", "Id", "Also in"])?;
             for r in rows {
                 w.write_record([
                     r.1.to_string(),
@@ -84,6 +85,7 @@ pub async fn export_download(State(st): State<AppState>, ctx: Ctx, Path(kind): P
                     if r.11 { "yes".into() } else { String::new() },
                     r.12,
                     r.0.to_string(),
+                    text_cell(r.14),
                 ])?;
             }
         }

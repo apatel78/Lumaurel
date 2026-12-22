@@ -48,6 +48,11 @@ async fn authorize(st: &AppState, ctx: &Ctx, headers: &HeaderMap, secret: Option
     if headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) != Some(st.cfg.origin()) {
         return Ok(Err(json_error(StatusCode::FORBIDDEN, "Cross-site request blocked")));
     }
+    // This route is outside the demo switch (src/demo.rs), so it must not reach real banks from a demo screen.
+    let demo = axum_extra::extract::cookie::CookieJar::from_headers(headers).get(DEMO_COOKIE).is_some_and(|c| c.value() == "1");
+    if demo || ctx.session.as_ref().is_some_and(|s| s.demo_locked) {
+        return Ok(Err(json_error(StatusCode::FORBIDDEN, "Turn off demo mode to sync")));
+    }
     Ok(Ok(Caller::Browser))
 }
 

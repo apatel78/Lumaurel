@@ -28,6 +28,8 @@ pub struct Params {
     pub kind: Option<String>,
     /// "hide" leaves out buys, sells and money moved inside investment accounts.
     pub trades: Option<String>,
+    /// "spending" or "income": only what those pages count, so a list opened from one adds up to its figure.
+    pub counts: Option<String>,
     pub page: Option<String>,
 }
 
@@ -43,6 +45,7 @@ pub struct Search {
     pub category: Option<String>,
     pub kind: Option<String>,
     pub hide_trades: bool,
+    pub counts: Option<String>,
     pub page: i64,
 }
 
@@ -51,6 +54,8 @@ pub struct Totals {
     pub count: i64,
     pub inflow: i64,
     pub outflow: i64,
+    /// Rows here only because you also filed them under this category; their money counts in their main one.
+    pub elsewhere: i64,
 }
 
 fn dollars(s: Option<&str>) -> Option<i64> {
@@ -79,6 +84,7 @@ impl Search {
             status: p.status.clone().filter(|s| s == "pending" || s == "posted"),
             kind: p.kind.clone().filter(|k| KINDS.contains(&k.as_str())),
             category,
+            counts: p.counts.clone().filter(|c| c == "spending" || c == "income"),
             hide_trades: p.trades.as_deref() == Some("hide"),
             page: p.page.as_deref().and_then(|v| v.parse::<i64>().ok()).unwrap_or(1).clamp(1, 10_000),
             from: p.from.as_deref().and_then(parse_iso_date),
@@ -114,7 +120,19 @@ impl Search {
         if self.hide_trades {
             b.push(" AND t.kind <> 'investment'");
         }
+        match self.counts.as_deref() {
+            Some("spending") => {
+                b.push(" AND a.include_in_spending AND (t.kind IN ('expense', 'fee', 'refund') OR EXISTS (SELECT 1 FROM transaction_splits s WHERE s.transaction_id = t.id))");
+            }
+            Some(_) => {
+                b.push(" AND a.account_type <> 'retirement' AND (t.kind IN ('income', 'interest') OR (t.amount_cents > 0 AND EXISTS (SELECT 1 FROM transaction_splits s WHERE s.transaction_id = t.id)))");
+            }
+            None => {}
+        }
         match self.category.as_deref() {
+            Some("none") if self.counts.is_some() => {
+                b.push(" AND t.category_id IS NULL AND NOT EXISTS (SELECT 1 FROM transaction_splits s WHERE s.transaction_id = t.id)");
+            }
             Some("none") => {
                 b.push(TO_REVIEW);
             }
@@ -124,7 +142,7 @@ impl Search {
                 b.push(" AND ((t.category_id = ").push_bind(id);
                 b.push(" AND NOT EXISTS (SELECT 1 FROM transaction_splits s WHERE s.transaction_id = t.id))");
                 b.push(" OR EXISTS (SELECT 1 FROM transaction_splits s WHERE s.transaction_id = t.id AND s.category_id = ").push_bind(id);
-                b.push("))");
+                b.push(") OR ").push_bind(id).push(" = ANY(t.also_category_ids))");
             }
             None => {}
         }
@@ -159,18 +177,18 @@ impl Search {
     }
 
     pub async fn totals(&self, db: &mut PgConnection) -> sqlx::Result<Totals> {
-        // Looking at one category, a split counts only for its lines there.
+        // Looking at one category, a split counts only for its lines there, and a transaction whose main category is another not at all.
         let split_in = self.category.as_deref().and_then(|c| c.parse::<i64>().ok());
         let mut b = QueryBuilder::new(
-            "SELECT count(*), coalesce(sum(greatest(x.cents, 0)), 0)::bigint, coalesce(sum(least(x.cents, 0)), 0)::bigint
+            "SELECT count(*), coalesce(sum(greatest(x.cents, 0)), 0)::bigint, coalesce(sum(least(x.cents, 0)), 0)::bigint, count(*) FILTER (WHERE x.cents = 0 AND t.amount_cents <> 0)
              FROM transactions t JOIN accounts a ON a.id = t.account_id
              LEFT JOIN payee_aliases al ON al.payee_normalized = t.payee_normalized LEFT JOIN trips tr ON tr.id = t.trip_id
              CROSS JOIN LATERAL (SELECT coalesce((SELECT sum(s.amount_cents) FROM transaction_splits s
                                                   WHERE s.transaction_id = t.id AND s.category_id = ",
         );
-        b.push_bind(split_in).push("), t.amount_cents) AS cents) x");
+        b.push_bind(split_in).push("), CASE WHEN ").push_bind(split_in).push(" = ANY(t.also_category_ids) AND t.category_id IS DISTINCT FROM ").push_bind(split_in).push(" THEN 0 ELSE t.amount_cents END) AS cents) x");
         self.where_clause(&mut b);
-        let (count, inflow, outflow): (i64, i64, i64) = b.build_query_as().fetch_one(db).await?;
-        Ok(Totals { count, inflow, outflow })
+        let (count, inflow, outflow, elsewhere): (i64, i64, i64, i64) = b.build_query_as().fetch_one(db).await?;
+        Ok(Totals { count, inflow, outflow, elsewhere })
     }
 }

@@ -43,7 +43,7 @@ type HoldingRow = InvestPage["holdings"][number]
 type SortKey = "holding" | "type" | "shares" | "price" | "avg" | "cost" | "share" | "value" | "gain" | "gainpct" | "period"
 
 /** What one share cost on average, when the cost and the share count are both known. */
-const avgCost = (h: HoldingRow) => (h.cost_basis_cents != null && Number(h.quantity) > 0 ? Math.round(h.cost_basis_cents / Number(h.quantity)) : null)
+const avgCost = (h: HoldingRow) => (h.type !== "cash" && h.cost_basis_cents != null && Number(h.quantity) > 0 ? Math.round(h.cost_basis_cents / Number(h.quantity)) : null)
 /** Where a cost came from when your institution didn't send one. */
 const costHint = (h: HoldingRow) =>
   h.cost_from === "deposits"
@@ -55,7 +55,10 @@ const costHint = (h: HoldingRow) =>
         : undefined
 const about = (h: HoldingRow) => (h.cost_from === "deposits" ? "≈" : "")
 /** Total gain or loss as a percent of what was paid. */
-const gainPct = (h: HoldingRow) => (h.gain_cents != null && h.cost_basis_cents ? (h.gain_cents / h.cost_basis_cents) * 100 : null)
+// Cash is worth what it is: no average cost, and no gain of "+$0".
+const flatCash = (h: HoldingRow) => h.type === "cash" && !h.gain_cents
+const gainOf = (h: HoldingRow) => (flatCash(h) ? null : h.gain_cents)
+const gainPct = (h: HoldingRow) => (!flatCash(h) && h.gain_cents != null && h.cost_basis_cents ? (h.gain_cents / h.cost_basis_cents) * 100 : null)
 
 /** What each column sorts by; a missing number (shown as a dash) always goes last. */
 /** Cash shows a dash for these, so it sorts last with the others that have none. */
@@ -71,7 +74,7 @@ export const sortValue = (key: SortKey, total: number): ((h: HoldingRow) => stri
     case "cost": return (h) => h.cost_basis_cents
     case "share": return (h) => h.value_cents / total
     case "value": return (h) => h.value_cents
-    case "gain": return (h) => h.gain_cents
+    case "gain": return gainOf
     case "gainpct": return gainPct
     case "period": return (h) => h.period_change_cents
   }
@@ -161,7 +164,7 @@ export function Holdings({ d, period = true, scope = "all", onCost }: { d: Pick<
           <div className="alloc" style={{ width: 320, maxWidth: "100%", display: types.length ? undefined : "none" }} role="img" aria-label={`Allocation: ${types.map(([t], i) => `${securityTypeLabel(t)} ${slices[i]}%`).join(", ")}`}>
             {types.map(([t, v], i) => (
               <div key={t} title={securityTypeLabel(t)} style={{ flex: `${v / total} 1 0`, background: typeColor(t) }}>
-                {v / total > 0.12 ? `${slices[i]}%` : ""}
+                {v / total > 0.13 ? `${slices[i]}%` : ""}
               </div>
             ))}
           </div>
@@ -207,7 +210,7 @@ export function Holdings({ d, period = true, scope = "all", onCost }: { d: Pick<
                     </td>
                     <td className="muted">{securityTypeOne(h.type)}</td>
                     <td className="r num muted">{h.type === "cash" ? "—" : shares(Number(h.quantity))}</td>
-                    <td className="r num muted">{unitPrice(h) != null ? price(unitPrice(h)!) : "—"}</td>
+                    <td className="r num muted">{h.type !== "cash" && unitPrice(h) != null ? price(unitPrice(h)!) : "—"}</td>
                     <td className="r num muted" title={costHint(h)}>{avgCost(h) != null ? about(h) + price(avgCost(h)!) : "—"}</td>
                     <td className="r num muted" title={costHint(h)}>
                       {onCost && canTypeCost(h) ? (
@@ -218,7 +221,7 @@ export function Holdings({ d, period = true, scope = "all", onCost }: { d: Pick<
                     </td>
                     <td className="r num">{money(h.value_cents)}</td>
                     <td className="r num muted">{((h.value_cents / total) * 100).toFixed(1)}%</td>
-                    <td className={`r num ${tone(h.gain_cents)}`}>{h.gain_cents == null ? "—" : signed(h.gain_cents, dollars)}</td>
+                    <td className={`r num ${tone(gainOf(h))}`}>{gainOf(h) == null ? "—" : signed(gainOf(h)!, dollars)}</td>
                     <td className={`r num ${tone(gainPct(h))}`}>{gainPct(h) == null ? "—" : `${gainPct(h)! >= 0 ? "+" : "−"}${Math.abs(gainPct(h)!).toFixed(2)}%`}</td>
                     {period && <td className={`r num ${tone(h.period_change_cents)}`}>{h.period_change_cents == null ? "—" : signed(h.period_change_cents, dollars)}</td>}
                   </tr>
@@ -320,7 +323,7 @@ export function InvestmentsPage({ version }: PageProps) {
                     </button>
                     <div style={{ textAlign: "right" }}>
                       <div className="num">{a.value_cents != null ? dollars(a.value_cents) : "—"}</div>
-                      {history && a.gain_cents != null && (
+                      {a.gain_cents != null && (
                         <div className={`num ${a.gain_cents >= 0 ? "good" : "bad"}`} style={{ fontSize: 12 }}>
                           {signed(a.gain_cents, dollars)}
                           {a.return_rate != null && ` · ${pct(a.return_rate)}`}

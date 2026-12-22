@@ -170,7 +170,10 @@ pub const STALE_DAYS: i64 = 3;
 
 impl Account {
     pub fn name(&self) -> String {
-        self.display_name.clone().filter(|n| !n.trim().is_empty()).unwrap_or_else(|| tidy_name(&self.source_name))
+        self.display_name.clone().filter(|n| !n.trim().is_empty()).unwrap_or_else(|| {
+            // A name you typed stays as you typed it.
+            if self.is_manual { self.source_name.clone() } else { tidy_name(&self.source_name) }
+        })
     }
     pub fn type_label(&self) -> &'static str {
         type_label(&self.account_type)
@@ -272,6 +275,10 @@ pub struct TxnRow {
     pub payee_normalized: String,
     pub pending: bool,
     pub category_id: Option<i64>,
+    /// Other categories you filed it under too; its money counts only in category_id.
+    pub also_category_ids: Vec<i64>,
+    /// The rule that files this merchant under this category, if there is one.
+    pub merchant_rule: Option<i64>,
     pub category_locked: bool,
     pub kind: String,
     pub note: Option<String>,
@@ -288,6 +295,8 @@ pub struct TxnRow {
 
 pub const TXN_ROW_SELECT: &str = "SELECT t.id, t.account_id, coalesce(a.display_name, a.source_name) AS account_name, a.institution AS account_institution, a.account_type, t.posted_date,
     t.amount_cents, t.description_raw, t.payee_normalized, t.pending, t.category_id, t.category_locked, t.kind, t.note,
+    array_remove(t.also_category_ids, t.category_id) AS also_category_ids,
+    (SELECT min(r.id) FROM category_rules r WHERE r.field = 'payee' AND r.match = 'equals' AND r.enabled AND r.pattern = t.payee_normalized AND r.set_category_id = t.category_id) AS merchant_rule,
     (SELECT count(*) FROM transaction_splits s WHERE s.transaction_id = t.id) AS split_count,
     t.display_name, al.display_name AS alias, t.trip_id, tr.name AS trip_name,
     t.source_txn_id LIKE 'by-hand:%' AS by_hand

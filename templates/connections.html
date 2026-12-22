@@ -54,7 +54,7 @@
       <div class="hist-row">
         <p class="muted">{{ h }}</p>
         {% if plaid_syncing %}<span class="muted">Downloading now…</span>{% else %}
-        {% if plaid_running %}<form method="post" action="/settings/connections/{{ plaid_links[0].id }}/backfill" class="inline"><button class="btn small" data-busy="Downloading…">Download now</button></form>{% endif %}
+        {% if plaid_running %}<form method="post" action="/settings/connections/{{ plaid_links[0].id }}/backfill" class="inline"><input type="hidden" name="scope" value="plaid"><button class="btn small" data-busy="Downloading…">Download now</button></form>{% endif %}
         {% if plaid_more %}<form method="post" action="/settings/connections/{{ plaid_links[0].id }}/backfill" class="more-history">
           <input type="hidden" name="scope" value="plaid">
           <input type="hidden" name="years" value="2">
@@ -111,7 +111,7 @@
     {% for a in i.accounts %}
       <tr>
         <td data-label="Account"><a href="/accounts/{{ a.facts.id }}">{{ a.facts.name }}</a><br><small class="muted">{{ crate::models::type_label(a.facts.account_type.as_str()) }}{% if a.facts.has_loan_terms %} · Loan terms{% endif %}</small></td>
-        <td data-label="Source">{{ a.facts.source_label() }}{% if a.facts.source != "manual / CSV" %}<br><small class="muted">Synced {{ self.when(a.facts.last_success_at) }}</small>{% endif %}</td>
+        <td data-label="Source">{{ a.facts.source_label() }}{% if a.facts.source != "manual / CSV" %}<br><small class="muted">Synced {{ crate::ui::within(self.when(a.facts.last_success_at)) }}</small>{% endif %}</td>
         <td data-label="Balance" class="{{ a.balance.css() }}">
           {% if let Some(b) = a.facts.balance_cents %}<span class="amount">{{ l.money(b) }}</span>{% else %}{{ a.balance.label() }}{% if let Some(act) = a.balance.action() %}<form method="post" action="/settings/coverage/account/{{ a.facts.id }}/skip" class="inline"><input type="hidden" name="check" value="balance"><input type="hidden" name="action" value="{{ act.0 }}"><button class="btn small">{{ act.1 }}</button></form>{% endif %}{% endif %}
           {% if let Some(d) = a.facts.balance_date %}<br><small class="{% if a.fresh %}muted{% else %}warn{% endif %}">Updated {{ self.short(d) }}</small>{% endif %}
@@ -159,7 +159,7 @@
 </details>
 {% endif %}
 
-<details class="card collapsible guide" id="guide"{% if connections.is_empty() && plaid_links.is_empty() %} open{% endif %}>
+<details class="card collapsible guide" id="guide" data-remember="guide"{% if connections.is_empty() && plaid_links.is_empty() %} open{% endif %}>
   <summary><h2>How to connect a bank</h2></summary>
   <p>Banks don't talk to apps like this one directly, so a service in between signs in to your bank and passes your accounts along. Lumaurel works with two, and you can use both. Either way it's read-only: nothing here can move money, and your bank password is never typed into or kept by Lumaurel.</p>
   <h3>SimpleFIN: the simple start</h3>
@@ -184,7 +184,7 @@
   <h3>If something doesn't work</h3>
   <ul>
     <li>A code that isn't accepted has usually been used already or was cut off when copying. Create a new one and paste it again.</li>
-    <li>If a bank stops updating, sign in to it again on SimpleFIN's website, or press Reconnect here if it came through Plaid.</li>
+    <li>If a bank stops updating, sign in to it again on SimpleFIN's website, or press Add more accounts next to it here if it came through Plaid.</li>
     <li>A bank neither service has can still be added: <a href="/app/#/accounts?add=1">add the account by hand</a> and <a href="/settings/import">import its CSV files</a>.</li>
   </ul>
 </details>

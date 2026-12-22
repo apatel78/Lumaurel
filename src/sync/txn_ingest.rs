@@ -160,12 +160,13 @@ pub async fn ingest(
         amount_cents: i64,
         category_id: Option<i64>,
         category_locked: bool,
+        also_category_ids: Vec<i64>,
         kind: String,
         kind_locked: bool,
         note: Option<String>,
     }
     let vanished: Vec<Vanished> = sqlx::query_as(
-        "SELECT id, posted_date, amount_cents, category_id, category_locked, kind, kind_locked, note FROM transactions
+        "SELECT id, posted_date, amount_cents, category_id, category_locked, also_category_ids, kind, kind_locked, note FROM transactions
          WHERE account_id = $1 AND pending AND posted_date BETWEEN $2 AND $3 AND NOT (source_txn_id = ANY($4))",
     )
     .bind(account_id)
@@ -183,6 +184,7 @@ pub async fn ingest(
                     "UPDATE transactions SET
                        category_id = CASE WHEN $3 THEN $4 ELSE category_id END,
                        category_locked = category_locked OR $3,
+                       also_category_ids = CASE WHEN $3 THEN $9 ELSE also_category_ids END,
                        kind = CASE WHEN $5 THEN $6 ELSE kind END,
                        kind_locked = kind_locked OR $5,
                        note = coalesce($7, note),
@@ -197,6 +199,7 @@ pub async fn ingest(
                 .bind(&p.kind)
                 .bind(&p.note)
                 .bind(now)
+                .bind(&p.also_category_ids)
                 .execute(&mut *db)
                 .await?;
             }

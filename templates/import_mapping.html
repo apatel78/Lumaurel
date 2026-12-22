@@ -23,6 +23,7 @@
   <input type="hidden" name="kind" value="{{ kind }}">
   <textarea name="csv" hidden>{{ csv }}</textarea>
   <input type="hidden" name="file_name" value="{{ file_name }}">
+  <textarea name="seen_warnings" hidden>{{ self.seen() }}</textarea>
   {% if kind == "transactions" %}
     <div class="form-grid two">
       <label class="field"><span>Date</span>{% let key = "date" %}{% include "import_select.html" %}</label>

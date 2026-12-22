@@ -1,11 +1,11 @@
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import { api, type Year } from "../api"
 import { MonthBars, PageHead, Stat } from "../components/Bits"
 import { CategoryMark } from "../components/CategoryMark"
 import { Card, FoldCard } from "../components/Fold"
 import { INext, IPrev } from "../components/Icons"
 import { useLoad } from "../components/load"
-import { dollars, longDate, money } from "../format"
+import { dollars, longDate, money, signed } from "../format"
 import type { PageProps } from "./types"
 
 /** What differs between the two pages. */
@@ -32,12 +32,20 @@ const KINDS = {
   },
 }
 const FIRST_ROWS = 25
+/** ?year= in the hash. */
+const yearIn = () => new URLSearchParams(location.hash.split("?")[1] ?? "").get("year")?.match(/^\d{4}$/)?.[0]
 
 /** A calendar year of income (the way a tax return wants it) or of spending. */
 export function YearPage({ kind, o, version }: PageProps & { kind: keyof typeof KINDS }) {
   const k = KINDS[kind]
   const [all, setAll] = useState(false)
-  const [year, setYear] = useState(() => new URLSearchParams(location.hash.split("?")[1] ?? "").get("year")?.match(/^\d{4}$/)?.[0])
+  const [year, setYear] = useState(yearIn)
+  // The address changed under it (Back, or typed in).
+  useEffect(() => {
+    const changed = () => setYear(yearIn())
+    window.addEventListener("hashchange", changed)
+    return () => window.removeEventListener("hashchange", changed)
+  }, [])
   const { d, trouble, waiting } = useLoad<Year>(() => api.year(kind, year), [kind, year, version])
   if (!d) return waiting
   const pick = (y: number) => {
@@ -58,7 +66,10 @@ export function YearPage({ kind, o, version }: PageProps & { kind: keyof typeof 
   const payers = new Set(d.lines.map((l) => l.payee)).size
   // Months before your history starts are missing, not zero, so the average leaves them out.
   const from = d.history_from && d.history_from > `${d.year}-01-07` && d.history_from <= `${d.year}-12-31` ? d.history_from : null
-  const counted = d.months.slice(from ? Number(from.slice(5, 7)) - 1 : 0, d.through ? Number(d.through.slice(5, 7)) : 12)
+  // Nor do the month it starts partway through and the one under way, unless there's nothing else yet.
+  const [first, last] = [from ? Number(from.slice(5, 7)) - 1 : 0, d.through ? Number(d.through.slice(5, 7)) : 12]
+  const whole = d.months.slice(from ? first + 1 : 0, d.through ? last - 1 : 12)
+  const counted = whole.length ? whole : d.months.slice(first, last)
   const months = counted.length
   const sub = d.through ? "Since Jan 1" : "The whole year"
   return (
@@ -77,7 +88,7 @@ export function YearPage({ kind, o, version }: PageProps & { kind: keyof typeof 
       {trouble}
       <div className="kpis">
         <Stat label={k.amount} value={money(d.total_cents)} tone={kind === "income" ? "good" : undefined} sub={sub} />
-        <Stat label="Monthly average" value={dollars(counted.reduce((s, m) => s + m[1], 0) / Math.max(1, months))} sub={`Over ${months} month${months === 1 ? "" : "s"}`} />
+        <Stat label="Monthly average" value={dollars(counted.reduce((s, m) => s + m[1], 0) / Math.max(1, months))} sub={`Over ${months} ${whole.length ? "full " : ""}month${months === 1 ? "" : "s"}`} />
         <Stat label={k.who} value={payers.toLocaleString()} sub={`In ${d.year}`} />
       </div>
       {from && <p className="hint">{k.missing(longDate(from))}</p>}
@@ -89,15 +100,15 @@ export function YearPage({ kind, o, version }: PageProps & { kind: keyof typeof 
         <ul className="cat-list">
           {cats.map(([id, c]) => (
             <li key={id ?? "none"} className="cat-row">
-              <a className="cat-main" href={`#/transactions?category=${id ?? "none"}&show=all&from=${d.year}-01-01&to=${d.year}-12-31`}>
+              <a className="cat-main" href={`#/transactions?category=${id ?? "none"}&show=all&counts=${kind}&from=${d.year}-01-01&to=${d.year}-12-31`}>
                 <CategoryMark c={cat(id)} />
                 <span className="grow">
                   <span className="t">{cat(id)?.name ?? "Uncategorized"}</span>
                   <span className="s">
-                    {c.count} {k.one}{c.count === 1 ? "" : "s"}
+                    {c.count} {c.total < 0 ? "refund" : k.one}{c.count === 1 ? "" : "s"}
                   </span>
                 </span>
-                <span className="num amt">{money(c.total)}</span>
+                <span className="num amt">{c.total < 0 ? signed(c.total, money) : money(c.total)}</span>
               </a>
             </li>
           ))}
@@ -111,10 +122,10 @@ export function YearPage({ kind, o, version }: PageProps & { kind: keyof typeof 
               <div className="grow">
                 <div className="t">{l.name}</div>
                 <div className="s">
-                  {cat(l.category_id)?.name ?? "Uncategorized"} · {l.count} {k.one}{l.count === 1 ? "" : "s"}
+                  {cat(l.category_id)?.name ?? "Uncategorized"} · {l.count} {l.total_cents < 0 ? "refund" : k.one}{l.count === 1 ? "" : "s"}
                 </div>
               </div>
-              <div className="num amt">{money(l.total_cents)}</div>
+              <div className="num amt">{l.total_cents < 0 ? signed(l.total_cents, money) : money(l.total_cents)}</div>
             </li>
           ))}
         </ul>

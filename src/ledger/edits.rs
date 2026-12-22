@@ -77,12 +77,15 @@ pub async fn set_category(db: &mut PgConnection, ids: &[Uuid], category_id: i64,
     }
     sqlx::query("DELETE FROM transaction_splits WHERE transaction_id = ANY($1)").bind(ids).execute(&mut *db).await?;
     for (id, amount, account_type, group) in &rows {
-        sqlx::query("UPDATE transactions SET category_id = $2, category_locked = true, category_once = $5, kind = $3, transfer_group_id = $4, updated_at = now() WHERE id = $1")
+        sqlx::query("UPDATE transactions SET category_id = $2, category_locked = true, category_once = $5, kind = $3, transfer_group_id = $4, updated_at = now(),
+                       also_category_ids = ARRAY(SELECT x.id FROM unnest(also_category_ids) WITH ORDINALITY AS x(id, n) JOIN categories c ON c.id = x.id
+                                                 WHERE x.id <> $2 AND c.kind = $6 ORDER BY x.n) WHERE id = $1")
             .bind(id)
             .bind(cat.id)
             .bind(engine::derive_kind(Some(&cat), *amount, account_type, ""))
             .bind(if cat.kind == "transfer" { *group } else { None })
             .bind(reach == Reach::Once)
+            .bind(&cat.kind)
             .execute(&mut *db)
             .await?;
     }
@@ -125,7 +128,7 @@ pub async fn save_rules(db: &mut PgConnection, ids: &[Uuid], category_id: i64) -
 /// Lets rules and merchant memory decide again for these transactions. Call inside a transaction.
 pub async fn clear_category(db: &mut PgConnection, ids: &[Uuid]) -> Result<(), EditError> {
     sqlx::query("DELETE FROM transaction_splits WHERE transaction_id = ANY($1)").bind(ids).execute(&mut *db).await?;
-    sqlx::query("UPDATE transactions SET category_locked = false, category_id = NULL, updated_at = now() WHERE id = ANY($1)")
+    sqlx::query("UPDATE transactions SET category_locked = false, category_id = NULL, also_category_ids = '{}', updated_at = now() WHERE id = ANY($1)")
         .bind(ids)
         .execute(&mut *db)
         .await?;
@@ -194,7 +197,7 @@ async fn undo_rules(db: &mut PgConnection) -> sqlx::Result<()> {
 pub async fn remember(db: &mut PgConnection) -> sqlx::Result<()> {
     sqlx::query(
         "CREATE TEMP TABLE bulk_before ON COMMIT DROP AS
-         SELECT t.id, t.category_id, t.category_locked, t.category_once, t.kind, t.transfer_group_id,
+         SELECT t.id, t.category_id, t.category_locked, t.category_once, t.kind, t.transfer_group_id, t.also_category_ids,
                 coalesce((SELECT jsonb_agg(to_jsonb(s)) FROM transaction_splits s WHERE s.transaction_id = t.id), '[]') AS splits
          FROM transactions t",
     )
@@ -207,7 +210,7 @@ pub async fn remember(db: &mut PgConnection) -> sqlx::Result<()> {
 /// were re-filed along with them (merchant memory, transfer pairs).
 pub async fn keep_changes(db: &mut PgConnection, ids: &[Uuid]) -> sqlx::Result<()> {
     let before: Option<serde_json::Value> = sqlx::query_scalar(
-        "SELECT jsonb_agg(to_jsonb(b) || jsonb_build_object('after', jsonb_build_object('category_id', t.category_id, 'category_locked', t.category_locked, 'splits',
+        "SELECT jsonb_agg(to_jsonb(b) || jsonb_build_object('after', jsonb_build_object('category_id', t.category_id, 'category_locked', t.category_locked, 'also', t.also_category_ids, 'splits',
            coalesce((SELECT jsonb_agg(to_jsonb(s) ORDER BY s.id) FROM transaction_splits s WHERE s.transaction_id = t.id), '[]'))))
          FROM bulk_before b JOIN transactions t ON t.id = b.id
          WHERE t.id = ANY($1)
@@ -233,9 +236,9 @@ pub async fn undo_bulk(db: &mut PgConnection) -> Result<(u64, u64), EditError> {
     let Some(before) = settings::get(db, BULK_UNDO).await?.filter(|v| v.is_array()) else { return invalid("Nothing to undo") };
     let restored: Vec<Uuid> = sqlx::query_scalar(
         "UPDATE transactions t SET category_id = (SELECT c.id FROM categories c WHERE c.id = b.category_id), category_locked = b.category_locked, category_once = coalesce(b.category_once, false),
-           kind = b.kind, transfer_group_id = b.transfer_group_id, updated_at = now()
-         FROM jsonb_to_recordset($1) AS b(id uuid, category_id bigint, category_locked boolean, category_once boolean, kind text, transfer_group_id uuid, after jsonb)
-         WHERE t.id = b.id AND (b.after IS NULL OR b.after = jsonb_build_object('category_id', t.category_id, 'category_locked', t.category_locked, 'splits',
+           kind = b.kind, transfer_group_id = b.transfer_group_id, also_category_ids = coalesce(b.also_category_ids, '{}'), updated_at = now()
+         FROM jsonb_to_recordset($1) AS b(id uuid, category_id bigint, category_locked boolean, category_once boolean, kind text, transfer_group_id uuid, also_category_ids bigint[], after jsonb)
+         WHERE t.id = b.id AND (b.after IS NULL OR b.after = jsonb_build_object('category_id', t.category_id, 'category_locked', t.category_locked, 'also', t.also_category_ids, 'splits',
            coalesce((SELECT jsonb_agg(to_jsonb(s) ORDER BY s.id) FROM transaction_splits s WHERE s.transaction_id = t.id), '[]')))
          RETURNING t.id",
     )
@@ -261,6 +264,43 @@ pub async fn undo_bulk(db: &mut PgConnection) -> Result<(u64, u64), EditError> {
         reclassify_around(&mut *db, &restored).await?;
     }
     Ok((restored.len() as u64, left as u64))
+}
+
+/// Files a transaction under these categories as well as its main one, replacing the ones it had. They're of the main one's
+/// kind, and only you can set them: rules and merchant memory only ever pick the main category.
+pub async fn set_also(db: &mut PgConnection, id: Uuid, ids: &[i64]) -> Result<(), EditError> {
+    let row: Option<(Option<i64>, Vec<i64>, bool)> = sqlx::query_as(
+        "SELECT category_id, also_category_ids, EXISTS (SELECT 1 FROM transaction_splits s WHERE s.transaction_id = t.id) FROM transactions t WHERE id = $1 FOR UPDATE",
+    )
+    .bind(id)
+    .fetch_optional(&mut *db)
+    .await?;
+    let Some((main, had, split)) = row else { return invalid("Transaction not found") };
+    if split {
+        return invalid("Each line of a split has its own category");
+    }
+    let ctx = classifier::load_context(&mut *db).await?;
+    let Some(main) = main.and_then(|m| ctx.categories.get(&m)) else { return invalid("Pick its main category first") };
+    let mut also: Vec<i64> = vec![];
+    for c in ids {
+        // An archived category takes nothing new, but what's already in it can stay.
+        if !ctx.categories.get(c).is_some_and(|x| x.kind == main.kind && (!x.archived || had.contains(c))) {
+            return invalid("That category can't be added here");
+        }
+        if *c != main.id && !also.contains(c) {
+            also.push(*c);
+        }
+    }
+    if also.len() > 10 {
+        return invalid("At most 10 more categories");
+    }
+    // Locked, so nothing re-files it. If you hadn't picked the main one yourself, it still teaches nothing about the merchant.
+    sqlx::query("UPDATE transactions SET also_category_ids = $2, category_once = category_once OR NOT category_locked, category_locked = true, updated_at = now() WHERE id = $1")
+        .bind(id)
+        .bind(&also)
+        .execute(&mut *db)
+        .await?;
+    Ok(())
 }
 
 pub struct SplitLine {
@@ -325,7 +365,7 @@ pub async fn save_splits(db: &mut PgConnection, id: Uuid, lines: &[SplitLine]) -
         "expense"
     };
     sqlx::query(
-        "UPDATE transactions SET category_locked = true, kind = $2, updated_at = now(),
+        "UPDATE transactions SET category_locked = true, kind = $2, also_category_ids = '{}', updated_at = now(),
            transfer_group_id = CASE WHEN $2 = 'transfer' THEN transfer_group_id END WHERE id = $1",
     )
     .bind(id)

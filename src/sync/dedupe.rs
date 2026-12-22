@@ -38,7 +38,7 @@ use std::sync::LazyLock;
 use uuid::Uuid;
 
 use super::txn_ingest::PENDING_MATCH_DAYS;
-use crate::models::group_of;
+use crate::models::{group_of, settings};
 
 #[derive(Debug, Clone, Default)]
 pub struct Candidate {
@@ -466,10 +466,44 @@ async fn restore_first_copies(db: &mut PgConnection) -> sqlx::Result<()> {
     Ok(())
 }
 
+fn lent_key(from: Uuid, to: Uuid) -> String {
+    format!("lent:{from}:{to}")
+}
+
+/// Takes the name and terms `to` got from `from` back off it, unless you've changed them since.
+async fn give_back_settings(db: &mut PgConnection, from: Uuid, to: Uuid) -> sqlx::Result<()> {
+    let key = lent_key(from, to);
+    let Some(lent) = settings::get(&mut *db, &key).await? else { return Ok(()) };
+    sqlx::query(
+        "UPDATE accounts SET display_name = nullif(display_name, $2->>'name'), interest_rate_bps = nullif(interest_rate_bps, ($2->>'rate')::int),
+           monthly_payment_cents = nullif(monthly_payment_cents, ($2->>'payment')::bigint) WHERE id = $1",
+    )
+    .bind(to)
+    .bind(&lent)
+    .execute(&mut *db)
+    .await?;
+    sqlx::query("DELETE FROM app_settings WHERE key = $1").bind(&key).execute(db).await?;
+    Ok(())
+}
+
 /// What you set on an account goes with it when another copy takes over: its name and terms where the new one has none,
 /// its place in the list, and the rules and recurring items that point at it. `was_counted`: `from` is the one you've been
 /// using, so its type and spending choice win too.
 async fn carry_settings(db: &mut PgConnection, from: Uuid, to: Uuid, was_counted: bool) -> sqlx::Result<()> {
+    // Noted, so "Not a duplicate" can take it back out.
+    let lent: serde_json::Value = sqlx::query_scalar(
+        "SELECT jsonb_build_object('name', CASE WHEN t.display_name IS NULL THEN f.display_name END,
+                                   'rate', CASE WHEN t.interest_rate_bps IS NULL THEN f.interest_rate_bps END,
+                                   'payment', CASE WHEN t.monthly_payment_cents IS NULL THEN f.monthly_payment_cents END)
+         FROM accounts f, accounts t WHERE f.id = $1 AND t.id = $2",
+    )
+    .bind(from)
+    .bind(to)
+    .fetch_one(&mut *db)
+    .await?;
+    if lent.as_object().is_some_and(|o| o.values().any(|v| !v.is_null())) {
+        settings::set(&mut *db, &lent_key(from, to), &lent).await?;
+    }
     sqlx::query(
         "UPDATE accounts t SET display_name = coalesce(t.display_name, f.display_name),
            interest_rate_bps = coalesce(t.interest_rate_bps, f.interest_rate_bps),
@@ -619,6 +653,7 @@ async fn carry_edits(db: &mut PgConnection, from: Uuid, to: Uuid) -> sqlx::Resul
         "UPDATE transactions t SET
            category_id = CASE WHEN f.category_locked AND NOT t.category_locked THEN f.category_id ELSE t.category_id END,
            category_once = CASE WHEN f.category_locked AND NOT t.category_locked THEN f.category_once ELSE t.category_once END,
+           also_category_ids = CASE WHEN f.category_locked AND NOT t.category_locked THEN f.also_category_ids ELSE t.also_category_ids END,
            category_locked = t.category_locked OR f.category_locked,
            kind = CASE WHEN f.kind_locked AND NOT t.kind_locked THEN f.kind ELSE t.kind END,
            kind_locked = t.kind_locked OR f.kind_locked,
@@ -642,6 +677,23 @@ async fn carry_edits(db: &mut PgConnection, from: Uuid, to: Uuid) -> sqlx::Resul
     .execute(&mut *db)
     .await?;
     Ok(())
+}
+
+/// Makes what you set on `to` the same as on `from`, the one you've been looking at: an older note, category or split
+/// of its own gives way, and one you've since taken off goes.
+async fn replace_edits(db: &mut PgConnection, from: Uuid, to: Uuid) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE transactions t SET category_id = f.category_id, category_once = f.category_once, category_locked = f.category_locked, also_category_ids = f.also_category_ids,
+           kind = f.kind, kind_locked = f.kind_locked, note = f.note, display_name = f.display_name, trip_id = f.trip_id, updated_at = now()
+         FROM transactions f WHERE f.id = $1 AND t.id = $2",
+    )
+    .bind(from)
+    .bind(to)
+    .execute(&mut *db)
+    .await?;
+    sqlx::query("DELETE FROM transaction_splits WHERE transaction_id = $1").bind(to).execute(&mut *db).await?;
+    // The splits.
+    carry_edits(db, from, to).await
 }
 
 /// The id of the transaction a copy was made from.
@@ -727,9 +779,9 @@ async fn pool_transactions(db: &mut PgConnection, dup: Uuid, kept: Uuid) -> sqlx
     if !add.is_empty() {
         let new: Vec<Uuid> = sqlx::query_scalar(
             "INSERT INTO transactions (account_id, source_txn_id, posted_date, transacted_date, amount_cents, description_raw, payee_raw, payee_normalized,
-                                       memo, pending, category_id, transfer_group_id, category_locked, category_once, kind, kind_locked, note, display_name, trip_id, source, merged_from)
+                                       memo, pending, category_id, transfer_group_id, category_locked, category_once, kind, kind_locked, note, display_name, trip_id, also_category_ids, source, merged_from)
              SELECT $2, 'merged:' || d.id, d.posted_date, d.transacted_date, d.amount_cents, d.description_raw, d.payee_raw, d.payee_normalized,
-                    d.memo, d.pending, d.category_id, d.transfer_group_id, d.category_locked, d.category_once, d.kind, d.kind_locked, d.note, d.display_name, d.trip_id, d.source, $1
+                    d.memo, d.pending, d.category_id, d.transfer_group_id, d.category_locked, d.category_once, d.kind, d.kind_locked, d.note, d.display_name, d.trip_id, d.also_category_ids, d.source, $1
              FROM transactions d WHERE d.account_id = $1 AND d.id = ANY($3)
              ON CONFLICT DO NOTHING RETURNING id",
         )
@@ -904,7 +956,9 @@ pub async fn merge(db: &mut PgConnection) -> sqlx::Result<()> {
 /// the one it was copied from (or to the archive, if that's gone).
 async fn take_back(db: &mut PgConnection, account: Uuid, from: Uuid) -> sqlx::Result<()> {
     let edited: Vec<(Uuid, String)> = sqlx::query_as(&format!(
-        "SELECT t.id, t.source_txn_id FROM transactions t WHERE t.account_id = $1 AND t.merged_from = $2 AND {EDITED}"
+        "SELECT t.id, t.source_txn_id FROM transactions t WHERE t.account_id = $1 AND t.merged_from = $2
+           AND ({EDITED} OR EXISTS (SELECT 1 FROM transactions o WHERE t.source_txn_id = 'merged:' || o.id AND {}))",
+        EDITED.replace("t.", "o.")
     ))
     .bind(account)
     .bind(from)
@@ -916,7 +970,7 @@ async fn take_back(db: &mut PgConnection, account: Uuid, from: Uuid) -> sqlx::Re
             None => None,
         };
         match back {
-            Some(o) => carry_edits(db, id, o).await?,
+            Some(o) => replace_edits(db, id, o).await?,
             None => super::txn_ingest::archive(&mut *db, id, "voided_by_provider", None).await?,
         }
     }
@@ -948,6 +1002,14 @@ pub async fn swap(db: &mut PgConnection, id: Uuid) -> sqlx::Result<bool> {
         unmerge(&mut *db, *o, old).await?;
     }
     carry_settings(&mut *db, old, id, true).await?;
+    // Where both have a transaction, the one you've been seeing (and changing) is right.
+    let (seen, seen_edited) = load_txns(&mut *db, old, None, true).await?;
+    let (other, other_edited) = load_txns(&mut *db, id, None, true).await?;
+    for (s, o) in same_transactions(&seen, &other) {
+        if seen_edited.contains(&s) || other_edited.contains(&o) {
+            replace_edits(&mut *db, s, o).await?;
+        }
+    }
     sqlx::query("UPDATE accounts SET duplicate_of = NULL, hidden = false WHERE id = $1").bind(id).execute(&mut *db).await?;
     sqlx::query("UPDATE accounts SET duplicate_of = $1, hidden = true WHERE duplicate_of = $2 OR id = $2").bind(id).bind(old).execute(&mut *db).await?;
     merge(db).await?;
@@ -961,6 +1023,8 @@ pub async fn separate(db: &mut PgConnection, id: Uuid) -> sqlx::Result<bool> {
         return Ok(false);
     };
     unmerge(&mut *db, id, kept).await?;
+    give_back_settings(&mut *db, id, kept).await?;
+    give_back_settings(&mut *db, kept, id).await?;
     sqlx::query("UPDATE accounts SET duplicate_of = NULL, hidden = false, not_duplicate = true WHERE id = $1").bind(id).execute(&mut *db).await?;
     Ok(true)
 }

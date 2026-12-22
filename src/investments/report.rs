@@ -90,31 +90,53 @@ pub async fn value_series(db: &mut PgConnection, ids: &[Uuid]) -> sqlx::Result<H
     Ok(out)
 }
 
-/// Money you moved into (+) or out of (-) these accounts: matched transfers, plus
-/// deposits and withdrawals that say so (contribution, ACH, rollover, employer...).
-/// Dividends, interest, buys, sells and fees are market activity, not contributions.
-pub async fn contributions(db: &mut PgConnection, ids: &[Uuid]) -> sqlx::Result<HashMap<Uuid, Series>> {
-    let mut out: HashMap<Uuid, Series> = ids.iter().map(|id| (*id, vec![])).collect();
+/// One time money went in (+) or out (-) of an account of yours.
+pub struct Move {
+    pub date: NaiveDate,
+    pub cents: i64,
+    /// Money back from something the account paid for: less spent, not a deposit.
+    pub refund: bool,
+}
+
+/// Money you moved into (+) or out of (-) these accounts: matched transfers, deposits and withdrawals that say so
+/// (contribution, ACH, rollover, employer...), the bills an HSA pays, and what you typed in yourself, whatever you called
+/// it. Dividends, interest, buys, sells and fees are market activity, not contributions.
+pub async fn moves(db: &mut PgConnection, ids: &[Uuid]) -> sqlx::Result<HashMap<Uuid, Vec<Move>>> {
+    let mut out: HashMap<Uuid, Vec<Move>> = ids.iter().map(|id| (*id, vec![])).collect();
     if ids.is_empty() {
         return Ok(out);
     }
-    let rows: Vec<(Uuid, NaiveDate, i64)> = sqlx::query_as(
-        r"SELECT t.account_id, t.posted_date, sum(t.amount_cents)::bigint
-        FROM transactions t
+    let rows: Vec<(Uuid, NaiveDate, i64, bool)> = sqlx::query_as(
+        r"SELECT t.account_id, t.posted_date, t.amount_cents, t.kind = 'refund'
+        FROM transactions t JOIN accounts a ON a.id = t.account_id LEFT JOIN categories c ON c.id = t.category_id
         WHERE t.account_id = ANY($1) AND NOT t.pending
           AND (t.kind = 'transfer'
-            OR (t.kind IN ('income', 'investment', 'expense')
-              AND t.description_raw ~* '(DEPOSIT|CONTRIB|TRANSFER|\mACH\M|\mEFT\M|ROLLOVER|WITHDRAW|DISTRIBUTION|EMPLOYER|PAYROLL|JOURNAL)'
-              AND t.description_raw !~* '(DIVIDEND|INTEREST|REINVEST|\mBUY\M|BOUGHT|\mSELL\M|SOLD|\mFEE\M)'))
-        GROUP BY 1, 2 ORDER BY 2",
+            OR (t.description_raw !~* '(DIVIDEND|INTEREST|REINVEST|\mBUY\M|BOUGHT|\mSELL\M|SOLD|\mFEE\M)'
+              AND ((t.kind IN ('income', 'investment', 'expense')
+                  AND t.description_raw ~* '(DEPOSIT|CONTRIB|TRANSFER|\mACH\M|\mEFT\M|\mWIRE\M|ROLLOVER|WITHDRAW|DISTRIBUTION|EMPLOYER|PAYROLL|JOURNAL)')
+                OR (a.account_type = 'hsa' AND t.kind IN ('expense', 'refund'))
+                OR (t.source_txn_id LIKE 'by-hand:%' AND t.kind IN ('income', 'investment', 'expense', 'refund')
+                  AND coalesce(c.key, '') NOT IN ('interest', 'dividends')))))
+        ORDER BY 2, t.id",
     )
     .bind(ids)
     .fetch_all(db)
     .await?;
-    for (id, d, c) in rows {
-        out.entry(id).or_default().push((d, c));
+    for (id, date, cents, refund) in rows {
+        let list = out.entry(id).or_default();
+        // The same amount in and out on one day moved inside the account (from its cash to its funds), not into it.
+        if let Some(i) = list.iter().rposition(|m| m.date == date && m.cents == -cents && !m.refund && !refund) {
+            list.remove(i);
+        } else {
+            list.push(Move { date, cents, refund });
+        }
     }
     Ok(out)
+}
+
+/// The same, as dates and amounts.
+pub async fn contributions(db: &mut PgConnection, ids: &[Uuid]) -> sqlx::Result<HashMap<Uuid, Series>> {
+    Ok(moves(db, ids).await?.into_iter().map(|(id, list)| (id, list.into_iter().map(|m| (m.date, m.cents)).collect())).collect())
 }
 
 pub async fn performance(db: &mut PgConnection, ids: &[Uuid], period: &Period, today: NaiveDate) -> sqlx::Result<Group> {

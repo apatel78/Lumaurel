@@ -16,6 +16,8 @@ pub async fn connect_simplefin(db: &PgPool, cfg: &Config, http: &dyn Http, setup
     let access = simplefin::claim_setup_token(setup_token, http).await.map_err(|e: ProviderError| e.message)?;
     let enc = secret_box::encrypt(cfg.encryption_key.as_deref(), &access, secret_box::AAD_SIMPLEFIN)?;
     let mut tx = db.begin().await.map_err(|e| e.to_string())?;
+    // Two tabs connecting for the first time take turns, so there's only ever one SimpleFIN connection.
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext('connect_simplefin'))").execute(&mut *tx).await.map_err(|e| e.to_string())?;
     let existing: Option<Uuid> =
         sqlx::query_scalar("SELECT id FROM connections WHERE provider = 'simplefin'").fetch_optional(&mut *tx).await.map_err(|e| e.to_string())?;
     let id = if let Some(id) = existing {

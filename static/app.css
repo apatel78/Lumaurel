@@ -56,6 +56,8 @@
 
 *, *::before, *::after { box-sizing: border-box; }
 html { -webkit-text-size-adjust: 100%; }
+/* Tabbing to something never leaves it under the phone tab bar. */
+@media (max-width: 640px) { html { scroll-padding-bottom: 96px; } }
 body {
   margin: 0;
   background: var(--bg);
@@ -177,7 +179,7 @@ select {
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' fill='none' stroke='%238b8f97' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 4.5l3 3 3-3'/%3E%3C/svg%3E");
   background-repeat: no-repeat; background-position: right 10px center;
 }
-input[type="file"] { padding: 5px; }
+input[type="file"] { padding: 3px; }
 input[type="file"]::file-selector-button {
   height: 30px; margin-right: 10px; padding: 0 12px; border: 1px solid var(--input-line); border-radius: 6px;
   background: var(--card); color: var(--fg); font: inherit; font-size: 14px; cursor: pointer;

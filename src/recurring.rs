@@ -122,6 +122,9 @@ pub async fn detect(conn: &mut PgConnection, today: NaiveDate) -> sqlx::Result<V
          LEFT JOIN payee_aliases al ON al.payee_normalized = t.payee_normalized
          WHERE NOT a.hidden AND NOT t.pending AND t.posted_date >= $1 AND t.payee_normalized <> ''
            AND t.kind IN ('expense', 'income', 'interest')
+           -- Interest that's tracked from its account's balance isn't suggested a second time from its deposits.
+           AND NOT (t.amount_cents > 0 AND (t.kind = 'interest' OR t.description_raw ~* 'interest')
+                    AND EXISTS (SELECT 1 FROM recurring r WHERE r.interest_account_id = t.account_id))
          ORDER BY t.payee_normalized, t.posted_date",
     )
     .bind(today - Duration::days(125))
@@ -202,12 +205,15 @@ pub fn monthly_interest(balance_cents: i64, apy_percent: f64) -> i64 {
 pub async fn refresh_actuals(conn: &mut PgConnection) -> sqlx::Result<()> {
     sqlx::query(
         "UPDATE recurring r SET amount_cents = t.amount_cents
-         FROM (SELECT DISTINCT ON (payee_normalized) payee_normalized, amount_cents FROM transactions
-               WHERE NOT pending AND payee_normalized <> '' AND kind <> 'transfer'
-               ORDER BY payee_normalized, posted_date DESC, created_at DESC) t
+         FROM (SELECT DISTINCT ON (payee_normalized, sign(amount_cents)) payee_normalized, amount_cents FROM transactions
+               -- Payments to a loan servicer are filed as transfers, and are what those bills follow.
+               WHERE NOT pending AND payee_normalized <> '' AND kind <> 'refund'
+                 AND (kind <> 'transfer' OR (amount_cents < 0 AND upper(description_raw || ' ' || coalesce(payee_raw, '')) ~ $1))
+               ORDER BY payee_normalized, sign(amount_cents), posted_date DESC, created_at DESC) t
          WHERE r.payee_normalized = t.payee_normalized AND r.interest_account_id IS NULL AND r.amount_cents <> t.amount_cents
            AND sign(r.amount_cents) = sign(t.amount_cents)",
     )
+    .bind(crate::categorize::defaults::LOAN_SERVICERS.replace(r"\b", r"\y"))
     .execute(&mut *conn)
     .await?;
     // A loan payment is the latest payment actually made on the loan.

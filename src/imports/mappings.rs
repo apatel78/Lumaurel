@@ -159,8 +159,19 @@ pub fn holdings_problem(m: &HoldingsMapping) -> Option<&'static str> {
 }
 
 fn norm(h: &str) -> String {
+    // "Débit" and "Debit" are the same column.
+    let fold = |c: char| match c {
+        'á' | 'à' | 'â' | 'ä' | 'ã' | 'å' => 'a',
+        'é' | 'è' | 'ê' | 'ë' => 'e',
+        'í' | 'ì' | 'î' | 'ï' => 'i',
+        'ó' | 'ò' | 'ô' | 'ö' | 'õ' => 'o',
+        'ú' | 'ù' | 'û' | 'ü' => 'u',
+        'ç' => 'c',
+        'ñ' => 'n',
+        c => c,
+    };
     let lower = h.to_lowercase();
-    let replaced: String = lower.chars().map(|c| if c.is_ascii_lowercase() { c } else { ' ' }).collect();
+    let replaced: String = lower.chars().map(fold).map(|c| if c.is_ascii_lowercase() { c } else { ' ' }).collect();
     replaced.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
@@ -179,14 +190,14 @@ fn pick(header: &[String], taken: &mut HashSet<String>, patterns: &[&str]) -> Op
 pub fn guess_txn(header: &[String]) -> TxnMapping {
     let mut taken = HashSet::new();
     let date = pick(header, &mut taken, &["^post(ed|ing)? date$", "^(transaction |trans )?date$", "date", "^(fecha|datum|buchungstag|buchungsdatum|data|datum)( .*)?$"]);
-    let balance = pick(header, &mut taken, &["balance", r"\bbal\b"]);
-    let debit = pick(header, &mut taken, &["^(debit|withdrawal|withdrawals|money out|charge|charges)( amount)?$", "^(cargo|debe|soll|debit|retrait)$"]);
-    let credit = pick(header, &mut taken, &["^(credit|deposit|deposits|money in|payment|payments)( amount)?$", "^(abono|haber|haben|credit|depot)$"]);
+    let balance = pick(header, &mut taken, &["balance", r"\bbal\b", "^(saldo|solde|kontostand)( .*)?$"]);
+    let debit = pick(header, &mut taken, &["^(debit|withdrawal|withdrawals|money out|charge|charges)( amount)?$", "^(cargo|cargos|debe|soll|debit|retrait|retraits|dare|addebito|addebiti|uscite)( .*)?$"]);
+    let credit = pick(header, &mut taken, &["^(credit|deposit|deposits|money in|payment|payments)( amount)?$", "^(abono|abonos|haber|haben|credit|depot|depots|avere|accredito|accrediti|entrate)( .*)?$"]);
     let amount = if debit.is_some() || credit.is_some() { None } else { pick(header, &mut taken, &["^(transaction )?amount$", "amount|amt", "total paid|amount paid|^paid$", "^(importe|monto|betrag|montant|importo|valor)$"]) };
     let description = pick(
         header,
         &mut taken,
-        &["^description$", "^(transaction )?(description|details)$", "^(action|transaction|type)$", "description|details|narrative", "^(concepto|descripcion|descripci n|beschreibung|verwendungszweck|buchungstext|libelle|libell|descrizione|descri o)$", "^name$", "merchant", "payee", "memo"],
+        &["^description$", "^(transaction )?(description|details)$", "^(action|transaction|type)$", "description|details|narrative", "^(concepto|descripcion|beschreibung|verwendungszweck|buchungstext|libelle|descrizione|descricao)$", "^name$", "merchant", "payee", "memo"],
     );
     let payee = pick(header, &mut taken, &["^(payee|merchant)( name)?$", "^security( description| name)?$"]);
     let memo = pick(header, &mut taken, &["^memo$|^notes?$"]);
@@ -195,12 +206,12 @@ pub fn guess_txn(header: &[String]) -> TxnMapping {
 
 pub fn guess_holdings(header: &[String]) -> HoldingsMapping {
     let mut taken = HashSet::new();
-    let symbol = pick(header, &mut taken, &["^(symbol|ticker)$", "symbol|ticker"]);
-    let quantity = pick(header, &mut taken, &["^(quantity|shares|units)$", "quantity|shares|units|qty"]);
-    let cost_basis = pick(header, &mut taken, &["cost basis|^cost$|total cost"]);
-    let value = pick(header, &mut taken, &["^(market|current) value$", "market value|current value", "^value$", "value|balance"]);
-    let price = pick(header, &mut taken, &["^(last |current |share )?price$", "price|nav"]);
-    let name = pick(header, &mut taken, &["^(description|name|security|fund|investment)( name)?$", "description|name|fund|security|investment"]);
+    let symbol = pick(header, &mut taken, &["^(symbol|ticker)$", "symbol|ticker", "^(simbolo|symbole|kurzel|isin)$"]);
+    let quantity = pick(header, &mut taken, &["^(quantity|shares|units)$", "quantity|shares|units|qty", "^(cantidad|titulos|participaciones|acciones|stuck|stuckzahl|anzahl|bestand|quantite|parts|nombre de (parts|titres)|quantita|quantidade)$"]);
+    let cost_basis = pick(header, &mut taken, &["cost basis|^cost$|total cost", "^(coste|costo|kaufwert|einstandswert|cout|prix de revient)( .*)?$"]);
+    let value = pick(header, &mut taken, &["^(market|current) value$", "market value|current value", "^value$", "value|balance", "^(valor|marktwert|kurswert|gesamtwert|wert|valeur|valorisation|controvalore|valore)( .*)?$"]);
+    let price = pick(header, &mut taken, &["^(last |current |share )?price$", "price|nav", "^(precio|kurs|preis|cours|prix|prezzo|preco)( .*)?$"]);
+    let name = pick(header, &mut taken, &["^(description|name|security|fund|investment)( name)?$", "description|name|fund|security|investment", "^(nombre|bezeichnung|wertpapier|nom|libelle|titre|descripcion|beschreibung|nome|fondo|fonds|titolo)( .*)?$"]);
     HoldingsMapping { symbol, name, quantity, value, cost_basis, price }
 }
 
@@ -221,6 +232,19 @@ mod tests {
         let m = guess_holdings(&h);
         assert_eq!(m.value.as_deref(), Some("Market Value"));
         assert_eq!(m.name.as_deref(), Some("Description"));
+    }
+
+    #[test]
+    fn guesses_columns_in_other_languages() {
+        let h = |cols: &[&str]| cols.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let m = guess_txn(&h(&["Date", "Libellé", "Débit", "Crédit", "Solde"]));
+        assert_eq!((m.description.as_deref(), m.debit.as_deref(), m.credit.as_deref(), m.balance.as_deref()), (Some("Libellé"), Some("Débit"), Some("Crédit"), Some("Solde")));
+        let m = guess_txn(&h(&["Data", "Descrizione", "Dare", "Avere", "Saldo"]));
+        assert_eq!((m.date.as_deref(), m.debit.as_deref(), m.credit.as_deref(), m.balance.as_deref()), (Some("Data"), Some("Dare"), Some("Avere"), Some("Saldo")));
+        let m = guess_holdings(&h(&["Bezeichnung", "Stück", "Kurs", "Kurswert (EUR)"]));
+        assert_eq!((m.name.as_deref(), m.quantity.as_deref(), m.price.as_deref(), m.value.as_deref()), (Some("Bezeichnung"), Some("Stück"), Some("Kurs"), Some("Kurswert (EUR)")));
+        let m = guess_holdings(&h(&["Nombre", "Títulos", "Precio", "Valor de mercado", "Coste"]));
+        assert_eq!((m.name.as_deref(), m.quantity.as_deref(), m.value.as_deref(), m.cost_basis.as_deref()), (Some("Nombre"), Some("Títulos"), Some("Valor de mercado"), Some("Coste")));
     }
 
     #[test]

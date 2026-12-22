@@ -87,6 +87,7 @@ pub struct ImportResult {
     pub preview: Vec<Preview>,
 }
 
+#[derive(Clone)]
 pub struct Request {
     pub account_id: Uuid,
     pub kind: String,
@@ -213,6 +214,13 @@ fn mostly_money_in(txns: &[Txn]) -> bool {
     !rest.is_empty() && rest.iter().filter(|c| **c > 0).count() * 2 > rest.len()
 }
 
+const FILE_PAYMENTS: &str = "Check they're filed under Transfers so the money isn't counted twice";
+
+/// Worth knowing after the import too, but no reason to stop it (unlike signs or dates read the wrong way).
+pub fn only_a_note(warning: &str) -> bool {
+    warning.ends_with(FILE_PAYMENTS)
+}
+
 fn warnings(account_type: &str, t: &Table, m: &mappings::TxnMapping, txns: &[Txn], first_time: bool) -> Vec<String> {
     let mut out = vec![];
     let card = account_type == "credit_card";
@@ -235,7 +243,7 @@ fn warnings(account_type: &str, t: &Table, m: &mappings::TxnMapping, txns: &[Txn
     let payments = txns.iter().filter(|x| (card == (x.amount_cents > 0)) && CARD_PAYMENT.is_match(&x.description)).count();
     if payments > 0 {
         let what = if payments == 1 { "row looks like a card payment" } else { "rows look like card payments" };
-        out.push(format!("{payments} {what}. Check they're filed under Transfers so the money isn't counted twice"));
+        out.push(format!("{payments} {what}. {FILE_PAYMENTS}"));
     }
     out
 }
@@ -410,7 +418,7 @@ pub async fn run(db: &PgPool, cfg: &Config, req: Request) -> Result<ImportResult
         mapping_json = serde_json::to_value(&m).unwrap();
         if let Some(order) = m.date.as_ref().and_then(|col| wrong_date_order(&t, col, &m.date_order)) {
             let name = if order == "DMY" { "Day/month/year" } else { "Month/day/year" };
-            return failed(format!("Some dates only work as {name}. Change Date order to {name}"));
+            return failed(format!("Some dates only work as {name}. Set “How dates are written” to {name}"));
         }
         let parsed = rows::to_txns(&t.header, &t.data, &m).map_err(ImportError::Failed)?;
         result.errors = parsed.errors.iter().map(|e| RowErrorOut { row: e.row, message: e.message.clone() }).collect();

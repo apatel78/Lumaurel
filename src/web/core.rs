@@ -227,8 +227,13 @@ fn redirect_flash(to: &str, kind: &str, message: &str, secure: bool) -> Response
 }
 
 /// Sets a flash for the page a script navigates to next (passkey and Plaid replies).
-pub fn with_flash(mut r: Response, message: &str, secure: bool) -> Response {
-    if let Ok(v) = HeaderValue::from_str(&flash_cookie("n", message, secure)) {
+pub fn with_flash(r: Response, message: &str, secure: bool) -> Response {
+    with_flash_kind(r, message, false, secure)
+}
+
+/// `with_flash`, in red when `alert`.
+pub fn with_flash_kind(mut r: Response, message: &str, alert: bool, secure: bool) -> Response {
+    if let Ok(v) = HeaderValue::from_str(&flash_cookie(if alert { "a" } else { "n" }, message, secure)) {
         r.headers_mut().append(header::SET_COOKIE, v);
     }
     r

@@ -6,7 +6,7 @@ import { INext, IPrev, ISearch } from "./components/Icons"
 import { Sidebar } from "./components/Sidebar"
 import { Transactions } from "./components/Transactions"
 import { addMonths, isDemo, monthKey, setDemo } from "./format"
-import { lockDemoIfAsked, mayLeaveDemo, syncLockedDemo } from "./demo"
+import { mayLeaveDemo, mayStartDemo, syncLockedDemo } from "./demo"
 import { keepFocus } from "./focus"
 import { toastMs, useSync } from "./syncStatus"
 import { RecurringPage } from "./pages/Recurring"
@@ -40,6 +40,7 @@ export default function App() {
   const [query, setQuery] = useState(() => searchOf() ?? "")
   const [debounced, setDebounced] = useState(query)
   const [toast, setToast] = useState<string | null>(null)
+  const [toastBad, setToastBad] = useState(false)
   const [demo, setDemoState] = useState(isDemo)
   const search = useRef<HTMLInputElement>(null)
 
@@ -100,10 +101,13 @@ export default function App() {
   const toggleDemo = useCallback(async () => {
     // Turning it off puts real money on screen, maybe in front of whoever you're showing. If the
     // lock is on, that takes your passkey.
-    if (isDemo() && !(await mayLeaveDemo((m) => setToast(m)))) return
+    const failed = (m: string) => {
+      setToast(m)
+      setToastBad(true)
+    }
+    if (!(await (isDemo() ? mayLeaveDemo(failed) : mayStartDemo(failed)))) return
     refocus.current = !!document.activeElement?.closest(".demo-toggle")
     setDemo(!isDemo())
-    if (isDemo()) await lockDemoIfAsked()
     setDemoState(isDemo())
     // Demo mode is a different set of data, so an open account or trip doesn't exist there.
     const [section, id] = routeOf()
@@ -162,8 +166,11 @@ export default function App() {
     last.current = section
   }, [section, demo])
 
-  const refresh = useCallback((message?: string) => {
-    if (message) setToast(message)
+  const refresh = useCallback((message?: string, failed = false) => {
+    if (message) {
+      setToast(message)
+      setToastBad(failed)
+    }
     setVersion((v) => v + 1)
   }, [])
 
@@ -174,6 +181,7 @@ export default function App() {
         return true
       } catch (e) {
         setToast((e as Error).message)
+        setToastBad(true)
         return false
       }
     },
@@ -181,7 +189,7 @@ export default function App() {
   )
 
   // Here, in another tab, or before a reload: when it's over, show what it found.
-  const { syncing, sync } = useSync({ running: data?.sync_running, onDone: (message) => refresh(message) })
+  const { syncing, sync } = useSync({ running: data?.sync_running, onDone: (message, failed) => refresh(message, failed) })
 
   if (error && !data) {
     return (
@@ -366,7 +374,7 @@ export default function App() {
         {body}
       </main>
       {toast && (
-        <div className="app-toast" role="status" popover="manual" ref={toastBox}>
+        <div className={toastBad ? "app-toast bad-toast" : "app-toast"} role="status" popover="manual" ref={toastBox}>
           {toast}
         </div>
       )}

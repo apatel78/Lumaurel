@@ -100,6 +100,7 @@ pub async fn spending(State(st): State<AppState>, ctx: Ctx, Query(q): Query<Mont
         "bills_due_cents": due,
         "budgeted_cents": limits.values().sum::<i64>(),
         "trend": series(&trend),
+        "history_from": spending::history_from(&mut conn).await?,
         "rows": out,
     }))
     .into_response())
@@ -120,7 +121,8 @@ pub async fn spending_category(State(st): State<AppState>, ctx: Ctx, Path(id): P
     let rows: Vec<Value> = rows
         .iter()
         .filter_map(|r| {
-            let cents = *counted.get(&r.id)?;
+            // One you also filed here is listed, but adds nothing.
+            let cents = counted.get(&r.id).copied().or(r.also_category_ids.contains(&c.id).then_some(0))?;
             let mut v = serde_json::to_value(txn_json(r)).unwrap_or_default();
             v["in_category_cents"] = json!(cents);
             Some(v)
@@ -132,6 +134,7 @@ pub async fn spending_category(State(st): State<AppState>, ctx: Ctx, Path(id): P
         "spent_cents": trend.last().map(|t| t.1).unwrap_or(0),
         "limit_cents": limit,
         "trend": series(&trend),
+        "history_from": spending::history_from(&mut conn).await?,
         "merchants": merchants.iter().map(|m| json!({ "payee": m.payee, "name": m.name, "spent_cents": m.spent_cents, "count": m.count })).collect::<Vec<_>>(),
         "rows": rows,
         "more": more,
@@ -193,11 +196,7 @@ pub async fn spending_year(State(st): State<AppState>, ctx: Ctx, Query(q): Query
     let (Some(jan), Some(dec)) = (NaiveDate::from_ymd_opt(year, 1, 1), NaiveDate::from_ymd_opt(year, 12, 1)) else { return Err(AppError::NotFound) };
     let months = spending::monthly_totals(&mut conn, dec, 12, spending::Filter::All).await?;
     let lines = spending::by_merchant(&mut conn, jan, month_end(dec)).await?;
-    let since: Option<NaiveDate> = sqlx::query_scalar(
-        "SELECT min(t.posted_date) FROM transactions t JOIN accounts a ON a.id = t.account_id WHERE NOT a.hidden AND a.include_in_spending",
-    )
-    .fetch_one(&mut *conn)
-    .await?;
+    let since = spending::history_from(&mut conn).await?;
     Ok(Json(json!({
         "year": year,
         "years": years,
@@ -252,7 +251,8 @@ pub async fn income_category(State(st): State<AppState>, ctx: Ctx, Path(id): Pat
     let rows: Vec<Value> = rows
         .iter()
         .filter_map(|r| {
-            let cents = *counted.get(&r.id)?;
+            // One you also filed here is listed, but adds nothing.
+            let cents = counted.get(&r.id).copied().or(r.also_category_ids.contains(&c.id).then_some(0))?;
             let mut v = serde_json::to_value(txn_json(r)).unwrap_or_default();
             v["in_category_cents"] = json!(cents);
             Some(v)
@@ -319,7 +319,7 @@ async fn invest_page(st: &AppState, ctx: &Ctx, q: &InvestQuery, hsa: bool) -> Re
         "accounts": accounts.iter().map(|a| {
             let p = all_group.per_account.get(&a.id);
             json!({ "id": a.id, "name": a.name(), "institution": a.institution, "type_label": a.type_label(),
-                    "value_cents": p.map(|p| p.end_value), "gain_cents": p.map(|p| p.gain), "return_rate": p.and_then(|p| p.return_rate),
+                    "value_cents": p.map(|p| p.end_value), "gain_cents": p.filter(|p| p.start < p.finish).map(|p| p.gain), "return_rate": p.and_then(|p| p.return_rate),
                     "cash_cents": cash.get(&a.id) })
         }).collect::<Vec<_>>(),
         "holdings": holdings.iter().map(holding_json).collect::<Vec<_>>(),
@@ -331,10 +331,10 @@ async fn invest_page(st: &AppState, ctx: &Ctx, q: &InvestQuery, hsa: bool) -> Re
         let invested: i64 = holdings.iter().filter(|h| h.security_type != "cash").map(|h| h.value_cents).sum();
         let jan1 = NaiveDate::from_ymd_opt(today.year(), 1, 1).unwrap_or(today);
         // Real deposits this year, whatever period the chart shows.
-        let moved = report::contributions(&mut conn, &ids).await?;
-        let ytd: Vec<i64> = moved.values().flatten().filter(|(d, _)| *d >= jan1 && *d <= today).map(|(_, c)| *c).collect();
+        let moved = report::moves(&mut conn, &ids).await?;
+        let ytd = || moved.values().flatten().filter(|m| m.date >= jan1 && m.date <= today);
         body["hsa"] = json!({ "total_cents": total, "invested_cents": invested, "cash_cents": total - invested, "year": today.year(),
-                              "deposits_ytd_cents": ytd.iter().filter(|c| **c > 0).sum::<i64>(), "withdrawals_ytd_cents": -ytd.iter().filter(|c| **c < 0).sum::<i64>() });
+                              "deposits_ytd_cents": ytd().filter(|m| m.cents > 0 && !m.refund).map(|m| m.cents).sum::<i64>(), "withdrawals_ytd_cents": -ytd().filter(|m| m.cents < 0 || m.refund).map(|m| m.cents).sum::<i64>() });
     }
     Ok(Json(body).into_response())
 }
@@ -482,6 +482,11 @@ pub async fn accounts(State(st): State<AppState>, ctx: Ctx) -> Res {
         v["typed_rate"] = json!(typed_json.get(&a.id));
         v
     };
+    let with_rate = |a: &Account| {
+        let mut v = account_json(a, now, ctx.tz);
+        v["typed_rate"] = json!(typed_json.get(&a.id));
+        v
+    };
     let groups: Vec<Value> = GROUP_ORDER
         .iter()
         .filter_map(|g| {
@@ -513,8 +518,8 @@ pub async fn accounts(State(st): State<AppState>, ctx: Ctx) -> Res {
     let last_sync = last_sync_success(&mut conn).await?;
     Ok(Json(json!({
         "groups": groups,
-        "hidden": all.iter().filter(|a| a.hidden && a.duplicate_of.is_none()).map(|a| account_json(a, now, ctx.tz)).collect::<Vec<_>>(),
-        "closed": all.iter().filter(|a| !a.hidden && a.closed_on.is_some()).map(|a| account_json(a, now, ctx.tz)).collect::<Vec<_>>(),
+        "hidden": all.iter().filter(|a| a.hidden && a.duplicate_of.is_none()).map(&with_rate).collect::<Vec<_>>(),
+        "closed": all.iter().filter(|a| !a.hidden && a.closed_on.is_some()).map(&with_rate).collect::<Vec<_>>(),
         // Second copies of an account (the same account through two sources), each with the copy that counts.
         "duplicates": all.iter().filter_map(|a| {
             let kept = all.iter().find(|k| Some(k.id) == a.duplicate_of)?;

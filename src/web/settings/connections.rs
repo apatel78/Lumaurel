@@ -181,7 +181,7 @@ pub async fn connections_page(State(st): State<AppState>, ctx: Ctx) -> Res {
     let accounts = Account::all(&mut conn).await?;
     let syncing = runner::syncing_connections(&mut conn).await?;
     let oldest_by_link: std::collections::HashMap<Uuid, chrono::NaiveDate> = sqlx::query_as::<_, (Uuid, chrono::NaiveDate)>(
-        "SELECT a.connection_id, min(t.posted_date) FROM transactions t JOIN accounts a ON a.id = t.account_id WHERE a.connection_id IS NOT NULL GROUP BY 1",
+        "SELECT a.connection_id, min(t.posted_date) FROM transactions t JOIN accounts a ON a.id = t.account_id WHERE a.connection_id IS NOT NULL AND t.merged_from IS NULL GROUP BY 1",
     )
     .fetch_all(&mut *conn)
     .await?
@@ -373,6 +373,27 @@ async fn connect_and_download(
     Ok(done?)
 }
 
+/// What connecting says once the first download has run, and whether it's an alert: the link can be
+/// saved while its download failed or never ran, and "0 accounts found" alone would hide that.
+fn connect_message(connected: &str, check: &str, r: &RunResult) -> (bool, String) {
+    let note = r.note.clone().unwrap_or_default();
+    let parts = match r.status.as_str() {
+        "error" => {
+            let mut parts = vec![format!("{connected}, but its accounts couldn't be downloaded")];
+            parts.extend(r.errors.iter().cloned());
+            parts.push(note);
+            parts.push("Press Sync now to try again".into());
+            return (true, crate::util::sentences(&parts));
+        }
+        "skipped" if r.sources.iter().any(|s| s.status == "busy") => {
+            return (true, crate::util::sentences(&[connected.to_string(), "Another sync is running, so nothing was downloaded yet. Press Sync now once it's done".into()]));
+        }
+        "skipped" => return (true, crate::util::sentences(&[format!("{connected}, but nothing was downloaded yet"), note])),
+        _ => vec![format!("{connected}. {} found. {check}", pluralize(r.accounts_seen, "account")), note],
+    };
+    (false, crate::util::sentences(&parts))
+}
+
 /// Claims a SimpleFIN setup token, then downloads history.
 pub async fn connect_simplefin(State(st): State<AppState>, ctx: Ctx, Form(f): Form<SetupTokenForm>) -> Res {
     let token = f.setup_token.unwrap_or_default().trim().to_string();
@@ -381,11 +402,8 @@ pub async fn connect_simplefin(State(st): State<AppState>, ctx: Ctx, Form(f): Fo
         Ok(r) => r,
         Err(e) => return Ok(ctx.redirect_alert("/settings/connections", &e)),
     };
-    let mut notice = format!("SimpleFIN connected. {} found. Check each institution below", pluralize(result.accounts_seen, "account"));
-    if let Some(n) = result.note {
-        notice = crate::util::sentences(&[notice, n]);
-    }
-    Ok(ctx.redirect_notice("/settings/connections", &notice))
+    let (alert, text) = connect_message("SimpleFIN connected", "Check each institution below", &result);
+    Ok(if alert { ctx.redirect_alert("/settings/connections", &text) } else { ctx.redirect_notice("/settings/connections", &text) })
 }
 
 pub async fn remove_connection(State(st): State<AppState>, ctx: Ctx, Path(id): Path<Uuid>) -> Res {
@@ -415,26 +433,38 @@ pub async fn backfill(State(st): State<AppState>, ctx: Ctx, Path(id): Path<Uuid>
     };
     if let Some(years) = f.years.as_deref().and_then(|y| y.parse::<i64>().ok()).filter(|_| is_plaid) {
         let years = years.clamp(1, PLAID_MAX_YEARS);
-        let mut conn = st.db.acquire().await?;
+        let mut conn = st.db.begin().await?;
         for &id in &ids {
             let key = backfill_key(id);
+            // A sync saving its progress right now goes first, so neither overwrites the other.
+            sqlx::query("SELECT 1 FROM app_settings WHERE key = $1 FOR UPDATE").bind(&key).execute(&mut *conn).await?;
             if let Some(mut b) = settings::get(&mut conn, &key).await?.and_then(|v| serde_json::from_value::<Backfill>(v).ok()) {
                 b.target_days = b.target_days.max(years * 365);
                 let b = policy::resume_to_a_year(&b, Utc::now()).unwrap_or(b);
                 settings::set(&mut conn, &key, &serde_json::to_value(&b).unwrap_or_default()).await?;
             }
         }
+        conn.commit().await?;
     }
+    let downloading: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM sync_runs WHERE status = 'running' AND trigger IN ('backfill', 'connect') AND started_at > now() - make_interval(mins => $1))",
+    )
+    .bind(policy::LOCK_STALE_MIN as i32)
+    .fetch_one(&st.db)
+    .await?;
     let result = runner(&st).run_detached(Trigger::Backfill, Some(ids)).await?;
-    let (alert, text) = backfill_message(&result);
+    let (alert, text) = backfill_message(&result, downloading);
     Ok(if alert { ctx.redirect_alert("/settings/connections", &text) } else { ctx.redirect_notice("/settings/connections", &text) })
 }
 
-/// What "Download now" says, and whether it's an alert.
-fn backfill_message(r: &RunResult) -> (bool, String) {
+/// What "Download now" says, and whether it's an alert. `downloading`: a history download was already going.
+fn backfill_message(r: &RunResult, downloading: bool) -> (bool, String) {
     let busy = r.sources.iter().any(|s| s.status == "busy");
     let note = r.note.clone().unwrap_or_default();
     match r.status.as_str() {
+        "skipped" if busy && !downloading => {
+            (false, "A sync is running right now, so older history comes after it. Press Download now once it's done, or leave it to the next daily sync".into())
+        }
         "skipped" if busy => (false, "History download is already running. It carries on by itself; check back in a minute".into()),
         "skipped" => (true, crate::util::sentences(&["History download didn't run".to_string(), note])),
         "error" | "partial" => {
@@ -477,16 +507,16 @@ pub async fn plaid_exchange(State(st): State<AppState>, ctx: Ctx, Json(b): Json<
         Ok(r) => r,
         Err(e) => return Ok(json_error(StatusCode::UNPROCESSABLE_ENTITY, &e)),
     };
-    let msg = format!("{institution} connected. {} found. Check it below", pluralize(result.accounts_seen, "account"));
-    Ok(with_flash(Json(json!({ "ok": true, "redirect": "/settings/connections" })).into_response(), &msg, ctx.secure))
+    let (alert, msg) = connect_message(&format!("{institution} connected"), "Check it below", &result);
+    Ok(with_flash_kind(Json(json!({ "ok": true, "redirect": "/settings/connections" })).into_response(), &msg, alert, ctx.secure))
 }
 
 pub async fn reconnected(State(st): State<AppState>, ctx: Ctx, Path(id): Path<Uuid>) -> Res {
     connections::mark_reconnected(&st.db, id).await?;
     // Fetch this link now, so accounts just added show up right away.
     let result = runner(&st).run_detached(Trigger::Connect, Some(vec![id])).await?;
-    let msg = format!("Updated. {} found. Check them below", pluralize(result.accounts_seen, "account"));
-    Ok(with_flash(Json(json!({ "ok": true, "redirect": "/settings/connections" })).into_response(), &msg, ctx.secure))
+    let (alert, msg) = connect_message("Updated", "Check them below", &result);
+    Ok(with_flash_kind(Json(json!({ "ok": true, "redirect": "/settings/connections" })).into_response(), &msg, alert, ctx.secure))
 }
 
 #[derive(Template)]

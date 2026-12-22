@@ -241,7 +241,7 @@ const sourcesNote = (dups: AccountFull[]) => {
 
 /** One account seen through two sources: the name each calls it, and which one counts. */
 function DuplicatePair({ x, run }: { x: AccountFull & { kept: AccountFull }; run: PageProps["run"] }) {
-  // The same order on every row, and nothing picked to start with: which copy counts is the app's call until you choose.
+  // The same order on every row; the copy that counts now is marked, and picking it changes nothing.
   const sides = [x.kept, x].sort((p, q) => p.source.localeCompare(q.source))
   const [choice, setChoice] = useState<string | null>(null)
   const save = async () => {
@@ -249,8 +249,7 @@ function DuplicatePair({ x, run }: { x: AccountFull & { kept: AccountFull }; run
     if (!pick) return
     const ok = await confirmDialog(`Make ${pick.source} the main copy of ${x.kept.name}?\n\nTransactions from both stay combined.`, { confirm: "Save", danger: false })
     if (!ok) return setChoice(null)
-    if (pick.id === x.kept.id) setChoice(null)
-    else if (await run(api.useThisCopy(x.id))) setChoice(null)
+    if (await run(api.useThisCopy(x.id))) setChoice(null)
   }
   return (
     <li className="rec dup-row">
@@ -259,12 +258,13 @@ function DuplicatePair({ x, run }: { x: AccountFull & { kept: AccountFull }; run
           <div key={a.id}>
             <span className="dup-src">{a.source}</span>
             <span className="t">{a.name}</span>
+            {a.id === x.kept.id && <span className="pending-tag">Main copy</span>}
           </div>
         ))}
       </div>
       <div className="seg dup-seg" role="group" aria-label={`Main copy of ${x.kept.name}`}>
         {sides.map((a) => (
-          <button key={a.id} type="button" aria-pressed={choice === a.id} onClick={() => setChoice(choice === a.id ? null : a.id)}>
+          <button key={a.id} type="button" aria-pressed={(choice ?? x.kept.id) === a.id} onClick={() => setChoice(choice === a.id || a.id === x.kept.id ? null : a.id)}>
             {a.source}
           </button>
         ))}
@@ -498,7 +498,7 @@ function LoanTermsCard({ id, balance, terms, run }: { id: string; balance: numbe
   return (
     <FoldCard id="ac-payoff" title="Payoff">
       <p className="muted" style={{ margin: 0 }}>
-        {!line ? "Add the interest rate to see when it's paid off" : line.startsWith("paid") ? `At this pace it's ${line}` : "At this pace " + line}
+        {!line ? (terms.rate_bps == null ? "Add the interest rate to see when it's paid off" : "Add the monthly payment to see when it's paid off") : line.startsWith("paid") ? `At this pace it's ${line}` : "At this pace " + line}
       </p>
       <form
         className="inline-form link-form"
@@ -579,6 +579,16 @@ function ApyCard({ id, apy, run }: { id: string; apy: Apy | null; run: PageProps
 }
 
 const RANGE_KEY = "lumaurel-balance-range"
+/** The dates of the custom range, kept with it. */
+function savedDates(): { from: string; to: string } {
+  try {
+    const v = JSON.parse(localStorage.getItem(`${RANGE_KEY}-custom`) ?? "null")
+    if (typeof v?.from === "string" && typeof v?.to === "string") return { from: v.from, to: v.to }
+  } catch {
+    // Start over.
+  }
+  return { from: "", to: "" }
+}
 const RANGES = [
   ["1m", "1M"],
   ["3m", "3M"],
@@ -785,7 +795,7 @@ function PastBalances({ d, run }: { d: One; run: PageProps["run"] }) {
                 <button
                   className="btn-ghost bad"
                   aria-label={`Delete the balance on ${longDate(day)}`}
-                  onClick={async () => (await confirmDialog(`Delete the ${money(cents)} balance on ${longDate(day)}?`, { confirm: "Delete" })) && run(api.deleteBalance(id, day))}
+                  onClick={async () => (await confirmDialog(`Delete the ${money(cents)} balance from ${within(longDate(day))}?`, { confirm: "Delete" })) && run(api.deleteBalance(id, day))}
                 >
                   Delete
                 </button>
@@ -807,7 +817,11 @@ export function AccountPage({ id, o, version, run }: PageProps & { id: string })
   const [openId, setOpenId] = useState<string | null>(null)
   const { isShut, toggle } = useCollapsed()
   const [range, setRange] = useState<RangeKey>(() => (RANGES.some(([k]) => k === localStorage.getItem(RANGE_KEY)) ? (localStorage.getItem(RANGE_KEY) as RangeKey) : "1y"))
-  const [custom, setCustom] = useState({ from: "", to: "" })
+  const [custom, setDates] = useState(savedDates)
+  const setCustom = (v: { from: string; to: string }) => {
+    setDates(v)
+    localStorage.setItem(`${RANGE_KEY}-custom`, JSON.stringify(v))
+  }
   // The month the Change card, the Transactions card and the list at the bottom show; undefined is this month.
   const [month, setMonth] = useState<string | undefined>(undefined)
   const { d, trouble, waiting } = useLoad<One>(() => api.account(id, month), [id, version, month])

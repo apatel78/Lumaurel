@@ -6,7 +6,7 @@
   font: 14px/1.5 Inter, -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
 }
 :root[data-theme="light"] .confirm-dialog {
-  --cd-bg: #ffffff; --cd-line: #e3e5ea; --cd-text: #15171c; --cd-muted: #2f333b; --cd-hover: #f0f1f4; --cd-bad: #dc2626; --cd-bad-bg: rgba(220, 38, 38, .08);
+  --cd-bg: #ffffff; --cd-line: #e3e5ea; --cd-text: #15171c; --cd-muted: #2f333b; --cd-hover: #f0f1f4; --cd-bad: #b91c1c; --cd-bad-bg: rgba(220, 38, 38, .08);
   box-shadow: 0 16px 48px rgba(15, 23, 42, .18);
 }
 .confirm-dialog:focus { outline: none; }

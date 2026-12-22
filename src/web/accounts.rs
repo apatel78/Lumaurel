@@ -136,18 +136,22 @@ pub async fn update(State(st): State<AppState>, ctx: Ctx, Path(id): Path<Uuid>, 
     // Left out: not changed (an account page opened a while ago sends only what you changed on it).
     let hidden = f.hidden.as_deref().map_or(a.hidden, |v| v == "1");
     if a.duplicate_of.is_some() && !hidden {
-        return Ok(ctx.redirect_alert(&to, "This is a second copy of another account, so it stays hidden to avoid counting it twice. Use \"Count this copy instead\" or \"Not a duplicate\" on the Accounts page"));
+        return Ok(ctx.redirect_alert(&to, "This is a second copy of another account, so it stays hidden to avoid counting it twice. Use \"Not a duplicate\" on the Accounts page to count both"));
     }
     keep_shown_balance(&mut conn, id, &t).await?;
     sqlx::query(
-        "UPDATE accounts SET display_name = $2, account_type = $3, type_locked = type_locked OR $3 <> account_type, hidden = $4, include_in_spending = $5
+        "UPDATE accounts SET display_name = $2, account_type = $3, type_locked = type_locked OR $3 <> account_type, hidden = $4,
+           -- Turned into a day-to-day account (or back), it takes that type's default, unless you chose here.
+           include_in_spending = CASE WHEN $5::boolean IS NOT NULL AND $5 <> include_in_spending THEN $5
+             WHEN (account_type = ANY($6)) <> ($3 = ANY($6)) THEN NOT ($3 = ANY($6)) ELSE coalesce($5, include_in_spending) END
          WHERE id = $1",
     )
     .bind(id)
     .bind(display)
     .bind(&t)
     .bind(hidden)
-    .bind(f.include_in_spending.as_deref().map_or(a.include_in_spending, |v| v == "1"))
+    .bind(f.include_in_spending.as_deref().map(|v| v == "1"))
+    .bind(&NOT_SPENDING[..])
     .execute(&mut *conn)
     .await?;
     Ok(ctx.redirect_notice(&to, "Saved"))
@@ -234,7 +238,7 @@ pub async fn show(State(st): State<AppState>, ctx: Ctx, Path(id): Path<Uuid>) ->
     let dup: Option<Option<Uuid>> = sqlx::query_scalar("SELECT duplicate_of FROM accounts WHERE id = $1").bind(id).fetch_optional(&mut *conn).await?;
     match dup {
         None => Ok(ctx.redirect_alert("/accounts", "That account no longer exists")),
-        Some(Some(_)) => Ok(ctx.redirect_alert("/accounts", "This is a second copy of another account, so it stays hidden. Use \"Count this copy instead\" or \"Not a duplicate\".")),
+        Some(Some(_)) => Ok(ctx.redirect_alert("/accounts", "This is a second copy of another account, so it stays hidden. Use \"Not a duplicate\" to count both")),
         Some(None) => {
             sqlx::query("UPDATE accounts SET hidden = false WHERE id = $1").bind(id).execute(&mut *conn).await?;
             Ok(ctx.redirect_notice("/accounts", "Account shown; it counts in totals again"))
@@ -305,6 +309,7 @@ pub async fn balances(State(st): State<AppState>, ctx: Ctx, Path(id): Path<Uuid>
         sqlx::query("DELETE FROM balance_snapshots WHERE account_id = $1 AND as_of_date = $2").bind(id).bind(was).execute(&mut *tx).await?;
     }
     record_balance(&mut tx, id, &a.account_type, cents, date).await?;
+    super::by_hand::rework_balances(&mut tx, id).await?;
     tx.commit().await?;
     Ok(ctx.redirect_notice(&to, "Balance saved"))
 }
@@ -313,12 +318,15 @@ pub async fn balances(State(st): State<AppState>, ctx: Ctx, Path(id): Path<Uuid>
 pub async fn delete_balance(State(st): State<AppState>, ctx: Ctx, Path(id): Path<Uuid>, Form(f): Form<BalanceForm>) -> Res {
     let to = format!("/accounts/{id}");
     let Some(date) = f.date.as_deref().and_then(parse_iso_date) else { return Ok(ctx.redirect_alert(&to, "Pick a date")) };
+    let mut tx = st.db.begin().await?;
     let n = sqlx::query("DELETE FROM balance_snapshots b USING accounts a WHERE b.account_id = $1 AND b.as_of_date = $2 AND a.id = b.account_id AND a.is_manual")
         .bind(id)
         .bind(date)
-        .execute(&st.db)
+        .execute(&mut *tx)
         .await?
         .rows_affected();
+    super::by_hand::rework_balances(&mut tx, id).await?;
+    tx.commit().await?;
     Ok(if n == 0 { ctx.redirect_alert(&to, "That balance is already gone") } else { ctx.redirect_notice(&to, "Balance deleted") })
 }
 
@@ -395,14 +403,14 @@ pub async fn set_apy(State(st): State<AppState>, ctx: Ctx, Path(id): Path<Uuid>,
     if bps.is_some_and(|b| b > 2_500) && !st_is_loan(&st.db, id).await? {
         return Ok(ctx.redirect_alert(&to, "Enter the APY as a percentage, like 3.8"));
     }
-    let n = sqlx::query("UPDATE accounts SET interest_rate_bps = $2 WHERE id = $1 AND account_type IN ('hysa', 'loan')")
+    let n = sqlx::query("UPDATE accounts SET interest_rate_bps = $2 WHERE id = $1 AND account_type <> 'credit_card'")
         .bind(id)
         .bind(bps)
         .execute(&st.db)
         .await?
         .rows_affected();
     if n == 0 {
-        return Ok(ctx.redirect_alert(&to, "Only high-yield savings accounts and loans have a rate"));
+        return Ok(ctx.redirect_alert(&to, "Cards don't earn interest, so there's no rate to set"));
     }
     Ok(ctx.redirect_notice(&to, if bps.is_some() { "Rate saved" } else { "Rate cleared" }))
 }

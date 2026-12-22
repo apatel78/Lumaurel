@@ -68,15 +68,18 @@ export function AreaChart({ points, label }: { points: Point[]; label: string })
     const line = points.map((p, i) => `${i ? "L" : "M"}${x(i).toFixed(1)},${y(p[1]).toFixed(1)}`).join("")
     const area = `${line}L${x(points.length - 1).toFixed(1)},${H - PAD.b}L${PAD.l},${H - PAD.b}Z`
     // Month (or week, for short ranges) labels where the period starts.
-    const marks: { day: number; text: string }[] = []
+    const marks: { day: number; year: number; text: string }[] = []
     const d = parseDate(points[0][0])
     for (let day = from; day <= from + days; day++, d.setDate(d.getDate() + 1)) {
       if (days > 70 ? d.getDate() === 1 : d.getDay() === 1) {
-        marks.push({ day, text: days > 70 ? d.toLocaleDateString("en-US", { month: "short" }) : d.toLocaleDateString("en-US", { month: "short", day: "numeric" }) })
+        marks.push({ day, year: d.getFullYear(), text: days > 70 ? d.toLocaleDateString("en-US", { month: "short" }) : d.toLocaleDateString("en-US", { month: "short", day: "numeric" }) })
       }
     }
     const every = Math.ceil(marks.length / Math.max(3, Math.min(12, Math.floor(W / 55))))
-    return { ticks, labels: tickLabels(ticks), at, x, y, line, area, marks: marks.filter((_, k) => k % every === 0) }
+    const shown = marks.filter((_, k) => k % every === 0)
+    // Over a year, the same months come round again: the first of each year says which one ("Feb ’25").
+    const named = shown.map((m, k) => (days > 370 && m.year !== shown[k - 1]?.year ? { ...m, text: `${m.text} ’${String(m.year).slice(2)}` } : m))
+    return { ticks, labels: tickLabels(ticks), at, x, y, line, area, marks: named }
   }, [points, W])
 
   if (!g) return <div className="empty">Not enough history yet</div>

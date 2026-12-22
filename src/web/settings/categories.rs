@@ -172,6 +172,7 @@ pub async fn delete_category(State(st): State<AppState>, ctx: Ctx, Path(id): Pat
         ));
     }
     let moved = sqlx::query("UPDATE transactions SET category_id = NULL, category_locked = false WHERE category_id = $1").bind(id).execute(&mut *tx).await?.rows_affected();
+    sqlx::query("UPDATE transactions SET also_category_ids = array_remove(also_category_ids, $1) WHERE $1 = ANY(also_category_ids)").bind(id).execute(&mut *tx).await?;
     let payers: Vec<String> = sqlx::query_scalar("SELECT name FROM income_sources WHERE category_id = $1 AND status = 'confirmed' ORDER BY name").bind(id).fetch_all(&mut *tx).await?;
     sqlx::query("DELETE FROM categories WHERE id = $1").bind(id).execute(&mut *tx).await?;
     classifier::classify_range(&mut tx, None, None).await?;

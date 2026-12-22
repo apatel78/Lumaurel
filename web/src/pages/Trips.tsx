@@ -199,6 +199,7 @@ function TxnTable({ rows, cats, inTrip, action, selectable, selected, onToggle, 
         {rows.map((t) => (
           <tr
             key={t.id}
+            className={t.pending ? "is-pending" : undefined}
             onClick={(e) => {
               if (!(e.target as Element).closest("a, button, input, select")) onOpen(t.id)
             }}
@@ -268,7 +269,7 @@ export function TripPage({ id, o, version, run }: PageProps & { id: number }) {
       <header className="head">
         <div className="head-left">
           <a href="#/trips" className="muted" data-back>
-            ← Trips
+            ←
           </a>
           <h1>{t.name}</h1>
         </div>
@@ -330,12 +331,12 @@ export function TripPage({ id, o, version, run }: PageProps & { id: number }) {
           <span className="label">Where it went</span>
           <CategoryBar parts={parts} cats={o.categories} />
           <ul className="legend" style={{ display: "flex", flexWrap: "wrap", gap: "4px 16px" }}>
-            {parts.map((p) => {
+            {d.by_category.filter((p) => p.spent_cents !== 0).map((p) => {
               const c = o.categories.find((x) => x.id === p.category_id)
               return (
                 <li key={String(p.category_id)}>
                   <span className="sw" style={{ background: categoryColor(c) }} />
-                  {c?.name ?? "Uncategorized"} <span className="num muted">{dollars(p.spent_cents)}</span>
+                  {c?.name ?? "Uncategorized"} <span className="num muted">{p.spent_cents < 0 ? signed(p.spent_cents, dollars) : dollars(p.spent_cents)}</span>
                 </li>
               )
             })}

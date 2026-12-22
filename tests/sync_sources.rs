@@ -805,6 +805,9 @@ async fn download_now_while_it_runs_says_so_and_failures_are_alerts(db: PgPool) 
     a.hold(sf).await;
     let r = a.post_api(&format!("/settings/connections/{sf}/backfill"), &[]).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert!(r.json()["message"].as_str().unwrap().starts_with("A sync is running right now"), "a routine sync isn't a history download: {}", r.body);
+    sqlx::query("INSERT INTO sync_runs (trigger, status, started_at) VALUES ('backfill', 'running', now())").execute(&a.state.db).await.unwrap();
+    let r = a.post_api(&format!("/settings/connections/{sf}/backfill"), &[]).await;
     assert!(r.json()["message"].as_str().unwrap().starts_with("History download is already running"), "{}", r.body);
     a.let_go().await;
     a.banks.sf.fail(Some(500));
@@ -983,4 +986,52 @@ async fn history_plaid_was_still_preparing_is_asked_for_again(db: PgPool) {
     let oldest: NaiveDate = a.scalar("SELECT min(posted_date) FROM transactions").await;
     assert!(oldest < a.state.cfg.today() - Days::days(360), "the whole year arrives once it's ready, got {oldest}");
     assert_eq!(a.scalar::<i64>("SELECT count(*) FROM holding_snapshots").await, 1);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn two_years_asked_for_during_a_sync_are_not_forgotten(db: PgPool) {
+    let a = app(db).await;
+    let chase = a.plaid("Chase").await;
+    a.runner().run(Trigger::Cron).await.unwrap();
+    // A routine sync is waiting on the bank when "Load 2 years" is pressed.
+    a.banks.plaid.hang_from.store(a.banks.plaid.fetches() + 1, Ordering::SeqCst);
+    let going = tokio::spawn({
+        let r = a.runner();
+        async move { r.run(Trigger::Cron).await }
+    });
+    until("Plaid to be asked", async || a.banks.plaid.hanging.load(Ordering::SeqCst)).await;
+    let r = a.post_api(&format!("/settings/connections/{chase}/backfill"), &[("scope", "plaid"), ("years", "2")]).await;
+    assert!(r.body.contains("A sync is running right now"), "{}", r.body);
+    a.banks.plaid.release.store(true, Ordering::SeqCst);
+    going.await.unwrap().unwrap();
+    assert_eq!(a.backfill(chase).await["targetDays"], 730, "the sync's own save kept it");
+    a.runner().run(Trigger::Cron).await.unwrap();
+    let oldest: NaiveDate = a.scalar("SELECT min(posted_date) FROM transactions").await;
+    assert!(oldest < a.banks.today - Days::days(600), "and the older year is loaded: {oldest}");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_failed_first_download_is_said_in_red_and_can_be_retried_at_once(db: PgPool) {
+    let a = app(db).await;
+    *a.banks.refuse.lock().unwrap() = vec![("/accounts/get", "INTERNAL_SERVER_ERROR")];
+    let req = a.post("/settings/connections/plaid_exchange").header(header::CONTENT_TYPE, "application/json").body(Body::from(json!({ "public_token": "Ally", "institution": "Ally" }).to_string())).unwrap();
+    let r = a.router.clone().oneshot(req).await.unwrap();
+    assert_eq!(r.status(), StatusCode::OK, "the link itself is saved");
+    let flash: Vec<&str> = r.headers().get_all(header::SET_COOKIE).iter().map(|v| v.to_str().unwrap()).collect();
+    assert!(flash.iter().any(|c| c.starts_with("lumaurel_flash=a%3AAlly%20connected%2C%20but%20its%20accounts%20couldn")), "says so in red: {flash:?}");
+    // Nothing came, so Sync now isn't told it's up to date.
+    a.banks.refuse.lock().unwrap().clear();
+    let r = a.send(a.sync_request()).await;
+    assert_eq!(r.json()["status"], "ok", "{}", r.body);
+    assert_eq!(a.scalar::<i64>("SELECT count(*) FROM accounts").await, 2);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn connecting_simplefin_twice_at_once_makes_one_connection(db: PgPool) {
+    let a = app(db).await;
+    let token = fake_simplefin::setup_token();
+    let one = lumaurel::sync::connections::connect_simplefin(&a.state.db, &a.state.cfg, a.banks.as_ref(), &token);
+    let two = lumaurel::sync::connections::connect_simplefin(&a.state.db, &a.state.cfg, a.banks.as_ref(), &token);
+    let (one, two) = tokio::join!(one, two);
+    assert_eq!(one.unwrap(), two.unwrap());
 }

@@ -137,6 +137,11 @@ pub async fn merchants(db: &mut PgConnection, category_id: i64, month: NaiveDate
         .collect())
 }
 
+/// The first day there's anything on record in the accounts that count.
+pub async fn history_from(db: &mut PgConnection) -> sqlx::Result<Option<NaiveDate>> {
+    sqlx::query_scalar("SELECT min(t.posted_date) FROM transactions t JOIN accounts a ON a.id = t.account_id WHERE NOT a.hidden AND a.include_in_spending").fetch_one(db).await
+}
+
 /// The calendar years with spending in them, newest first.
 pub async fn years(db: &mut PgConnection) -> sqlx::Result<Vec<i32>> {
     sqlx::query_scalar(&format!("SELECT DISTINCT extract(year FROM posted_date)::int FROM ({LINES}) l ORDER BY 1 DESC"))
