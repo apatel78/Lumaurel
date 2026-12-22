@@ -109,6 +109,20 @@ const TYPE_LABEL: Record<string, string> = {
   option: "Options",
 }
 export const securityTypeLabel = (t: string) => TYPE_LABEL[t] ?? t.replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase())
+/** One holding's type, in the singular ("Stock", "ETF"); the plural labels above are for groups. */
+const TYPE_ONE: Record<string, string> = {
+  mutual_fund: "Mutual fund",
+  etf: "ETF",
+  stock: "Stock",
+  equity: "Stock",
+  crypto: "Crypto",
+  cryptocurrency: "Crypto",
+  bond: "Bond",
+  fixed_income: "Bond",
+  cash: "Cash",
+  option: "Option",
+}
+export const securityTypeOne = (t: string) => TYPE_ONE[t] ?? t.replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase())
 export const ALLOCATION_COLORS = ["#00a888", "#d28e05", "#e24d8b", "#0aac23", "#9887ef", "#338ced", "#e76624"]
 
 export const CADENCE_LABEL: Record<string, string> = {

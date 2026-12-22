@@ -64,6 +64,20 @@ static RETIREMENT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\A(401a|401k|403b|457b|ira|roth|roth 401k|sep ira|simple ira|sarsep|keogh|pension|retirement|tsp|thrift savings plan|lif|lira|rrsp|rrif|tfsa|529)\z").unwrap()
 });
 
+/// Says why Plaid sent no `what` ("holdings", "investment activity") for an investing login, instead of staying quiet:
+/// with no holdings from Plaid, another source's copy of the account (which may lack cost basis) is the one that is kept.
+fn investments_note(institution: &str, what: &str, code: Option<&str>) -> Message {
+    let message = match code {
+        Some("ADDITIONAL_CONSENT_REQUIRED") => format!(
+            "{institution}: Plaid needs your permission to share {what}. On Settings → Connections press Add more accounts next to it and approve investments ({})",
+            "ADDITIONAL_CONSENT_REQUIRED"
+        ),
+        Some(code) => format!("{institution}: Plaid isn't providing {what} for this login ({code})"),
+        None => format!("{institution}: Plaid sent no {what} for this login"),
+    };
+    Message { code: "plaid.no_investments".into(), message, institution: Some(institution.to_string()), account_source_id: None }
+}
+
 pub fn base_url(cfg: &Config) -> &'static str {
     if cfg.plaid_env == "production" { "https://production.plaid.com" } else { "https://sandbox.plaid.com" }
 }
@@ -363,7 +377,9 @@ impl Plaid {
             match r {
                 Ok(()) => {}
                 // Not ready yet, or not offered for this login: holdings and balances still sync.
-                Err(PostError::Api(e)) if e.code == "PRODUCT_NOT_READY" || SKIP_CODES.contains(&e.code.as_str()) => {}
+                Err(PostError::Api(e)) if e.code == "PRODUCT_NOT_READY" || SKIP_CODES.contains(&e.code.as_str()) => {
+                    messages.push(investments_note(&self.item.institution, "investment activity", Some(&e.code)))
+                }
                 Err(e) => return Err(e),
             }
         }
@@ -372,8 +388,11 @@ impl Plaid {
                 Ok(h) => {
                     holdings = h["holdings"].as_array().cloned().unwrap_or_default();
                     securities.extend(h["securities"].as_array().cloned().unwrap_or_default());
+                    if holdings.is_empty() {
+                        messages.push(investments_note(&self.item.institution, "holdings", None));
+                    }
                 }
-                Err(PostError::Api(e)) if SKIP_CODES.contains(&e.code.as_str()) => {}
+                Err(PostError::Api(e)) if SKIP_CODES.contains(&e.code.as_str()) => messages.push(investments_note(&self.item.institution, "holdings", Some(&e.code))),
                 Err(e) => return Err(e),
             }
         }
@@ -423,6 +442,15 @@ impl Provider for Plaid {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn says_why_there_are_no_holdings() {
+        let consent = investments_note("Fidelity", "holdings", Some("ADDITIONAL_CONSENT_REQUIRED"));
+        assert!(consent.message.contains("Fidelity") && consent.message.contains("permission") && consent.message.contains("Add more accounts"), "{}", consent.message);
+        assert!(investments_note("Fidelity", "holdings", Some("PRODUCT_NOT_ENABLED")).message.contains("PRODUCT_NOT_ENABLED"));
+        assert!(investments_note("Fidelity", "holdings", None).message.contains("sent no holdings"));
+        assert!(!consent.code.starts_with("error"), "a heads-up, not a failure");
+    }
 
     #[test]
     fn maps_plaid_types_and_flips_signs() {

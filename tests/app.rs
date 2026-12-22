@@ -2846,3 +2846,20 @@ async fn an_account_page_follows_the_month_you_pick(db: PgPool) {
     let future = a.get_api(&format!("/api/v1/accounts/{acct}?month=2099-01")).await;
     assert_eq!(future["month"]["current"], true);
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_later_successful_download_clears_an_old_could_not_reach_error(db: PgPool) {
+    let a = signed_in_with_bank(db).await;
+    sqlx::query(r#"UPDATE connections SET last_messages = '[{"code":"error.network","message":"Could not reach SimpleFIN: timed out"},{"code":"warn.other","message":"Something to keep"}]'::jsonb"#)
+        .execute(&a.state.db)
+        .await
+        .unwrap();
+    let page = a.get("/settings/connections").await.body;
+    assert!(page.contains("Could not reach SimpleFIN: timed out"));
+    let fake = Arc::new(FakeSimpleFin::new(a.state.cfg.today(), 120, a.state.cfg.tz));
+    let r = Runner::new(a.state.db.clone(), a.state.cfg.clone(), fake).run(Trigger::Backfill).await.unwrap();
+    assert_ne!(r.status, "error", "{r:?}");
+    let page = a.get("/settings/connections").await.body;
+    assert!(!page.contains("Could not reach SimpleFIN: timed out"), "the old error is gone once the provider answered");
+    assert!(page.contains("Something to keep"), "other notes stay");
+}

@@ -7,45 +7,8 @@ import { CategoryPill } from "../components/Transactions"
 import { RowPanel } from "../components/TxnPanel"
 import { Holdings, payoffLine } from "./Investments"
 import { confirmDialog } from "../confirm"
+import { FoldHead, useCollapsed } from "../components/Fold"
 import type { PageProps } from "./types"
-
-const COLLAPSED_KEY = "lumaurel-accounts-collapsed"
-function loadCollapsed(): string[] {
-  try {
-    const v = JSON.parse(localStorage.getItem(COLLAPSED_KEY) || "[]")
-    return Array.isArray(v) ? v : []
-  } catch {
-    return []
-  }
-}
-/** Which cards are folded away, remembered on this device. */
-function useCollapsed() {
-  const [shut, setShut] = useState<string[]>(loadCollapsed)
-  const toggle = (key: string) =>
-    setShut((s) => {
-      const next = s.includes(key) ? s.filter((k) => k !== key) : [...s, key]
-      localStorage.setItem(COLLAPSED_KEY, JSON.stringify(next))
-      return next
-    })
-  return { isShut: (key: string) => shut.includes(key), toggle }
-}
-
-/** A card title that folds the card away: click it, or the chevron on the right. */
-function FoldHead({ title, shut, onToggle, children }: { title: string; shut: boolean; onToggle: () => void; children?: ReactNode }) {
-  return (
-    <div className="card-head fold-head">
-      <button type="button" className={`fold-chev${shut ? " shut" : ""}`} aria-label={`${shut ? "Expand" : "Collapse"} ${title}`} aria-expanded={!shut} onClick={onToggle}>
-        <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-          <path d="M3 5.25 7 9l4-3.75" />
-        </svg>
-      </button>
-      <button type="button" className="fold-title" aria-expanded={!shut} onClick={onToggle}>
-        <h2>{title}</h2>
-      </button>
-      {children}
-    </div>
-  )
-}
 
 /** Cards in side-by-side columns whose tops line up. Each goes to the shortest column, in order. */
 function Columns({ items }: { items: { key: string; weight: number; node: ReactNode }[] }) {
@@ -665,7 +628,7 @@ export function AccountPage({ id, o, version, run }: PageProps & { id: string })
         <Stat label={a.group === "credit" || a.group === "loans" ? "Owed" : "Balance"} value={shownBalance == null ? "—" : money(shownBalance)} sub={d.month.current ? (a.balance_date ? `updated ${longDate(a.balance_date)}` : "no balance yet") : shownBalance == null ? `No balance for ${monthName}` : `End of ${monthName}`} />
         <Stat label="Change" value={change == null ? "—" : signed(change, dollars)} tone={change == null || change === 0 ? undefined : change > 0 !== owed ? "good" : "bad"} sub={change == null ? `No balances in ${monthName}` : d.month.current ? `So far in ${monthName}` : `In ${monthName}`} />
         <Stat label="Transactions" value={d.month_count.toLocaleString()} sub={d.month.current ? `So far in ${monthName}` : `In ${monthName}`} />
-        <Stat label="Source" value={a.is_manual ? "Manual" : "Synced"} sub={a.is_manual ? "You enter balances" : `Last sync ${d.last_sync_label}${a.stale ? " · no new data in 3+ days" : ""}`} />
+        <Stat label="Source" value={a.is_manual ? "Manual" : "Synced"} sub={a.is_manual ? "You enter balances" : `${d.last_sync_label}${a.stale ? " · no new data in 3+ days" : ""}`} />
       </div>
       <div className="row">
         <section className="card" style={{ flex: "2 1 520px" }}>
@@ -787,7 +750,7 @@ export function AccountPage({ id, o, version, run }: PageProps & { id: string })
       </div>
       {a.account_type === "hysa" && <ApyCard key={`${a.id}-${d.apy?.percent}-${d.apy?.source}`} id={a.id} apy={d.apy ?? null} run={run} />}
       {d.loan && <LoanTermsCard key={`${a.id}-${d.loan.rate_bps}-${d.loan.payment_cents}`} id={a.id} balance={a.balance_cents} terms={d.loan} run={run} />}
-      {!!d.holdings?.length && <Holdings d={{ holdings: d.holdings }} period={false} />}
+      {!!d.holdings?.length && <Holdings d={{ holdings: d.holdings }} period={false} scope="account" />}
       <section className="tx-card">
         <div className="tx-head">
           <FoldHead title={`${monthName} Transactions`} shut={isShut("account-recent")} onToggle={() => toggle("account-recent")}>

@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react"
 import { api, type InvestPage, type LoanTerms, type LoansPage } from "../api"
-import { ALLOCATION_COLORS, cap, costBasis, payoff, dollars, longDate, money, pct, percents, securityTypeLabel, signed, price, shares } from "../format"
+import { ALLOCATION_COLORS, cap, costBasis, payoff, dollars, longDate, money, pct, percents, securityTypeLabel, securityTypeOne, signed, price, shares } from "../format"
 import { AreaChart } from "../components/Charts"
 import { Failed, Loading, MonthBars, PageHead, PERIODS, Stat } from "../components/Bits"
+import { FoldHead, useCollapsed } from "../components/Fold"
 import type { PageProps } from "./types"
 
 function Tabs({ page }: { page: string }) {
@@ -37,25 +38,83 @@ function PeriodPicker({ value, onChange }: { value: string; onChange: (p: string
 const unitPrice = (h: { price_cents: number | null; value_cents: number; quantity: string }) =>
   h.price_cents ?? (Number(h.quantity) > 0 ? Math.round(h.value_cents / Number(h.quantity)) : null)
 
-export function Holdings({ d, period = true }: { d: Pick<InvestPage, "holdings" | "without_holdings">; period?: boolean }) {
+type HoldingRow = InvestPage["holdings"][number]
+type SortKey = "holding" | "type" | "shares" | "price" | "avg" | "cost" | "share" | "value" | "gain" | "gainpct" | "period"
+
+/** What one share cost on average, when the cost and the share count are both known. */
+const avgCost = (h: HoldingRow) => (h.cost_basis_cents != null && Number(h.quantity) > 0 ? Math.round(h.cost_basis_cents / Number(h.quantity)) : null)
+/** Total gain or loss as a percent of what was paid. */
+const gainPct = (h: HoldingRow) => (h.gain_cents != null && h.cost_basis_cents ? (h.gain_cents / h.cost_basis_cents) * 100 : null)
+
+/** What each column sorts by; a missing number (shown as a dash) always goes last. */
+const sortValue = (key: SortKey, total: number): ((h: HoldingRow) => string | number | null) => {
+  switch (key) {
+    case "holding": return (h) => (h.symbol || h.name).toLowerCase()
+    case "type": return (h) => securityTypeOne(h.type).toLowerCase()
+    case "shares": return (h) => Number(h.quantity)
+    case "price": return (h) => unitPrice(h)
+    case "avg": return avgCost
+    case "cost": return (h) => h.cost_basis_cents
+    case "share": return (h) => h.value_cents / total
+    case "value": return (h) => h.value_cents
+    case "gain": return (h) => h.gain_cents
+    case "gainpct": return gainPct
+    case "period": return (h) => h.period_change_cents
+  }
+}
+
+/** A column heading that sorts the table: click to sort, click again to flip. */
+function SortTh({ k, label, right, hint, sort, onSort }: { k: SortKey; label: string; right?: boolean; hint?: string; sort: { key: SortKey; dir: 1 | -1 } | null; onSort: (k: SortKey) => void }) {
+  const on = sort?.key === k
+  return (
+    <th className={right ? "r" : undefined} aria-sort={on ? (sort!.dir === 1 ? "ascending" : "descending") : "none"} title={hint}>
+      <button type="button" className="sort-btn" onClick={() => onSort(k)}>
+        {label}
+        <span className="sort-arrow" aria-hidden="true">{on ? (sort!.dir === 1 ? "▲" : "▼") : ""}</span>
+      </button>
+    </th>
+  )
+}
+
+const tone = (v: number | null) => (v == null ? "muted" : v >= 0 ? "good" : "bad")
+
+/** `scope` "account" is one account's page: no account names under each holding, and shares are of that account. */
+export function Holdings({ d, period = true, scope = "all" }: { d: Pick<InvestPage, "holdings" | "without_holdings"> & { selected?: string | null }; period?: boolean; scope?: "all" | "account" }) {
   const total = d.holdings.reduce((s, h) => s + h.value_cents, 0) || 1
   const byType = new Map<string, number>()
   for (const h of d.holdings) byType.set(h.type, (byType.get(h.type) ?? 0) + h.value_cents)
   const types = [...byType.entries()].sort((a, b) => b[1] - a[1])
   const slices = percents(types.map(([, v]) => v / total))
+  const { isShut, toggle } = useCollapsed()
+  const shut = isShut("holdings")
+  const oneAccount = scope === "account" || !!d.selected
+  const [sort, setSort] = useState<{ key: SortKey; dir: 1 | -1 } | null>(null)
+  // Words start A to Z, numbers biggest first; the same column again flips it.
+  const onSort = (key: SortKey) => setSort((s) => (s?.key === key ? { key, dir: (s.dir * -1) as 1 | -1 } : { key, dir: key === "holding" || key === "type" ? 1 : -1 }))
+  const rows = !sort
+    ? d.holdings
+    : [...d.holdings].sort((a, b) => {
+        const get = sortValue(sort.key, total)
+        const x = get(a)
+        const y = get(b)
+        if (x == null || y == null) return x == null ? (y == null ? 0 : 1) : -1
+        return (x < y ? -1 : x > y ? 1 : 0) * sort.dir
+      })
   return (
     <section className="tx-card">
       <div className="tx-head">
-        <h2>Holdings</h2>
-        <div className="alloc" style={{ width: 320, maxWidth: "100%", display: types.length ? undefined : "none" }} role="img" aria-label={`Allocation: ${types.map(([t], i) => `${securityTypeLabel(t)} ${slices[i]}%`).join(", ")}`}>
-          {types.map(([t, v], i) => (
-            <div key={t} title={securityTypeLabel(t)} style={{ flex: `${v / total} 1 0`, background: ALLOCATION_COLORS[i % ALLOCATION_COLORS.length] }}>
-              {v / total > 0.12 ? `${slices[i]}%` : ""}
-            </div>
-          ))}
-        </div>
+        <FoldHead title="Holdings" shut={shut} onToggle={() => toggle("holdings")} />
+        {!shut && (
+          <div className="alloc" style={{ width: 320, maxWidth: "100%", display: types.length ? undefined : "none" }} role="img" aria-label={`Allocation: ${types.map(([t], i) => `${securityTypeLabel(t)} ${slices[i]}%`).join(", ")}`}>
+            {types.map(([t, v], i) => (
+              <div key={t} title={securityTypeLabel(t)} style={{ flex: `${v / total} 1 0`, background: ALLOCATION_COLORS[i % ALLOCATION_COLORS.length] }}>
+                {v / total > 0.12 ? `${slices[i]}%` : ""}
+              </div>
+            ))}
+          </div>
+        )}
       </div>
-      {types.length > 1 && (
+      {!shut && types.length > 1 && (
         <ul className="alloc-key">
           {types.map(([t], i) => (
             <li key={t}>
@@ -65,45 +124,53 @@ export function Holdings({ d, period = true }: { d: Pick<InvestPage, "holdings" 
           ))}
         </ul>
       )}
-      <div className="tx-scroll">
-        <table className="tx tx-hold">
-          <thead>
-            <tr>
-              <th>Holding</th>
-              <th>Type</th>
-              <th className="r">Shares</th>
-              <th className="r">Price</th>
-              <th className="r">Value</th>
-              <th className="r">Gain vs cost</th>
-              {period && <th className="r">This period</th>}
-            </tr>
-          </thead>
-          <tbody>
-            {d.holdings.map((h) => (
-              <tr key={`${h.id}-${h.accounts.join()}`}>
-                <td>
-                  <div className="merchant">
-                    {h.symbol && <span className="ticker">{h.symbol}</span>} {h.name}
-                  </div>
-                  <div className="raw">{h.accounts.join(", ")}</div>
-                </td>
-                <td className="muted">{securityTypeLabel(h.type)}</td>
-                <td className="r num muted">{shares(Number(h.quantity))}</td>
-                <td className="r num muted">{unitPrice(h) != null ? price(unitPrice(h)!) : "—"}</td>
-                <td className="r num">{money(h.value_cents)}</td>
-                <td className={`r num ${h.gain_cents == null ? "muted" : h.gain_cents >= 0 ? "good" : "bad"}`}>{h.gain_cents == null ? "—" : signed(h.gain_cents, dollars)}</td>
-{period && (
-                                <td className={`r num ${h.period_change_cents == null ? "muted" : h.period_change_cents >= 0 ? "good" : "bad"}`}>
-                  {h.period_change_cents == null ? "—" : signed(h.period_change_cents, dollars)}
-                </td>
-                )}
-              </tr>
-            ))}
-          </tbody>
-        </table>
-        {d.holdings.length === 0 && <div className="empty">No holdings reported for these accounts</div>}
-      </div>
-      {!!d.without_holdings?.length && <div className="tx-foot">No holdings detail from: {d.without_holdings.join(", ")}. Their balances still count.</div>}
+      {!shut && (
+        <>
+          <div className="tx-scroll">
+            <table className="tx tx-hold">
+              <thead>
+                <tr>
+                  <SortTh k="holding" label="Holding" sort={sort} onSort={onSort} />
+                  <SortTh k="type" label="Type" sort={sort} onSort={onSort} />
+                  <SortTh k="shares" label="Shares" right sort={sort} onSort={onSort} />
+                  <SortTh k="price" label="Price" right hint="The latest price per share your institution reported at the last update. It is not what you paid." sort={sort} onSort={onSort} />
+                  <SortTh k="avg" label="Avg cost" right hint="What you paid per share on average: cost basis divided by shares." sort={sort} onSort={onSort} />
+                  <SortTh k="cost" label="Cost basis" right hint="The total you paid for these shares, as your institution reports it." sort={sort} onSort={onSort} />
+                  <SortTh k="value" label="Value" right sort={sort} onSort={onSort} />
+                  <SortTh k="share" label={oneAccount ? "% of account" : "% of total"} right sort={sort} onSort={onSort} />
+                  <SortTh k="gain" label="Total gain/loss" right hint="Value minus cost basis." sort={sort} onSort={onSort} />
+                  <SortTh k="gainpct" label="% gain/loss" right hint="Total gain or loss as a percent of the cost basis." sort={sort} onSort={onSort} />
+                  {period && <SortTh k="period" label="This period" right sort={sort} onSort={onSort} />}
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map((h) => (
+                  <tr key={`${h.id}-${h.accounts.join()}`}>
+                    <td>
+                      <div className="merchant">
+                        {h.symbol && <span className="ticker">{h.symbol}</span>} {h.name}
+                      </div>
+                      {!oneAccount && <div className="raw">{h.accounts.join(", ")}</div>}
+                    </td>
+                    <td className="muted">{securityTypeOne(h.type)}</td>
+                    <td className="r num muted">{shares(Number(h.quantity))}</td>
+                    <td className="r num muted">{unitPrice(h) != null ? price(unitPrice(h)!) : "—"}</td>
+                    <td className="r num muted">{avgCost(h) != null ? price(avgCost(h)!) : "—"}</td>
+                    <td className="r num muted">{h.cost_basis_cents != null ? money(h.cost_basis_cents) : "—"}</td>
+                    <td className="r num">{money(h.value_cents)}</td>
+                    <td className="r num muted">{((h.value_cents / total) * 100).toFixed(1)}%</td>
+                    <td className={`r num ${tone(h.gain_cents)}`}>{h.gain_cents == null ? "—" : signed(h.gain_cents, dollars)}</td>
+                    <td className={`r num ${tone(gainPct(h))}`}>{gainPct(h) == null ? "—" : `${gainPct(h)! >= 0 ? "+" : "−"}${Math.abs(gainPct(h)!).toFixed(2)}%`}</td>
+                    {period && <td className={`r num ${tone(h.period_change_cents)}`}>{h.period_change_cents == null ? "—" : signed(h.period_change_cents, dollars)}</td>}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            {d.holdings.length === 0 && <div className="empty">No holdings reported for these accounts</div>}
+          </div>
+          {!!d.without_holdings?.length && <div className="tx-foot">No holdings detail from: {d.without_holdings.join(", ")}. Their balances still count.</div>}
+        </>
+      )}
     </section>
   )
 }

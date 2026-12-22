@@ -753,3 +753,10 @@ tr.is-pending td.num { font-style: italic; opacity: 0.8; }
   .input-prefix { width: 100%; }
   .input-prefix .input { flex: 1; width: auto; }
 }
+
+/* Sortable table headings (holdings) */
+.sort-btn { display: inline-flex; align-items: center; gap: 4px; background: none; border: 0; padding: 0; font: inherit; color: inherit; text-transform: inherit; letter-spacing: inherit; cursor: pointer; }
+.sort-btn:hover { color: var(--text); }
+.r .sort-btn { justify-content: flex-end; text-align: right; }
+.sort-btn { text-align: left; }
+.sort-arrow { display: inline-block; width: 8px; font-size: 8px; color: var(--accent); }

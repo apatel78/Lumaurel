@@ -104,6 +104,9 @@ pub async fn create_link_token(db: &PgPool, cfg: &Config, http: &dyn Http, conne
         // Update mode with account selection: pick more accounts at the institution (and sign in
         // again if Plaid needs it).
         body["update"] = json!({ "account_selection_enabled": true });
+        // Also ask for permission to share investments (holdings and cost basis): some brokerages, Fidelity among
+        // them, keep that consent apart from the one given at first link, and send no holdings without it.
+        body["additional_consented_products"] = json!(["investments"]);
     } else {
         body["products"] = json!(plaid::LINK_REQUIRED);
         body["optional_products"] = json!(plaid::LINK_OPTIONAL);

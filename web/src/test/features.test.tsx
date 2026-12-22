@@ -99,6 +99,31 @@ describe("screens", () => {
     expect(el.textContent).toContain("VTI")
     expect(el.textContent).not.toContain("This period")
   })
+  it("shows cost, share of the account and total gain on holdings, without the old gain column", async () => {
+    const h = { id: 1, symbol: "VTI", name: "Index", type: "etf", quantity: "10", price_cents: 15000, value_cents: 150000, cost_basis_cents: 100000, gain_cents: 50000, period_change_cents: null, accounts: ["My IRA"], as_of: "2026-12-01" }
+    await render(<Holdings d={{ holdings: [h] }} period={false} scope="account" />)
+    for (const t of ["Avg cost", "Cost basis", "% of account", "Total gain/loss", "% gain/loss"]) expect(el.textContent).toContain(t)
+    expect(el.textContent).not.toContain("Gain vs cost")
+    // $1,000 paid for 10 shares is $100 each; $500 on $1,000 is +50%.
+    expect(el.textContent).toContain("$100")
+    expect(el.textContent).toContain("+50.00%")
+    expect(el.textContent).toContain("100.0%")
+    // On the account's own page the account name isn't repeated under the holding.
+    expect(el.textContent).not.toContain("My IRA")
+  })
+  it("sorts holdings by a column and folds the card away", async () => {
+    const mk = (id: number, symbol: string, value: number) => ({ id, symbol, name: symbol, type: "stock", quantity: "1", price_cents: value, value_cents: value, cost_basis_cents: null, gain_cents: null, period_change_cents: null, accounts: ["A"], as_of: "2026-12-01" })
+    await render(<Holdings d={{ holdings: [mk(1, "AAA", 100), mk(2, "BBB", 300), mk(3, "CCC", 200)] }} />)
+    const order = () => [...el.querySelectorAll(".ticker")].map((x) => x.textContent)
+    await act(async () => void [...el.querySelectorAll<HTMLButtonElement>(".sort-btn")].find((b) => b.textContent!.startsWith("Value"))!.click())
+    expect(order()).toEqual(["BBB", "CCC", "AAA"])
+    await act(async () => void [...el.querySelectorAll<HTMLButtonElement>(".sort-btn")].find((b) => b.textContent!.startsWith("Value"))!.click())
+    expect(order()).toEqual(["AAA", "CCC", "BBB"])
+    await act(async () => void el.querySelector<HTMLButtonElement>(".fold-chev")!.click())
+    expect(el.querySelector("table")).toBeNull()
+    await act(async () => void el.querySelector<HTMLButtonElement>(".fold-chev")!.click())
+    expect(el.querySelector("table")).not.toBeNull()
+  })
   it("suggests Transfers for a card payment", async () => {
     const set = vi.spyOn(api, "setCategory").mockResolvedValue({ message: "ok" } as never)
     vi.stubGlobal("fetch", vi.fn(async () => new Response("{}")))

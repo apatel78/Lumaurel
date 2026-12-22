@@ -373,11 +373,16 @@ impl Runner {
                     notes.push(more);
                 }
                 if trigger == Trigger::Backfill {
-                    sqlx::query("UPDATE connections SET last_sync_at = $2, last_success_at = coalesce(last_success_at, $2) WHERE id = $1")
-                        .bind(c.id)
-                        .bind(now)
-                        .execute(&self.db)
-                        .await?;
+                    // The provider answered, so an earlier "could not reach it" is out of date; other notes stay.
+                    sqlx::query(
+                        "UPDATE connections SET last_sync_at = $2, last_success_at = coalesce(last_success_at, $2),
+                           last_messages = coalesce((SELECT jsonb_agg(m) FROM jsonb_array_elements(last_messages) m WHERE NOT coalesce(m->>'code', '') LIKE 'error.%'), '[]'::jsonb)
+                         WHERE id = $1",
+                    )
+                    .bind(c.id)
+                    .bind(now)
+                    .execute(&self.db)
+                    .await?;
                 }
                 Ok(())
             }
