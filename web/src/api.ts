@@ -385,6 +385,8 @@ export interface InvestHolding {
   price_cents: Cents | null
   value_cents: Cents
   cost_basis_cents: Cents | null
+  /** No source gave the cost, so it was worked out from the purchases ("deposits": partly from coins moved in). */
+  cost_from?: "purchases" | "deposits" | null
   gain_cents: Cents | null
   period_change_cents: Cents | null
   accounts: string[]

@@ -43,6 +43,14 @@ type SortKey = "holding" | "type" | "shares" | "price" | "avg" | "cost" | "share
 
 /** What one share cost on average, when the cost and the share count are both known. */
 const avgCost = (h: HoldingRow) => (h.cost_basis_cents != null && Number(h.quantity) > 0 ? Math.round(h.cost_basis_cents / Number(h.quantity)) : null)
+/** Where a cost came from when your institution didn't send one. */
+const costHint = (h: HoldingRow) =>
+  h.cost_from === "deposits"
+    ? "Estimate: your institution doesn't send a cost. Coins you moved in count at their value that day, which may not be what you first paid."
+    : h.cost_from === "purchases"
+      ? "Your institution doesn't send a cost, so this is added up from your purchases."
+      : undefined
+const about = (h: HoldingRow) => (h.cost_from === "deposits" ? "≈" : "")
 /** Total gain or loss as a percent of what was paid. */
 const gainPct = (h: HoldingRow) => (h.gain_cents != null && h.cost_basis_cents ? (h.gain_cents / h.cost_basis_cents) * 100 : null)
 
@@ -154,8 +162,8 @@ export function Holdings({ d, period = true, scope = "all" }: { d: Pick<InvestPa
                     <td className="muted">{securityTypeOne(h.type)}</td>
                     <td className="r num muted">{shares(Number(h.quantity))}</td>
                     <td className="r num muted">{unitPrice(h) != null ? price(unitPrice(h)!) : "—"}</td>
-                    <td className="r num muted">{avgCost(h) != null ? price(avgCost(h)!) : "—"}</td>
-                    <td className="r num muted">{h.cost_basis_cents != null ? money(h.cost_basis_cents) : "—"}</td>
+                    <td className="r num muted" title={costHint(h)}>{avgCost(h) != null ? about(h) + price(avgCost(h)!) : "—"}</td>
+                    <td className="r num muted" title={costHint(h)}>{h.cost_basis_cents != null ? about(h) + money(h.cost_basis_cents) : "—"}</td>
                     <td className="r num">{money(h.value_cents)}</td>
                     <td className="r num muted">{((h.value_cents / total) * 100).toFixed(1)}%</td>
                     <td className={`r num ${tone(h.gain_cents)}`}>{h.gain_cents == null ? "—" : signed(h.gain_cents, dollars)}</td>

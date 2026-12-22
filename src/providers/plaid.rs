@@ -243,6 +243,10 @@ fn investment_txn(t: &Value, sec_by_id: &HashMap<&str, &Value>) -> Option<Txn> {
         label[..1].make_ascii_uppercase();
         format!("{label}: {name}")
     };
+    // A workplace plan's contribution goes straight into a fund, and Plaid reports it as a buy. It is money
+    // arriving in the plan, which is how SimpleFIN has it: the same sign lets the two be recognized as one.
+    let contribution = t["type"] == "buy" && t["subtype"] == "contribution";
+    let amount = cents(&t["amount"]).unwrap_or(0);
     let qty = t["quantity"].as_f64().filter(|q| *q != 0.0);
     let memo = qty.map(|q| {
         let shares = money::format_f64(q.abs());
@@ -255,7 +259,7 @@ fn investment_txn(t: &Value, sec_by_id: &HashMap<&str, &Value>) -> Option<Txn> {
         source_txn_id: format!("inv:{id}"),
         posted_date: date(&t["date"]),
         transacted_date: None,
-        amount_cents: -cents(&t["amount"]).unwrap_or(0),
+        amount_cents: if contribution { amount.abs() } else { -amount },
         description,
         payee: ticker.map(str::to_string),
         memo,
@@ -481,6 +485,13 @@ mod tests {
         assert_eq!(out[0].balance_cents, -1_845_022);
         assert_eq!(out[0].transactions[0].amount_cents, 35_000);
         assert!(out[0].extra.as_ref().unwrap().get("liability").is_none());
+    }
+
+    #[test]
+    fn a_plan_contribution_is_money_in_and_an_ordinary_buy_is_money_out() {
+        let t = |subtype: &str| json!({ "investment_transaction_id": "1", "type": "buy", "subtype": subtype, "name": "FUND", "quantity": 0.5, "amount": 50.0, "date": "2026-12-15" });
+        assert_eq!(investment_txn(&t("contribution"), &HashMap::new()).unwrap().amount_cents, 5_000);
+        assert_eq!(investment_txn(&t("buy"), &HashMap::new()).unwrap().amount_cents, -5_000);
     }
 
     #[test]

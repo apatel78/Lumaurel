@@ -354,3 +354,40 @@ async fn an_account_from_one_source_is_untouched(db: PgPool) {
     assert_eq!(cost_of(&db, only, "FXAIX").await, None);
     assert_eq!(pooled_rows(&db).await, 0);
 }
+
+/// Workplace plan: neither source sends a cost, Plaid calls each contribution a buy (money out), SimpleFIN calls it money in.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_plans_cost_comes_from_its_contributions_which_count_once(db: PgPool) {
+    let (kept, dup) = linked_pair(&db, "retirement").await;
+    ingest_holdings(&db, kept, day(0), &[holding(Some("ON6O"), "SS S&P 500 INDEX I", 3, 33_000, None)], "simplefin").await;
+    ingest_holdings(&db, dup, day(0), &[holding(Some("857444202"), "Ss S&P 500 Index I", 3, 33_000, None)], "plaid").await;
+    for back in [35, 20, 5] {
+        txn(&db, kept, "simplefin", day(-back), 10_000, "contribution", false).await;
+        let t = txn(&db, dup, "plaid", day(-back), -10_000, "SS S&P 500 INDEX I - contribution", false).await;
+        sqlx::query("UPDATE transactions SET raw = $2, payee_raw = '857444202' WHERE id = $1")
+            .bind(t)
+            .bind(serde_json::json!({ "investment_transaction_id": back.to_string(), "type": "buy", "subtype": "contribution", "name": "SS S&P 500 INDEX I - contribution", "quantity": 1.0, "amount": 100.0 }))
+            .execute(&db)
+            .await
+            .unwrap();
+    }
+    merge(&db).await;
+    assert_eq!(counted(&db).await.len(), 6, "how it was: opposite signs, so both were kept");
+    // What the migration does to rows stored before contributions had the right sign.
+    sqlx::raw_sql(include_str!("../migrations/0023_plan_contributions.sql")).execute(&db).await.unwrap();
+    merge(&db).await;
+    assert_eq!(counted(&db).await.iter().map(|t| t.1).collect::<Vec<_>>(), vec![10_000; 3]);
+
+    let mut conn = db.acquire().await.unwrap();
+    let h = report::holdings(&mut conn, &[kept], day(-30)).await.unwrap();
+    assert_eq!(h.len(), 1);
+    assert_eq!((h[0].cost_basis_cents, h[0].cost_from), (Some(30_000), Some("purchases")));
+    // Shares the contributions don't account for: no guess.
+    ingest_holdings(&db, kept, day(0), &[holding(Some("ON6O"), "SS S&P 500 INDEX I", 4, 44_000, None)], "simplefin").await;
+    let h = report::holdings(&mut conn, &[kept], day(-30)).await.unwrap();
+    assert_eq!((h[0].cost_basis_cents, h[0].cost_from), (None, None));
+    // A cost a source did send always wins.
+    ingest_holdings(&db, kept, day(0), &[holding(Some("ON6O"), "SS S&P 500 INDEX I", 3, 33_000, Some(25_000))], "simplefin").await;
+    let h = report::holdings(&mut conn, &[kept], day(-30)).await.unwrap();
+    assert_eq!((h[0].cost_basis_cents, h[0].cost_from), (Some(25_000), None));
+}

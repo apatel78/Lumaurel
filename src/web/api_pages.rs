@@ -216,7 +216,7 @@ fn perf_json(p: &Perf) -> Value {
 
 fn holding_json(h: &Holding) -> Value {
     json!({ "id": h.security_id, "symbol": h.symbol, "name": h.name, "type": h.security_type, "quantity": h.quantity, "price_cents": h.price_cents,
-            "value_cents": h.value_cents, "cost_basis_cents": h.cost_basis_cents, "gain_cents": h.gain_cents(), "period_change_cents": h.period_change_cents(),
+            "value_cents": h.value_cents, "cost_basis_cents": h.cost_basis_cents, "cost_from": h.cost_from, "gain_cents": h.gain_cents(), "period_change_cents": h.period_change_cents(),
             "accounts": h.accounts, "as_of": h.as_of_date })
 }
 

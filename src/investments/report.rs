@@ -9,6 +9,7 @@ use sqlx::PgConnection;
 use uuid::Uuid;
 
 use super::performance::{self, Perf, Series, PERIODS};
+use super::cost;
 use crate::models::{settings, Account};
 use crate::providers::quantities;
 use crate::util::parse_iso_date;
@@ -42,6 +43,9 @@ pub struct Holding {
     pub start_value_cents: Option<i64>,
     pub accounts: Vec<String>,
     pub as_of_date: NaiveDate,
+    /// Set when no source gave the cost and it was worked out: "purchases", or "deposits" when part of it is
+    /// the value of coins on the day they were moved in.
+    pub cost_from: Option<&'static str>,
 }
 
 impl Holding {
@@ -168,35 +172,49 @@ pub async fn performance(db: &mut PgConnection, ids: &[Uuid], period: &Period, t
     Ok(Group { perf, per_account, chart, flows })
 }
 
+/// Each account's positions on its latest day ("cur"), with the cost a source gave when one did. $1 is the accounts.
+const CURRENT: &str = "WITH src AS (
+  -- Whose holdings stand for each account: its own, or, when it has none or only ones more than a week older,
+  -- those of its copy through another source (the most recent). Shown under the account's own name.
+  SELECT i AS shown, coalesce((
+    SELECT d.id FROM accounts d JOIN LATERAL (SELECT max(as_of_date) AS m FROM holding_snapshots WHERE account_id = d.id) dl ON true
+    WHERE d.duplicate_of = i AND dl.m > coalesce((SELECT max(as_of_date) FROM holding_snapshots WHERE account_id = i), '-infinity'::date) + 7
+    ORDER BY dl.m DESC, d.id LIMIT 1), i) AS held
+  FROM unnest($1::uuid[]) i
+), latest AS (
+  SELECT src.shown, src.held, max(h.as_of_date) AS d FROM src JOIN holding_snapshots h ON h.account_id = src.held GROUP BY src.shown, src.held
+), cur AS (
+  -- When the copy shown doesn't know a position's cost (SimpleFIN sends none for Fidelity), another copy of the
+  -- same account can: the same security and share count, latest first. Only the cost comes from it.
+  SELECT l.shown, h.security_id, h.as_of_date, h.quantity, h.price_cents, h.market_value_cents,
+    coalesce(h.cost_basis_cents, (
+      SELECT d.cost_basis_cents FROM holding_snapshots d JOIN accounts da ON da.id = d.account_id
+      WHERE (da.duplicate_of = l.shown OR da.id = l.shown) AND da.id <> l.held AND d.security_id = h.security_id
+        AND d.cost_basis_cents IS NOT NULL AND abs(d.quantity - h.quantity) < 0.0001
+      ORDER BY d.as_of_date DESC LIMIT 1
+    )) AS cost_basis_cents
+  FROM holding_snapshots h JOIN latest l ON l.held = h.account_id AND l.d = h.as_of_date
+)";
+
 /// Current holdings (each account's latest date), combined by security across
 /// accounts, with each one's value at start when known.
 pub async fn holdings(db: &mut PgConnection, ids: &[Uuid], start: NaiveDate) -> sqlx::Result<Vec<Holding>> {
     if ids.is_empty() {
         return Ok(vec![]);
     }
-    type Row = (i64, Option<String>, String, String, Decimal, Option<i64>, i64, Option<i64>, Option<bool>, Option<i64>, Vec<String>, NaiveDate);
+    type Row = (i64, Option<String>, String, String, Decimal, Option<i64>, i64, Option<i64>, Option<bool>, Option<i64>, Vec<String>, NaiveDate, bool, bool);
+    // No source gave a cost: the purchases themselves may tell.
+    let unknown: Vec<cost::Position> = sqlx::query_as(&format!(
+        "{CURRENT} SELECT cur.shown, cur.security_id, s.symbol, s.name, cur.quantity::float8 AS quantity FROM cur JOIN securities s ON s.id = cur.security_id
+         WHERE cur.cost_basis_cents IS NULL AND s.security_type <> 'cash' AND coalesce(s.symbol, '') NOT LIKE 'CUR:%'"
+    ))
+    .bind(ids)
+    .fetch_all(&mut *db)
+    .await?;
+    let worked = cost::work_out(db, &unknown).await?;
     let rows: Vec<Row> = sqlx::query_as(
-        "WITH src AS (
-          -- Whose holdings stand for each account: its own, or, when it has none or only ones more than a week older,
-          -- those of its copy through another source (the most recent). Shown under the account's own name.
-          SELECT i AS shown, coalesce((
-            SELECT d.id FROM accounts d JOIN LATERAL (SELECT max(as_of_date) AS m FROM holding_snapshots WHERE account_id = d.id) dl ON true
-            WHERE d.duplicate_of = i AND dl.m > coalesce((SELECT max(as_of_date) FROM holding_snapshots WHERE account_id = i), '-infinity'::date) + 7
-            ORDER BY dl.m DESC, d.id LIMIT 1), i) AS held
-          FROM unnest($1::uuid[]) i
-        ), latest AS (
-          SELECT src.shown, src.held, max(h.as_of_date) AS d FROM src JOIN holding_snapshots h ON h.account_id = src.held GROUP BY src.shown, src.held
-        ), cur AS (
-          -- When the copy shown doesn't know a position's cost (SimpleFIN sends none for Fidelity), another copy of the
-          -- same account can: the same security and share count, latest first. Only the cost comes from it.
-          SELECT l.shown, h.security_id, h.as_of_date, h.quantity, h.price_cents, h.market_value_cents,
-            coalesce(h.cost_basis_cents, (
-              SELECT d.cost_basis_cents FROM holding_snapshots d JOIN accounts da ON da.id = d.account_id
-              WHERE (da.duplicate_of = l.shown OR da.id = l.shown) AND da.id <> l.held AND d.security_id = h.security_id
-                AND d.cost_basis_cents IS NOT NULL AND abs(d.quantity - h.quantity) < 0.0001
-              ORDER BY d.as_of_date DESC LIMIT 1
-            )) AS cost_basis_cents
-          FROM holding_snapshots h JOIN latest l ON l.held = h.account_id AND l.d = h.as_of_date
+        &format!("{CURRENT}, worked AS (
+          SELECT * FROM unnest($3::uuid[], $4::bigint[], $5::bigint[], $6::boolean[]) AS w(shown, security_id, cost, deposits)
         ), start_day AS (
           SELECT src.shown, src.held, max(h.as_of_date) AS d FROM src JOIN holding_snapshots h ON h.account_id = src.held
           WHERE h.as_of_date <= $2 GROUP BY src.shown, src.held
@@ -205,16 +223,22 @@ pub async fn holdings(db: &mut PgConnection, ids: &[Uuid], start: NaiveDate) -> 
           JOIN start_day s ON s.held = h.account_id AND s.d = h.as_of_date GROUP BY h.security_id
         )
         SELECT s.id, s.symbol, s.name, s.security_type, sum(cur.quantity), max(cur.price_cents),
-          sum(cur.market_value_cents)::bigint, sum(cur.cost_basis_cents)::bigint, bool_and(cur.cost_basis_cents IS NOT NULL),
+          sum(cur.market_value_cents)::bigint, sum(coalesce(cur.cost_basis_cents, w.cost))::bigint, bool_and(coalesce(cur.cost_basis_cents, w.cost) IS NOT NULL),
           -- No change to report if any account holding it now wasn't recorded at the start.
-          CASE WHEN bool_and(cur.shown IN (SELECT shown FROM start_day)) THEN st.v END, array_agg(DISTINCT coalesce(a.display_name, a.source_name)), max(cur.as_of_date)
+          CASE WHEN bool_and(cur.shown IN (SELECT shown FROM start_day)) THEN st.v END, array_agg(DISTINCT coalesce(a.display_name, a.source_name)), max(cur.as_of_date),
+          bool_or(w.cost IS NOT NULL), bool_or(coalesce(w.deposits, false))
         FROM cur JOIN securities s ON s.id = cur.security_id JOIN accounts a ON a.id = cur.shown
         LEFT JOIN st ON st.security_id = s.id
+        LEFT JOIN worked w ON w.shown = cur.shown AND w.security_id = cur.security_id
         GROUP BY s.id, s.symbol, s.name, s.security_type, st.v
-        ORDER BY sum(cur.market_value_cents) DESC",
+        ORDER BY sum(cur.market_value_cents) DESC"),
     )
     .bind(ids)
     .bind(start)
+    .bind(worked.iter().map(|w| w.0).collect::<Vec<_>>())
+    .bind(worked.iter().map(|w| w.1).collect::<Vec<_>>())
+    .bind(worked.iter().map(|w| w.2.cents).collect::<Vec<_>>())
+    .bind(worked.iter().map(|w| w.2.includes_deposits).collect::<Vec<_>>())
     .fetch_all(db)
     .await?;
     Ok(rows
@@ -231,6 +255,11 @@ pub async fn holdings(db: &mut PgConnection, ids: &[Uuid], start: NaiveDate) -> 
             start_value_cents: r.9,
             accounts: r.10,
             as_of_date: r.11,
+            cost_from: match (r.8, r.12, r.13) {
+                (Some(true), _, true) => Some("deposits"),
+                (Some(true), true, _) => Some("purchases"),
+                _ => None,
+            },
         })
         .collect())
 }
