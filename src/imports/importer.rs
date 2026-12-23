@@ -237,8 +237,8 @@ fn file_warnings(t: &Table) -> Vec<String> {
     if n > 1 {
         out.push(format!("This file covers {n} accounts, and all of it would go into this one. Split it by account first"));
     }
-    let foreign = |c: &str| c.contains(['€', '£']) || matches!(c.trim(), "EUR" | "GBP" | "CHF" | "CAD");
-    if t.header.iter().chain(t.data.iter().take(50).flatten()).any(|c| foreign(c)) {
+    let foreign = |c: &str| c.contains(['€', '£']) || c.split(|x: char| !x.is_ascii_alphanumeric()).any(|w| matches!(w, "EUR" | "GBP" | "CHF" | "CAD"));
+    if t.header.iter().any(|h| foreign(h)) || t.data.iter().take(50).flatten().any(|c| c.contains(['€', '£']) || (c.trim().len() == 3 && foreign(c))) {
         out.push(format!("These amounts look like another currency. {NO_CONVERSION}"));
     }
     out
@@ -522,6 +522,8 @@ pub async fn run(db: &PgPool, cfg: &Config, req: Request) -> Result<ImportResult
             .await?;
         }
         if !req.dry_run {
+            // Combined with a bank's copy: that one is what's shown, so it gets the new rows.
+            crate::sync::dedupe::merge(&mut tx).await?;
             classifier::classify_range(&mut tx, Some(first), Some(last)).await?;
         }
     } else {
@@ -544,7 +546,7 @@ pub async fn run(db: &PgPool, cfg: &Config, req: Request) -> Result<ImportResult
         if parsed.holdings.is_empty() {
             return failed(first_errors("No holdings could be read", &parsed.errors));
         }
-        let as_of = req.as_of_date.unwrap_or(today);
+        let as_of = req.as_of_date.or(parsed.dated.filter(|d| *d <= today)).unwrap_or(today);
         if as_of > today {
             return failed("Holdings can't be dated in the future");
         }
@@ -647,13 +649,20 @@ pub async fn run(db: &PgPool, cfg: &Config, req: Request) -> Result<ImportResult
 
 /// The other day-and-month order, when the file's dates only make sense that way.
 fn wrong_date_order(t: &Table, column: &str, chosen: &str) -> Option<&'static str> {
+    let at = t.header.iter().position(|h| h == column)?;
+    let cells = || t.data.iter().filter_map(|r| r.get(at));
     let other = match chosen {
         "MDY" => "DMY",
         "DMY" => "MDY",
-        _ => return None,
+        // Year first, kept from an earlier file: this one has none of those. Its days past the 12th say which it is.
+        _ => {
+            let reads = |order: &str| cells().filter(|c| csv_file::parse_date(c, order).is_some()).count();
+            return match (reads(chosen), reads("MDY"), reads("DMY")) {
+                (0, m, d) if m + d > 0 => Some(if d > m { "DMY" } else { "MDY" }),
+                _ => None,
+            };
+        }
     };
-    let at = t.header.iter().position(|h| h == column)?;
-    let cells = || t.data.iter().filter_map(|r| r.get(at));
     let only = |order: &str, not: &str| cells().any(|c| csv_file::parse_date(c, order).is_some() && csv_file::parse_date(c, not).is_none());
     (only(other, chosen) && !only(chosen, other)).then_some(other)
 }
@@ -675,6 +684,8 @@ pub struct Inspection {
     pub row_count: usize,
     pub saved: bool,
     pub guess: RawMapping,
+    /// The day a positions file is from, when it says.
+    pub dated: Option<NaiveDate>,
 }
 
 /// Header, first rows, and a guessed (or saved) mapping, for the import form.
@@ -724,7 +735,8 @@ pub async fn inspect_file(db: &PgPool, account_id: Uuid, kind: &str, csv: &str) 
         }
         None => mappings::holdings_raw(&mappings::guess_holdings(&t.header)),
     };
-    Ok(Inspection { sample: t.data.iter().take(5).cloned().collect(), row_count: t.data.len(), saved: saved.is_some(), guess, header: t.header })
+    let dated = if kind == "holdings" { rows::newest_day(&t.header, &t.data) } else { None };
+    Ok(Inspection { dated, sample: t.data.iter().take(5).cloned().collect(), row_count: t.data.len(), saved: saved.is_some(), guess, header: t.header })
 }
 
 #[cfg(test)]
@@ -739,6 +751,15 @@ mod detect_tests {
         // A brokerage's activity list also has shares, but it has dates and amounts.
         assert_eq!(detect_kind("Date,Action,Symbol,Quantity,Price,Amount\n01/02/2026,Buy,VTI,1,250,-250\n").unwrap(), "transactions");
         assert!(detect_kind("only a header").is_err());
+    }
+
+    #[test]
+    fn a_kept_year_first_choice_is_corrected() {
+        let t = |rows: &str| super::table(&format!("Date,Description,Amount\n{rows}")).unwrap();
+        let ask = |rows: &str| super::wrong_date_order(&t(rows), "Date", "YMD");
+        assert_eq!(ask("10/25/2026,Cafe,-4\n"), Some("MDY"));
+        assert_eq!(ask("25/10/2026,Cafe,-4\n"), Some("DMY"));
+        assert_eq!(ask("2026-10-25,Cafe,-4\n"), None);
     }
 
     #[test]

@@ -111,6 +111,7 @@ pub async fn revoke_session(State(st): State<AppState>, ctx: Ctx, Path(id): Path
     let current = ctx.session.as_ref().map(|s| s.id.clone()).unwrap_or_default();
     let mut conn = st.db.acquire().await?;
     sqlx::query("DELETE FROM owner_sessions WHERE id = $1 AND id <> $2").bind(&id).bind(&current).execute(&mut *conn).await?;
+    crate::auth::enroll::cancel(&mut conn).await?;
     Ok(ctx.redirect_notice("/settings/security", "Signed out that device"))
 }
 
@@ -118,6 +119,7 @@ pub async fn revoke_other_sessions(State(st): State<AppState>, ctx: Ctx) -> Res 
     let current = ctx.session.as_ref().map(|s| s.id.clone()).unwrap_or_default();
     let mut conn = st.db.acquire().await?;
     sqlx::query("DELETE FROM owner_sessions WHERE id <> $1").bind(&current).execute(&mut *conn).await?;
+    crate::auth::enroll::cancel(&mut conn).await?;
     Ok(ctx.redirect_notice("/settings/security", "Signed out every other device"))
 }
 

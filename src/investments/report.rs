@@ -99,21 +99,22 @@ pub struct Move {
 }
 
 /// Money you moved into (+) or out of (-) these accounts: matched transfers, deposits and withdrawals that say so
-/// (contribution, ACH, rollover, employer...), the bills an HSA pays, and what you typed in yourself, whatever you called
+/// (contribution, ACH, rollover, employer, or the checking account it came from), the bills an HSA pays, and what you typed in yourself, whatever you called
 /// it. Dividends, interest, buys, sells and fees are market activity, not contributions.
 pub async fn moves(db: &mut PgConnection, ids: &[Uuid]) -> sqlx::Result<HashMap<Uuid, Vec<Move>>> {
     let mut out: HashMap<Uuid, Vec<Move>> = ids.iter().map(|id| (*id, vec![])).collect();
     if ids.is_empty() {
         return Ok(out);
     }
-    let rows: Vec<(Uuid, NaiveDate, i64, bool)> = sqlx::query_as(
-        r"SELECT t.account_id, t.posted_date, t.amount_cents, t.kind = 'refund'
+    let rows: Vec<(Uuid, NaiveDate, i64, bool, bool)> = sqlx::query_as(
+        r"SELECT t.account_id, t.posted_date, t.amount_cents, t.kind = 'refund',
+          a.account_type = 'hsa' AND t.kind = 'expense' AND t.description_raw !~* '(TRANSFER|JOURNAL|ROLLOVER)'
         FROM transactions t JOIN accounts a ON a.id = t.account_id LEFT JOIN categories c ON c.id = t.category_id
         WHERE t.account_id = ANY($1) AND NOT t.pending
           AND (t.kind = 'transfer'
             OR (t.description_raw !~* '(DIVIDEND|INTEREST|REINVEST|\mBUY\M|BOUGHT|\mSELL\M|SOLD|\mFEE\M)'
               AND ((t.kind IN ('income', 'investment', 'expense')
-                  AND t.description_raw ~* '(DEPOSIT|CONTRIB|TRANSFER|\mACH\M|\mEFT\M|\mWIRE\M|ROLLOVER|WITHDRAW|DISTRIBUTION|EMPLOYER|PAYROLL|JOURNAL)')
+                  AND t.description_raw ~* '(DEPOSIT|CONTRIB|TRANSFER|\mACH\M|\mEFT\M|\mWIRE\M|ROLLOVER|WITHDRAW|DISTRIBUTION|EMPLOYER|PAYROLL|JOURNAL|\mCHECKING\M|\mSAVINGS\M)')
                 OR (a.account_type = 'hsa' AND t.kind IN ('expense', 'refund'))
                 OR (t.source_txn_id LIKE 'by-hand:%' AND t.kind IN ('income', 'investment', 'expense', 'refund')
                   AND coalesce(c.key, '') NOT IN ('interest', 'dividends')))))
@@ -122,10 +123,17 @@ pub async fn moves(db: &mut PgConnection, ids: &[Uuid]) -> sqlx::Result<HashMap<
     .bind(ids)
     .fetch_all(db)
     .await?;
-    for (id, date, cents, refund) in rows {
+    let mut bills: std::collections::HashSet<(Uuid, NaiveDate, i64)> = Default::default();
+    for (id, date, cents, refund, bill) in rows {
         let list = out.entry(id).or_default();
+        // A bill an HSA paid is money that left, even when the same amount was put in that day to cover it.
+        if bill {
+            bills.insert((id, date, cents));
+            list.push(Move { date, cents, refund });
+            continue;
+        }
         // The same amount in and out on one day moved inside the account (from its cash to its funds), not into it.
-        if let Some(i) = list.iter().rposition(|m| m.date == date && m.cents == -cents && !m.refund && !refund) {
+        if let Some(i) = list.iter().rposition(|m| m.date == date && m.cents == -cents && !m.refund && !refund && !bills.contains(&(id, date, m.cents))) {
             list.remove(i);
         } else {
             list.push(Move { date, cents, refund });

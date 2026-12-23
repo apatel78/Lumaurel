@@ -414,7 +414,7 @@ pub async fn recurring_list(State(st): State<AppState>, ctx: Ctx) -> Res {
     let hysa: Vec<(Uuid, String, String, Option<i64>)> = sqlx::query_as(
         "SELECT a.id, COALESCE(a.display_name, a.source_name), a.institution,
                 (SELECT balance_cents FROM balance_snapshots b WHERE b.account_id = a.id ORDER BY as_of_date DESC LIMIT 1)
-         FROM accounts a WHERE a.account_type NOT IN ('loan', 'credit_card') AND NOT a.hidden AND a.closed_on IS NULL AND a.duplicate_of IS NULL ORDER BY (a.account_type <> 'hysa'), a.display_order, a.created_at",
+         FROM accounts a WHERE a.account_type NOT IN ('loan', 'credit_card') AND NOT a.hidden AND NOT a.pending_import AND a.closed_on IS NULL AND a.duplicate_of IS NULL ORDER BY (a.account_type <> 'hysa'), a.display_order, a.created_at",
     )
     .fetch_all(&mut *conn)
     .await?;
@@ -426,7 +426,7 @@ pub async fn recurring_list(State(st): State<AppState>, ctx: Ctx) -> Res {
                 (SELECT (x.row_data->>'amount_cents')::bigint FROM archived_transactions x
                  WHERE x.account_id = a.id AND x.reason = 'loan_junk' AND (x.row_data->>'amount_cents')::bigint > 0 AND x.row_data->>'description_raw' ~ '^[0-9]{1,2}/[0-9]{1,2}/[0-9]{4}$'
                  ORDER BY x.archived_at DESC, x.id DESC LIMIT 1)
-         FROM accounts a WHERE a.account_type = 'loan' AND NOT a.hidden AND a.closed_on IS NULL AND a.duplicate_of IS NULL ORDER BY a.display_order, a.created_at",
+         FROM accounts a WHERE a.account_type = 'loan' AND NOT a.hidden AND NOT a.pending_import AND a.closed_on IS NULL AND a.duplicate_of IS NULL ORDER BY a.display_order, a.created_at",
     )
     .fetch_all(&mut *conn)
     .await?;
@@ -659,7 +659,7 @@ pub async fn update_recurring(State(st): State<AppState>, ctx: Ctx, Path(id): Pa
     // The list shows the next date rolled forward from the saved one. Getting that same date
     // back means it wasn't changed, so keep the original (a bill on the 31st stays there).
     let old: Option<(String, NaiveDate, Option<NaiveDate>, String, String)> = sqlx::query_as(
-        "SELECT cadence, next_date, (SELECT max(posted_date) FROM transactions t WHERE t.payee_normalized = r.payee_normalized), name, payee_normalized
+        "SELECT cadence, next_date, (SELECT max(posted_date) FROM transactions t WHERE t.payee_normalized = r.payee_normalized AND (t.amount_cents > 0) = (r.amount_cents > 0)), name, payee_normalized
          FROM recurring r WHERE id = $1",
     )
     .bind(id)
@@ -673,7 +673,8 @@ pub async fn update_recurring(State(st): State<AppState>, ctx: Ctx, Path(id): Pa
         f.next_date = saved;
     }
     let n = sqlx::query(
-        "UPDATE recurring SET name = $2, amount_cents = CASE WHEN interest_account_id IS NULL THEN $3 ELSE amount_cents END, cadence = $4, next_date = $5, category_id = $6, active = $7 WHERE id = $1",
+        "UPDATE recurring SET name = $2, amount_set_at = CASE WHEN interest_account_id IS NULL AND amount_cents <> $3 THEN now() ELSE amount_set_at END,
+           amount_cents = CASE WHEN interest_account_id IS NULL THEN $3 ELSE amount_cents END, cadence = $4, next_date = $5, category_id = $6, active = $7 WHERE id = $1",
     )
         .bind(id)
         .bind(&f.name)
@@ -719,9 +720,9 @@ pub async fn split_recurring(State(st): State<AppState>, Path(id): Path<i64>, Fo
         return invalid("Split it between at least two loans");
     }
     let mut tx = st.db.begin().await?;
-    let row: Option<(i64, String, NaiveDate, Option<i64>, Option<Uuid>)> =
-        sqlx::query_as("SELECT amount_cents, cadence, next_date, category_id, interest_account_id FROM recurring WHERE id = $1 AND NOT hidden").bind(id).fetch_optional(&mut *tx).await?;
-    let Some((total, cadence, next_date, category, interest)) = row else { return Err(AppError::NotFound) };
+    let row: Option<(i64, String, NaiveDate, Option<i64>, Option<Uuid>, Option<Uuid>)> =
+        sqlx::query_as("SELECT amount_cents, cadence, next_date, category_id, interest_account_id, loan_account_id FROM recurring WHERE id = $1 AND NOT hidden").bind(id).fetch_optional(&mut *tx).await?;
+    let Some((total, cadence, next_date, category, interest, loan)) = row else { return Err(AppError::NotFound) };
     if total >= 0 || interest.is_some() {
         return invalid("Only a bill can be split between loans");
     }
@@ -748,7 +749,10 @@ pub async fn split_recurring(State(st): State<AppState>, Path(id): Path<i64>, Fo
         .execute(&mut *tx)
         .await?;
     }
-    sqlx::query("UPDATE recurring SET hidden = true, active = false WHERE id = $1").bind(id).execute(&mut *tx).await?;
+    // A loan's own payment that keeps a share of it now holds that share; any other gives way to its parts.
+    if !loan.is_some_and(|l| parts.iter().any(|p| p.0 == l)) {
+        sqlx::query("UPDATE recurring SET hidden = true, active = false WHERE id = $1").bind(id).execute(&mut *tx).await?;
+    }
     tx.commit().await?;
     ok(format!("Split between {} loans", parts.len()))
 }
@@ -791,7 +795,7 @@ pub async fn rules(State(st): State<AppState>) -> Res {
     let rows: Vec<(i64, String, String, String, i32, Option<i64>, Option<i64>, bool, i32, i64, Option<Uuid>, Option<String>)> = sqlx::query_as(
         "SELECT r.id, r.field, r.match, r.pattern, r.priority, r.amount_min_cents, r.amount_max_cents, r.enabled, r.match_count,
                 r.set_category_id, r.account_id, coalesce(a.display_name, a.source_name)
-         FROM category_rules r LEFT JOIN accounts a ON a.id = r.account_id ORDER BY r.priority, r.id",
+         FROM category_rules r LEFT JOIN accounts a ON a.id = r.account_id ORDER BY r.priority, NOT (r.field = 'payee' AND r.match = 'equals'), r.id",
     )
     .fetch_all(&st.db)
     .await?;

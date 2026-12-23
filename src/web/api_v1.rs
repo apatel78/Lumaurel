@@ -32,6 +32,8 @@ struct AccountJson {
     balance_cents: Option<i64>,
     stale: bool,
     is_manual: bool,
+    /// A bank source still brings it.
+    connected: bool,
 }
 
 #[derive(Serialize)]
@@ -179,6 +181,7 @@ pub async fn overview(State(st): State<AppState>, ctx: Ctx, Query(q): Query<Over
         "accounts": accounts.iter().map(|a| AccountJson {
             id: a.id, name: a.name(), institution: Some(a.institution.clone()).filter(|s| !s.is_empty()), group: a.group(),
             group_label: crate::models::group_label(a.group()), type_label: a.type_label(), balance_cents: a.display_cents(), stale: a.stale(chrono::Utc::now()), is_manual: a.is_manual,
+            connected: a.provider.is_some() || a.other_provider.is_some(),
         }).collect::<Vec<_>>(),
         "categories": cats.iter().map(|c| json!({ "id": c.id, "key": c.key, "name": c.name, "kind": c.kind, "color": c.color, "icon": c.icon, "archived": c.archived })).collect::<Vec<_>>(),
         "net_worth": net_worth.iter().map(|(d, c)| json!([d, c])).collect::<Vec<_>>(),
@@ -221,6 +224,7 @@ pub async fn sidebar(State(st): State<AppState>, ctx: Ctx) -> Res {
         "accounts": accounts.iter().map(|a| AccountJson {
             id: a.id, name: a.name(), institution: Some(a.institution.clone()).filter(|s| !s.is_empty()), group: a.group(),
             group_label: crate::models::group_label(a.group()), type_label: a.type_label(), balance_cents: a.display_cents(), stale: a.stale(chrono::Utc::now()), is_manual: a.is_manual,
+            connected: a.provider.is_some() || a.other_provider.is_some(),
         }).collect::<Vec<_>>(),
         "uncategorized": uncategorized,
         "last_sync_label": ui::time_label(last_sync, ctx.tz),
@@ -287,7 +291,30 @@ async fn net_worth_series(conn: &mut sqlx::PgConnection, accounts: &[Account], c
     .await?;
     let flows: HashMap<NaiveDate, i64> = daily.into_iter().collect();
     let series_by = report::value_series(&mut *conn, invest_ids).await?;
-    let lists: Vec<&performance::Series> = series_by.values().collect();
+    // An account that already had money when it was first seen didn't grow by it that day: hold its first balance flat
+    // before. One you'd just put that money in (from an account that shows it leaving) starts at nothing.
+    let put_in = report::contributions(&mut *conn, invest_ids).await?;
+    let mut padded: Vec<performance::Series> = vec![];
+    for (id, s) in &series_by {
+        let mut s = s.clone();
+        if let Some(&(first, opening)) = s.first()
+            && first > start
+        {
+            let near = |d: NaiveDate| (d - first).num_days().abs() <= 7;
+            let funded: i64 = put_in.get(id).map_or(0, |c| c.iter().filter(|(d, _)| near(*d)).map(|(_, v)| v).sum());
+            let left_elsewhere: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM transactions WHERE NOT account_id = ANY($1) AND amount_cents = -$2 AND posted_date BETWEEN $3::date - 7 AND $3::date + 7)",
+            )
+            .bind(invest_ids)
+            .bind(opening)
+            .bind(first)
+            .fetch_one(&mut *conn)
+            .await?;
+            s.insert(0, (start, if funded * 2 >= opening || left_elsewhere { 0 } else { opening }));
+        }
+        padded.push(s);
+    }
+    let lists: Vec<&performance::Series> = padded.iter().collect();
     let invest = performance::combine(&lists);
     let invest_now: i64 = accounts.iter().filter(|a| a.investment()).filter_map(|a| a.balance_cents).sum();
 

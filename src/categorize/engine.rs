@@ -77,7 +77,7 @@ pub struct Pick {
 pub struct Context {
     pub categories: HashMap<i64, CategoryInfo>,
     pub category_id_by_key: HashMap<String, i64>,
-    /// Sorted by (priority, id).
+    /// In the order they're tried: by priority, then "always use this for" one merchant before broader ones, then oldest.
     pub rules: Vec<Rule>,
     pub regexes: HashMap<i64, Option<Regex>>,
     pub memory: HashMap<String, i64>,
@@ -107,7 +107,7 @@ impl Context {
     ) -> Self {
         // Built-in matching (keywords, transfers) only files into categories that aren't archived.
         let category_id_by_key = categories.values().filter(|c| !c.archived).filter_map(|c| c.key.clone().map(|k| (k, c.id))).collect();
-        rules.sort_by_key(|r| (r.priority, r.id));
+        rules.sort_by_key(|r| (r.priority, !(r.field == "payee" && r.match_ == "equals"), r.id));
         let regexes = rules.iter().filter(|r| r.match_ == "regex").map(|r| (r.id, compile(&r.pattern))).collect();
         Context { categories, category_id_by_key, rules, regexes, memory, income_sources, released: None, own: vec![] }
     }

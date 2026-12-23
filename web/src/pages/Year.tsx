@@ -68,7 +68,7 @@ export function YearPage({ kind, o, version }: PageProps & { kind: keyof typeof 
   const from = d.history_from && d.history_from > `${d.year}-01-07` && d.history_from <= `${d.year}-12-31` ? d.history_from : null
   // Nor do the month it starts partway through and the one under way, unless there's nothing else yet.
   const [first, last] = [from ? Number(from.slice(5, 7)) - 1 : 0, d.through ? Number(d.through.slice(5, 7)) : 12]
-  const whole = d.months.slice(from ? first + 1 : 0, d.through ? last - 1 : 12)
+  const whole = d.months.slice(from ? first + (from.slice(8) > "07" ? 1 : 0) : 0, d.through ? last - 1 : 12)
   const counted = whole.length ? whole : d.months.slice(first, last)
   const months = counted.length
   const sub = d.through ? "Since Jan 1" : "The whole year"

@@ -332,7 +332,7 @@ async fn syncing_too_soon_says_so_once_however_many_logins(db: PgPool) {
     let fake = Arc::new(FakeSimpleFin::new(a.state.cfg.today(), 30, a.state.cfg.tz));
     let r = Runner::new(a.state.db.clone(), a.state.cfg.clone(), fake).run(Trigger::Manual).await.unwrap();
     assert_eq!(r.status, "skipped");
-    assert_eq!(r.note.as_deref(), Some("SimpleFIN is already up to date. Try again in 15 minutes"));
+    assert_eq!(r.note.as_deref(), Some("SimpleFIN is already up to date. Try again in 1 minute"));
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -3094,14 +3094,20 @@ async fn trades_can_be_hidden_and_dates_narrow_the_list(db: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn money_inside_a_retirement_account_is_not_income(db: PgPool) {
+async fn a_retirement_account_counts_what_it_earns_but_not_a_match(db: PgPool) {
     let mut a = app(db);
     a.sign_in().await;
     let bank = plain_account(&a, "Bank", "checking").await;
     let ira = plain_account(&a, "IRA", "retirement").await;
     plain_txn(&a, bank, 0, 200_000, "ACME PAYROLL", "income").await;
     plain_txn(&a, ira, 0, 323_756, "IRA MATCH", "income").await;
-    assert_eq!(month_income(&a, &a.state.cfg.today().format("%Y-%m").to_string()).await, 200_000);
+    let earned = plain_txn(&a, ira, 0, 4_000, "DIVIDEND RECEIVED", "income").await;
+    sqlx::query("UPDATE transactions SET category_id = (SELECT id FROM categories WHERE key = 'dividends') WHERE id = $1").bind(earned).execute(&a.state.db).await.unwrap();
+    plain_txn(&a, ira, 0, 1_500, "INTEREST EARNED", "interest").await;
+    assert_eq!(month_income(&a, &a.state.cfg.today().format("%Y-%m").to_string()).await, 205_500);
+    // The list behind that figure shows the same ones.
+    let list = a.get_api("/api/v1/transactions?counts=income").await;
+    assert_eq!((list["count"].as_i64(), list["inflow_cents"].as_i64()), (Some(3), Some(205_500)));
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -3283,6 +3289,9 @@ async fn ignoring_can_be_undone_without_touching_earlier_ones(db: PgPool) {
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
     assert_eq!(a.scalar::<i64>("SELECT count(*) FROM review_ignored_payees").await, 0);
     assert_eq!(a.scalar::<uuid::Uuid>("SELECT id FROM transactions WHERE review_ignored").await, old);
+    // Each one can still be taken back on its own.
+    assert_eq!(a.post_api("/api/v1/review/undo", &[]).await.status, StatusCode::OK);
+    assert_eq!(a.scalar::<i64>("SELECT count(*) FROM transactions WHERE review_ignored").await, 0);
     assert_eq!(a.post_api("/api/v1/review/undo", &[]).await.status, StatusCode::UNPROCESSABLE_ENTITY);
 }
 
@@ -3946,4 +3955,294 @@ async fn odd_bank_files_are_read_right_or_say_so(db: PgPool) {
     let r = run(broker, "holdings", "Date,Account,Symbol,Name,Shares,Value\n2026-12-18,One,VTI,Total Market,10,2500.00\n2026-12-20,One,VTI,Total Market,10,2600.00\n2026-12-20,Two,VOO,S&P 500,1,600.00\n").await;
     assert_eq!((r.holdings, r.balance.unwrap().cents), (2, 320_000), "the newest day only");
     assert!(r.warnings.iter().any(|w| w.contains("2 accounts")) && r.warnings.iter().any(|w| w.contains("2 days")), "{:?}", r.warnings);
+}
+
+// ---- First setup, and the demo lock after signing in again ----------------------------
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_new_copy_offers_sample_data_or_your_own(db: PgPool) {
+    let mut a = app(db);
+    assert_eq!(a.get("/welcome").await.location(), "/login");
+    a.sign_in().await;
+    let r = a.get("/welcome").await;
+    assert!(r.body.contains("Explore with sample data") && r.body.contains("/settings/connections?add=1"), "{}", r.body);
+    let r = a.post_form("/api/v1/demo/explore", &[]).await;
+    assert_eq!((r.location(), r.set_cookie("lumaurel_demo").as_deref()), ("/app/", Some("lumaurel_demo=1")));
+    assert_eq!(a.scalar::<i64>("SELECT count(*) FROM accounts").await, 0, "sample data never goes in your own database");
+    // Once there's an account, the question is over.
+    a.load_fake_bank().await;
+    assert_eq!(a.get("/welcome").await.location(), "/");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn signing_in_again_or_from_elsewhere_doesnt_open_a_locked_demo(db: PgPool) {
+    let mut a = app(db);
+    a.sign_in().await;
+    let owner = a.cookie.clone().unwrap();
+    a.post_json("/api/v1/demo/lock", json!({ "required": true }), None).await;
+    // A new session on a device whose screen was left in demo mode.
+    a.sign_in().await;
+    let fresh = a.cookie.clone().unwrap();
+    a.cookie = Some(format!("{fresh}; lumaurel_demo=1"));
+    assert!(a.get("/settings/connections").await.body.contains("This is locked"));
+    // Without the cookie it's still locked in: the first request settled it.
+    a.cookie = Some(fresh.clone());
+    assert!(a.get_api("/api/v1/demo/lock").await["locked"].as_bool().unwrap());
+    // New recovery codes left open don't show either.
+    {
+        let codes = lumaurel::web::auth::codes_cookie(&a.state, &["AAAA-BBBB".into()], false);
+        a.cookie = Some(format!("{fresh}; {}", codes.split(';').next().unwrap()));
+        let r = a.get("/setup/done").await;
+        assert!(r.location() == "/" && !r.body.contains("AAAA-BBBB"));
+        a.cookie = Some(format!("{owner}; {}", codes.split(';').next().unwrap()));
+        assert!(a.get("/setup/done").await.body.contains("AAAA-BBBB"), "the owner still sees them");
+    }
+    // Let out by a passkey: a request sent just before, with the old cookie, doesn't lock it again.
+    sqlx::query("UPDATE owner_sessions SET demo_locked = false, demo_left_at = now()").execute(&a.state.db).await.unwrap();
+    a.cookie = Some(format!("{fresh}; lumaurel_demo=1"));
+    assert!(!a.get_api("/api/v1/demo/lock").await["locked"].as_bool().unwrap());
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_signed_out_device_cant_return_with_a_link_it_made(db: PgPool) {
+    let mut a = app(db);
+    a.sign_in().await;
+    for uri in ["/settings/security/sessions/revoke_others", "/settings/security/sessions/none/revoke"] {
+        let r = a.post_form("/settings/security/enroll_link", &[]).await;
+        let token = r.body.split("/enroll?token=").nth(1).unwrap().split(['"', '<', '&']).next().unwrap().to_string();
+        a.post_form(uri, &[]).await;
+        assert_eq!(a.post_form("/enroll", &[("token", token)]).await.status, StatusCode::UNPROCESSABLE_ENTITY, "{uri}");
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn recovery_left_halfway_goes_back_to_the_passkey_page(db: PgPool) {
+    let mut a = app(db);
+    let codes = owner::replace_recovery_codes(&mut a.state.db.acquire().await.unwrap(), &a.state.keys.recovery).await.unwrap();
+    a.cookie = a.post_form("/recover", &[("code", codes[0].clone())]).await.set_cookie("lumaurel_session");
+    assert_eq!(a.get("/login").await.location(), "/recover/passkey");
+}
+
+// ---- Fixes from going through the whole test plan ------------------------------------------
+
+fn bank_txn(id: &str, date: chrono::NaiveDate, cents: i64, name: &str, pending: bool) -> lumaurel::providers::Txn {
+    lumaurel::providers::Txn {
+        source_txn_id: id.into(),
+        posted_date: Some(date),
+        transacted_date: None,
+        amount_cents: cents,
+        description: name.into(),
+        payee: None,
+        memo: None,
+        pending,
+        raw: None,
+    }
+}
+
+/// What a sync does with one account's transactions, `minutes` from now.
+async fn bank_sends(a: &App, account: Uuid, txns: &[lumaurel::providers::Txn], minutes: i64) {
+    let today = a.state.cfg.today();
+    let mut conn = a.state.db.acquire().await.unwrap();
+    let now = chrono::Utc::now() + chrono::Duration::minutes(minutes);
+    lumaurel::sync::txn_ingest::ingest(&mut conn, account, "plaid", txns, today - chrono::Duration::days(20), today, true, today, now).await.unwrap();
+    lumaurel::sync::dedupe::merge(&mut conn).await.unwrap();
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_change_undoes_itself_and_not_a_later_one(db: PgPool) {
+    let mut a = app(db);
+    a.sign_in().await;
+    let card = plain_account(&a, "Card", "credit_card").await;
+    let (dining, gifts) = (a.category_id("Dining").await, a.category_id("Groceries").await);
+    let one = plain_txn(&a, card, 2, -1_000, "ZORBLAT", "expense").await;
+    let two = plain_txn(&a, card, 1, -2_000, "QUUXMART", "expense").await;
+    let first = a.post_api(&format!("/transactions/{one}/category"), &[("category_id", dining.to_string())]).await.json();
+    a.post_api(&format!("/transactions/{two}/category"), &[("category_id", gifts.to_string())]).await;
+    let id = first["undo_id"].as_str().expect("says which change it was").to_string();
+    assert_eq!(a.post_api("/transactions/bulk_undo", &[("undo_id", id.clone())]).await.status, StatusCode::OK);
+    assert_eq!((category_of(&a, one).await, category_of(&a, two).await), (None, Some(gifts)));
+    assert_eq!(a.post_api("/transactions/bulk_undo", &[("undo_id", id)]).await.status, StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_dropped_pending_charge_does_not_hand_its_note_to_another_purchase(db: PgPool) {
+    let a = app(db);
+    let today = a.state.cfg.today();
+    let card = plain_account(&a, "Card", "credit_card").await;
+    let other = bank_txn("posted", today - chrono::Duration::days(1), -900, "BAKERY", false);
+    bank_sends(&a, card, &[bank_txn("waiting", today, -900, "PARKING HOLD", true), other.clone()], 0).await;
+    sqlx::query("UPDATE transactions SET note = 'mine' WHERE source_txn_id = 'waiting'").execute(&a.state.db).await.unwrap();
+    bank_sends(&a, card, std::slice::from_ref(&other), 60).await;
+    assert_eq!(a.scalar::<i64>("SELECT count(*) FROM transactions").await, 1);
+    assert_eq!(a.scalar::<Option<String>>("SELECT note FROM transactions").await, None);
+    // One that arrives as the pending one goes is that charge.
+    bank_sends(&a, card, &[other.clone(), bank_txn("waiting2", today, -900, "PARKING HOLD", true)], 120).await;
+    sqlx::query("UPDATE transactions SET note = 'mine' WHERE source_txn_id = 'waiting2'").execute(&a.state.db).await.unwrap();
+    bank_sends(&a, card, &[other, bank_txn("settled2", today, -900, "PARKING", false)], 180).await;
+    assert_eq!(a.scalar::<String>("SELECT source_txn_id FROM transactions WHERE note = 'mine'").await, "settled2");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_split_survives_a_tip(db: PgPool) {
+    let a = app(db);
+    let today = a.state.cfg.today();
+    let card = plain_account(&a, "Card", "credit_card").await;
+    bank_sends(&a, card, &[bank_txn("p", today, -5_000, "TRATTORIA", true)], 0).await;
+    let id: Uuid = a.scalar("SELECT id FROM transactions").await;
+    sqlx::query("INSERT INTO transaction_splits (transaction_id, amount_cents, position, category_id) SELECT $1, v.cents, v.n, (SELECT min(id) FROM categories) FROM (VALUES (0, -3500), (1, -1500)) v(n, cents)")
+        .bind(id)
+        .execute(&a.state.db)
+        .await
+        .unwrap();
+    bank_sends(&a, card, &[bank_txn("s", today, -6_000, "TRATTORIA", false)], 60).await;
+    let parts: Vec<i64> = sqlx::query_scalar("SELECT s.amount_cents FROM transaction_splits s JOIN transactions t ON t.id = s.transaction_id WHERE t.source_txn_id = 's' ORDER BY s.position").fetch_all(&a.state.db).await.unwrap();
+    assert_eq!(parts, [-4_500, -1_500], "the largest part takes the tip");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_hidden_copys_charge_can_change_its_amount(db: PgPool) {
+    let a = app(db);
+    let today = a.state.cfg.today();
+    let kept = plain_account(&a, "Card", "credit_card").await;
+    let dup = plain_account(&a, "Card copy", "credit_card").await;
+    sqlx::query("UPDATE accounts SET duplicate_of = $1, hidden = true WHERE id = $2").bind(kept).bind(dup).execute(&a.state.db).await.unwrap();
+    bank_sends(&a, dup, &[bank_txn("x", today, -4_444, "ONLY THERE", false)], 0).await;
+    sqlx::query("UPDATE transactions SET note = 'mine' WHERE account_id = $1").bind(kept).execute(&a.state.db).await.unwrap();
+    bank_sends(&a, dup, &[bank_txn("x", today, -5_555, "ONLY THERE", false)], 60).await;
+    let rows: Vec<(i64, Option<String>)> = sqlx::query_as("SELECT amount_cents, note FROM transactions WHERE account_id = $1").bind(kept).fetch_all(&a.state.db).await.unwrap();
+    assert_eq!(rows, [(-5_555, Some("mine".to_string()))]);
+    // Pending in both at two amounts, one having heard of the tip: once.
+    bank_sends(&a, kept, &[bank_txn("k", today, -2_000, "TRATTORIA", true)], 120).await;
+    bank_sends(&a, dup, &[bank_txn("x", today, -5_555, "ONLY THERE", false), bank_txn("d", today, -2_400, "TRATTORIA", true)], 120).await;
+    let n: i64 = sqlx::query_scalar("SELECT count(*) FROM transactions WHERE account_id = $1 AND pending").bind(kept).fetch_one(&a.state.db).await.unwrap();
+    assert_eq!(n, 1);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn changing_an_accounts_type_sorts_its_history_again(db: PgPool) {
+    let mut a = app(db);
+    a.sign_in().await;
+    let acct = plain_account(&a, "Cash", "brokerage").await;
+    let id = plain_txn(&a, acct, 2, -1_250, "ZORBLAT", "expense").await;
+    sqlx::query("UPDATE transactions SET kind = 'investment' WHERE id = $1").bind(id).execute(&a.state.db).await.unwrap();
+    let r = a.post_json("/api/v1/accounts/arrange", json!({ "accounts": [{ "id": acct, "name": "Cash", "account_type": "savings", "hidden": false }] }), None).await;
+    let r = if r.status == StatusCode::NOT_FOUND { a.post_json("/accounts/arrange", json!({ "accounts": [{ "id": acct, "name": "Cash", "account_type": "savings", "hidden": false }] }), None).await } else { r };
+    assert!(r.status.is_success() || r.status.is_redirection(), "{} {}", r.status, r.body);
+    assert_eq!(a.scalar::<String>("SELECT account_type FROM accounts").await, "savings");
+    assert_eq!(a.scalar::<String>("SELECT kind FROM transactions").await, "expense");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_refund_is_not_the_bill_and_a_typed_amount_stands_until_the_next_charge(db: PgPool) {
+    let mut a = app(db);
+    a.sign_in().await;
+    let card = plain_account(&a, "Card", "credit_card").await;
+    plain_txn(&a, card, 25, -185_000, "OAK RENTALS", "expense").await;
+    let today = a.state.cfg.today();
+    let id: i64 = sqlx::query_scalar("INSERT INTO recurring (name, payee_normalized, amount_cents, cadence, next_date, active) VALUES ('Rent', 'OAK RENTALS', -185000, 'monthly', $1, true) RETURNING id")
+        .bind(today + chrono::Duration::days(3))
+        .fetch_one(&a.state.db)
+        .await
+        .unwrap();
+    let fields = |amount: &str| {
+        [("name", "Rent".to_string()), ("amount", amount.into()), ("direction", "out".into()), ("cadence", "monthly".into()), ("next_date", (today + chrono::Duration::days(3)).to_string()), ("active", "1".into())]
+    };
+    let r = a.post_api(&format!("/api/v1/recurring/{id}"), &fields("1900")).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    a.get_api("/api/v1/recurring").await;
+    let refresh = async || {
+        let mut conn = a.state.db.acquire().await.unwrap();
+        lumaurel::recurring::refresh_actuals(&mut conn).await.unwrap();
+    };
+    refresh().await;
+    assert_eq!(a.scalar::<i64>("SELECT amount_cents FROM recurring").await, -190_000, "what you typed stands");
+    // Money back from the same place says nothing about when the rent is due, or how much it is.
+    plain_txn(&a, card, 0, 5_000, "OAK RENTALS", "refund").await;
+    refresh().await;
+    let next = a.get_api("/api/v1/recurring").await["items"][0]["next_date"].as_str().unwrap().to_string();
+    assert_eq!(next, (today + chrono::Duration::days(3)).to_string());
+    plain_txn(&a, card, 0, -191_000, "OAK RENTALS", "expense").await;
+    refresh().await;
+    assert_eq!(a.scalar::<i64>("SELECT amount_cents FROM recurring").await, -191_000, "until a newer charge posts");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn an_hsa_bill_paid_the_day_money_went_in_counts_both(db: PgPool) {
+    let a = app(db);
+    let hsa = plain_account(&a, "HSA", "hsa").await;
+    plain_txn(&a, hsa, 3, 10_000, "EMPLOYER CONTRIBUTION", "income").await;
+    plain_txn(&a, hsa, 3, -10_000, "CORNER PHARMACY", "expense").await;
+    let mut conn = a.state.db.acquire().await.unwrap();
+    let mut cents: Vec<i64> = lumaurel::investments::report::moves(&mut conn, &[hsa]).await.unwrap()[&hsa].iter().map(|m| m.cents).collect();
+    cents.sort();
+    assert_eq!(cents, [-10_000, 10_000]);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn files_say_what_is_wrong_and_leave_other_accounts_alone(db: PgPool) {
+    let a = app(db);
+    let broker = manual_account(&a, "brokerage", "Broker").await;
+    let ira = manual_account(&a, "retirement", "IRA").await;
+    let run = async |r: ImportRequest| importer::run(&a.state.db, &a.state.cfg, r).await;
+    run(import_req(broker, "holdings", "Symbol,Description,Shares,Price,Market Value\nJEPQ,Big Premium Income ETF,10,50,500\n")).await.unwrap();
+    let one_total = "Account Number,Symbol,Description,Shares,Price,Market Value\nZ1,JEPQ,BIG PREMIUM,10,50,500\nTotal,,,,,500\n";
+    let r = run(import_req(ira, "holdings", one_total)).await.unwrap();
+    assert!(!r.warnings.iter().any(|w| w.contains("accounts")), "a total isn't an account: {:?}", r.warnings);
+    assert_eq!(a.scalar::<String>("SELECT security_type FROM securities WHERE symbol = 'JEPQ'").await, "etf");
+
+    // Positions from an earlier day are kept on that day.
+    run(import_req(ira, "holdings", "Date,Symbol,Description,Shares,Price,Market Value\n2026-10-20,VTI,Total Market,1,250,250\n")).await.unwrap();
+    assert_eq!(a.scalar::<i64>("SELECT count(*) FROM holding_snapshots WHERE as_of_date = '2026-10-20'").await, 1);
+    let r = run(import_req(broker, "transactions", "Date,Description,Amount (EUR)\n2026-10-20,Cafe,-4.00\n")).await.unwrap();
+    assert!(r.warnings.iter().any(|w| w.contains("another currency")), "{:?}", r.warnings);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_file_for_a_combined_account_shows_at_once(db: PgPool) {
+    let a = app(db);
+    let kept = plain_account(&a, "Checking", "checking").await;
+    let file = manual_account(&a, "checking", "Checking file").await;
+    sqlx::query("UPDATE accounts SET duplicate_of = $1, hidden = true WHERE id = $2").bind(kept).bind(file).execute(&a.state.db).await.unwrap();
+    importer::run(&a.state.db, &a.state.cfg, import_req(file, "transactions", "Date,Description,Amount\n2026-10-20,Cafe,-4.00\n")).await.unwrap();
+    let n: i64 = sqlx::query_scalar("SELECT count(*) FROM transactions WHERE account_id = $1").bind(kept).fetch_one(&a.state.db).await.unwrap();
+    assert_eq!(n, 1);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn an_investment_account_you_add_is_not_growth(db: PgPool) {
+    let mut a = app(db);
+    a.sign_in().await;
+    let today = a.state.cfg.today();
+    let cash = plain_account(&a, "Checking", "checking").await;
+    plain_txn(&a, cash, 60, 1_000, "ZORBLAT", "income").await;
+    let ira = plain_account(&a, "IRA", "retirement").await;
+    for (acct, cents) in [(cash, 100_000i64), (ira, 5_000_000)] {
+        sqlx::query("INSERT INTO balance_snapshots (account_id, as_of_date, balance_cents, source) VALUES ($1, $2, $3, 'manual') ON CONFLICT (account_id, as_of_date) DO UPDATE SET balance_cents = excluded.balance_cents")
+            .bind(acct).bind(today).bind(cents).execute(&a.state.db).await.unwrap();
+    }
+    let series = async || a.get_api("/api/v1/overview").await["net_worth"].as_array().unwrap().iter().map(|p| p[1].as_i64().unwrap()).collect::<Vec<_>>();
+    let line = series().await;
+    assert!(line.len() > 1 && line.iter().all(|c| *c >= 5_000_000), "{line:?}");
+    // Money moved there from an account that shows it leaving: it wasn't there before.
+    plain_txn(&a, cash, 0, -5_000_000, "TO IRA", "transfer").await;
+    let line = series().await;
+    assert!(line.iter().max().unwrap() - line.iter().min().unwrap() <= 1_000, "{line:?}");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn parting_two_copies_takes_the_type_and_interest_back(db: PgPool) {
+    let a = app(db);
+    let main = plain_account(&a, "Everyday", "hysa").await;
+    let copy = plain_account(&a, "Everyday copy", "checking").await;
+    sqlx::query("UPDATE accounts SET type_locked = true, interest_rate_bps = 250 WHERE id = $1").bind(main).execute(&a.state.db).await.unwrap();
+    sqlx::query("UPDATE accounts SET type_locked = false, duplicate_of = $2, hidden = true WHERE id = $1").bind(copy).bind(main).execute(&a.state.db).await.unwrap();
+    let mut conn = a.state.db.acquire().await.unwrap();
+    lumaurel::recurring::track_interest(&mut conn, main, "Everyday", None, a.state.cfg.today()).await.unwrap();
+    lumaurel::sync::dedupe::swap(&mut conn, copy).await.unwrap();
+    let on = a.scalar::<Uuid>("SELECT interest_account_id FROM recurring").await;
+    assert_eq!((a.scalar::<String>("SELECT account_type FROM accounts WHERE source_name = 'Everyday copy'").await.as_str(), on), ("hysa", copy));
+    lumaurel::sync::dedupe::separate(&mut conn, main).await.unwrap();
+    assert_eq!(a.scalar::<String>("SELECT account_type FROM accounts WHERE source_name = 'Everyday copy'").await, "checking");
+    assert!(!a.scalar::<bool>("SELECT type_locked FROM accounts WHERE source_name = 'Everyday copy'").await);
+    assert_eq!(a.scalar::<Uuid>("SELECT interest_account_id FROM recurring").await, main);
 }

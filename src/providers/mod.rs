@@ -2,6 +2,7 @@
 
 pub mod http;
 pub mod plaid;
+pub mod plaid_keys;
 pub mod quantities;
 pub mod secret_box;
 pub mod simplefin;

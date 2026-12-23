@@ -469,7 +469,8 @@ a.btn-outline:hover, a.btn-ghost:hover { color: var(--text); }
 .input[aria-invalid="true"] { border-color: var(--bad); }
 .input[aria-invalid="true"]:focus { outline-color: var(--bad); }
 .filter-pop:has(.dates) { max-width: 360px; }
-.filter-range.dates .input { flex: 1 0 138px; }
+.filter-range.dates .input { flex: 1 1 138px; min-width: 0; }
+@media (max-width: 389px) { .filter-range.dates { flex-wrap: wrap; } .filter-range.dates .input { flex: 1 0 100%; } }
 .filter-pop .link-btn { margin: 6px 8px; }
 /* A short list would cut the menu off. */
 .tx-card:has(.filter-pop) { overflow: visible; }
@@ -602,6 +603,7 @@ html:has(dialog.panel[open]) { overflow: hidden; }
   .main:has(> .tx-card) { gap: 14px; }
   .tx-list thead th { padding-top: 0; padding-bottom: 0; }
   .tx-list thead .pick { margin-block: 0; padding-block: 0; min-height: 36px; }
+  .tx-list thead .pick { margin-right: 0; padding-right: 0; }
   .tx-list tbody tr:hover { background: var(--row-hover); }
   .tx-list tbody tr:hover td { background: transparent; }
   .tx-head > div:first-child, .tx-head > div.tx-filters { width: 100%; }
@@ -862,7 +864,7 @@ tr.is-pending td.num { font-style: italic; opacity: 0.8; }
 .tx-hold th, .tx-hold td { padding-left: 6px; padding-right: 6px; }
 .tx-hold td:nth-child(2) { white-space: nowrap; }
 /* Keep every holdings column at full width and let the row scroll sideways rather than crushing columns. */
-@media (min-width: 641px) { .tx-hold { min-width: 1120px; } }
+@media (min-width: 641px) { .tx-hold { min-width: 1100px; } }
 .tx-scroll:has(.tx-hold) {
   background:
     linear-gradient(to right, var(--card) 30%, transparent),
@@ -961,3 +963,18 @@ tr.is-pending td.num { font-style: italic; opacity: 0.8; }
   .alloc > div { padding-left: 4px; font-size: 11px; }
 }
 @media (min-width: 901px) and (max-width: 1340px) { .tx-hold { font-size: 13px; } .tx-hold th, .tx-hold td { padding-left: 5px; padding-right: 5px; } }
+
+/* Small phones: amounts keep to the right edge when a row wraps, and nothing runs past its card. */
+.fold-head > .btn-outline { flex: none; white-space: nowrap; }
+.tx-head .fold-head > .btn-outline { padding: 0 12px; }
+@media (max-width: 640px) {
+  .tx-hold th, .tx-hold td { padding-left: 4px; padding-right: 4px; }
+  .rec > .amt { margin-left: auto; }
+}
+@media (max-width: 429px) { .tx-hold :is(th, td):nth-child(6) { display: none; } }
+@media (max-width: 359px) {
+  .range-bar .seg { gap: 0; padding: 2px; }
+  .range-bar .seg button { padding: 0 3px; font-size: 12px; }
+}
+@media (max-width: 640px) { .acct-pick > :last-child:not(.link-btn) { margin-left: auto; } }
+@media (max-width: 359px) { .tx-hold .hold-title { max-width: 72px; } }

@@ -11,6 +11,7 @@ import { keepFocus } from "../focus"
 import { Holdings } from "../pages/Investments"
 import { useLoad } from "../components/load"
 import { AddTransaction } from "../components/AddTransaction"
+import { ErrorScreen } from "../components/ErrorScreen"
 import { Toast } from "../components/Toast"
 import { Transactions } from "../components/Transactions"
 import { TxnPanel } from "../components/TxnPanel"
@@ -291,6 +292,34 @@ describe("the transactions address", () => {
     expect(button().textContent).toBe("All types")
     expect(location.hash).toBe("#/transactions")
     expect(asked()).not.toContain("hide=transfer")
+  })
+})
+
+describe("fixes from the test plan", () => {
+  it("undoes the change its message was about", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+      sent.push({ url, body: String(init?.body ?? "") } as (typeof sent)[number])
+      return new Response(JSON.stringify({ ok: true, message: "Updated", undo_id: "11111111-1111-4111-8111-111111111111" }))
+    }))
+    const r = await api.setCategory("t1", 3, false)
+    await r.undo!()
+    expect(sent.at(-1)).toMatchObject({ url: "/transactions/bulk_undo", body: "undo_id=11111111-1111-4111-8111-111111111111" })
+  })
+  it("doesn't leave Trades out when they can't be in the list", async () => {
+    serve({ "/api/v1/transactions": { rows: [txn({})], more: false, count: 1, inflow_cents: 0, outflow_cents: 0 }, "/api/v1/trips": { trips: [] } })
+    history.replaceState(null, "", "#/transactions?hide=investment")
+    await render(<Transactions full accounts={[]} categories={[]} uncategorized={0} query="" version={0} onChanged={() => {}} />)
+    expect(el.querySelector("[aria-label^=Types]")!.textContent).toBe("All types")
+    expect(location.hash).toBe("#/transactions")
+  })
+  it("shows a way on when a page breaks", async () => {
+    const quiet = vi.spyOn(console, "error").mockImplementation(() => {})
+    const Broken = () => {
+      throw new Error("boom")
+    }
+    await render(<ErrorScreen><Broken /></ErrorScreen>)
+    expect(el.querySelector("button, a")).not.toBeNull()
+    quiet.mockRestore()
   })
 })
 

@@ -59,7 +59,7 @@ pub async fn ingest(
             "INSERT INTO securities (source_key, symbol, name, security_type) VALUES ($1, $2, $3, $4)
              -- A file's wording doesn't rename a security your other accounts already hold, and neither does a non-name (1.000 shares of FIG).
              ON CONFLICT (source_key) DO UPDATE SET name = CASE WHEN $5 = 'csv' OR $6 THEN securities.name ELSE excluded.name END,
-               security_type = CASE WHEN securities.type_locked THEN securities.security_type ELSE excluded.security_type END
+               security_type = CASE WHEN securities.type_locked OR $5 = 'csv' OR $6 THEN securities.security_type ELSE excluded.security_type END
              RETURNING id",
         )
         .bind(key)

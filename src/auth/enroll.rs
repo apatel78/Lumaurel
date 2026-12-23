@@ -29,6 +29,12 @@ pub async fn create(db: &mut PgConnection, key: &[u8], now: DateTime<Utc>) -> sq
     Ok((token, expires))
 }
 
+/// Ends every unused link: a device that's signed out mustn't get back in with one it made earlier.
+pub async fn cancel(db: &mut PgConnection) -> sqlx::Result<()> {
+    sqlx::query("DELETE FROM enroll_links WHERE used_at IS NULL").execute(db).await?;
+    Ok(())
+}
+
 /// True exactly once for a valid, unexpired token.
 pub async fn consume(db: &mut PgConnection, key: &[u8], token: &str, now: DateTime<Utc>) -> sqlx::Result<bool> {
     if token.is_empty() || token.len() > 100 {

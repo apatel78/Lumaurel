@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use chrono::{Duration, NaiveDate};
+use chrono::{Datelike, Duration, NaiveDate};
 use sqlx::PgConnection;
 use uuid::Uuid;
 
@@ -167,8 +167,8 @@ pub const INCOME_LINES: &str = "FROM transactions t
          LEFT JOIN transaction_splits s ON s.transaction_id = t.id
          LEFT JOIN categories c ON c.id = coalesce(s.category_id, t.category_id)
          WHERE NOT a.hidden
-           -- Interest, dividends or a match inside a retirement account isn't money you can spend.
-           AND a.account_type <> 'retirement'
+           -- In a retirement account only what it earns: a contribution or an employer's match is saving, not pay.
+           AND (a.account_type <> 'retirement' OR t.kind = 'interest' OR c.key IN ('interest', 'dividends'))
            -- A split deposit counts its income lines, whatever the rest of it was.
            AND (CASE WHEN s.transaction_id IS NULL THEN t.kind IN ('income', 'interest') AND coalesce(c.kind, 'income') = 'income'
                 ELSE c.kind = 'income' AND t.amount_cents > 0 END)
@@ -303,13 +303,25 @@ pub async fn monthly(db: &mut PgConnection, end_month: NaiveDate, n: i32) -> sql
     Ok(out.into_values().collect())
 }
 
-/// Average of complete months, and how many that was. It starts at the first month with real income (a tenth of
-/// the best one): before your main account's history begins there's only the odd cent of interest.
-pub fn average_monthly(months: &[MonthIncome], current_month: NaiveDate) -> (i64, usize) {
-    let complete: Vec<i64> = months.iter().filter(|m| m.month < current_month).map(|m| m.total).collect();
+/// The day your bank history starts: income from before it isn't here.
+pub async fn history_from(db: &mut PgConnection) -> sqlx::Result<Option<NaiveDate>> {
+    sqlx::query_scalar(
+        "SELECT min(t.posted_date) FROM transactions t JOIN accounts a ON a.id = t.account_id
+         WHERE NOT a.hidden AND a.account_type IN ('checking', 'savings', 'hysa')",
+    )
+    .fetch_one(db)
+    .await
+}
+
+/// Average of complete months, and how many that was. A month your history (`since`) starts partway through isn't one.
+/// It starts at the first month with real income (a tenth of the best one): before your main account's history begins
+/// there's only the odd cent of interest. A month without any after that counts as nothing, like in Income by year.
+pub fn average_monthly(months: &[MonthIncome], current_month: NaiveDate, since: Option<NaiveDate>) -> (i64, usize) {
+    let partial = since.filter(|d| d.day() > 7).and_then(|d| d.with_day(1));
+    let complete: Vec<i64> = months.iter().filter(|m| m.month < current_month && Some(m.month) != partial).map(|m| m.total).collect();
     let best = complete.iter().copied().max().unwrap_or(0);
-    let counted: Vec<i64> = complete.into_iter().skip_while(|t| *t * 10 < best).filter(|t| *t > 0).collect();
-    if counted.is_empty() { (0, 0) } else { (counted.iter().sum::<i64>() / counted.len() as i64, counted.len()) }
+    let counted: Vec<i64> = complete.into_iter().skip_while(|t| *t == 0 || *t * 10 < best).collect();
+    if counted.is_empty() { (0, 0) } else { ((counted.iter().sum::<i64>() as f64 / counted.len() as f64).round() as i64, counted.len()) }
 }
 
 #[cfg(test)]
@@ -320,8 +332,11 @@ mod tests {
     fn the_average_starts_when_the_history_does() {
         let m = |month: u32, total| MonthIncome { month: NaiveDate::from_ymd_opt(2026, month, 1).unwrap(), total, ..Default::default() };
         let now = NaiveDate::from_ymd_opt(2026, 12, 1).unwrap();
-        assert_eq!(average_monthly(&[m(8, 2), m(9, 11_100), m(10, 1_700_000), m(11, 1_500_000), m(12, 9_999_999)], now), (1_600_000, 2));
-        assert_eq!(average_monthly(&[m(9, 400_000), m(10, 0), m(11, 10_000)], now), (205_000, 2), "a lean month after that still counts");
-        assert_eq!(average_monthly(&[m(12, 5)], now), (0, 0));
+        assert_eq!(average_monthly(&[m(8, 2), m(9, 11_100), m(10, 1_700_000), m(11, 1_500_000), m(12, 9_999_999)], now, None), (1_600_000, 2));
+        assert_eq!(average_monthly(&[m(9, 400_000), m(10, 0), m(11, 11_000)], now, None), (137_000, 3), "lean and empty months after that still count");
+        assert_eq!(average_monthly(&[m(12, 5)], now, None), (0, 0));
+        let from = |day| NaiveDate::from_ymd_opt(2026, 10, day);
+        assert_eq!(average_monthly(&[m(9, 0), m(10, 100_000), m(11, 300_000)], now, from(12)), (300_000, 1), "history starts mid-month");
+        assert_eq!(average_monthly(&[m(9, 0), m(10, 100_000), m(11, 300_000)], now, from(1)), (200_000, 2));
     }
 }

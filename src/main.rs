@@ -6,7 +6,8 @@
 use std::net::SocketAddr;
 use std::sync::Arc;
 
-use lumaurel::config::Config;
+use lumaurel::auth::owner;
+use lumaurel::config::{Config, fill_new_keys};
 use lumaurel::fake_simplefin::{self, FakeSimpleFin};
 use lumaurel::providers::http::RealHttp;
 use lumaurel::state::AppState;
@@ -15,14 +16,43 @@ use lumaurel::sync::runner::Runner;
 use lumaurel::{demo, sync, web};
 use sqlx::postgres::PgPoolOptions;
 
+/// The settings file: .env in the working folder, or SETTINGS_FILE (docker-compose.yml keeps it on a volume).
+/// A new copy's keys are made up here on its first start. Never in production, where they come from deploy/production.env.
+fn read_settings_file() -> anyhow::Result<String> {
+    use std::io::Write;
+    let custom = std::env::var("SETTINGS_FILE").ok();
+    let path = custom.clone().unwrap_or_else(|| ".env".into());
+    let text = match std::fs::read_to_string(&path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && custom.is_some() => String::new(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(String::new()),
+        // Never carry on with new keys when the old ones are there but can't be read.
+        Err(e) => anyhow::bail!("Could not read {path}: {e}"),
+    };
+    let starts = matches!(std::env::args().nth(1).as_deref(), None | Some("serve" | "demo-data"));
+    if production() || !starts || std::env::var("SECRET_KEY_BASE").is_ok_and(|v| !v.is_empty()) {
+        return Ok(text);
+    }
+    let Some(filled) = fill_new_keys(&text) else { return Ok(text) };
+    // Written next to it and swapped in, so being stopped halfway can't leave half a file.
+    let new = format!("{path}.new");
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let written = options.open(&new).and_then(|mut f| f.write_all(filled.as_bytes()).and_then(|()| f.sync_all())).and_then(|()| std::fs::rename(&new, &path));
+    written.map_err(|e| anyhow::anyhow!("Could not save this copy's new keys to {path}: {e}"))?;
+    Ok(filled)
+}
+
 /// Loads KEY=value lines without overriding real environment variables: on Lambda from
 /// the encrypted Parameter Store entry named by SETTINGS_PARAMETER (see deploy/deploy.sh),
-/// otherwise from .env in the working folder.
+/// otherwise from the settings file.
 fn load_settings() -> anyhow::Result<()> {
     match std::env::var("SETTINGS_PARAMETER") {
         // A short-lived runtime, so its threads are gone before the environment changes.
         Ok(name) => set_env(&tokio::runtime::Builder::new_current_thread().enable_all().build()?.block_on(read_parameter(&name))?),
-        Err(_) => set_env(&std::fs::read_to_string(".env").unwrap_or_default()),
+        Err(_) => set_env(&read_settings_file()?),
     }
     Ok(())
 }
@@ -84,6 +114,15 @@ async fn migrate(db: &sqlx::PgPool) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The link that creates the first passkey, for the terminal. Never in production, whose logs are stored.
+async fn setup_link(st: &AppState) -> anyhow::Result<Option<String>> {
+    let Some(token) = st.cfg.setup_token.as_deref().filter(|_| !production() && !st.cfg.dev_auth_bypass) else { return Ok(None) };
+    let mut conn = st.db.acquire().await?;
+    let new: bool = sqlx::query_scalar("SELECT NOT EXISTS (SELECT 1 FROM passkeys)").fetch_one(&mut *conn).await?;
+    let open = owner::setup_status(&mut conn, &st.cfg, token).await? == owner::SetupStatus::Open;
+    Ok((new && open).then(|| format!("{}/setup?token={token}", st.cfg.app_url)))
+}
+
 fn main() -> anyhow::Result<()> {
     load_settings()?;
     run()
@@ -104,6 +143,10 @@ async fn run() -> anyhow::Result<()> {
             migrate(&db).await?;
             let st = AppState::new(db, cfg, Arc::new(RealHttp::new())).map_err(anyhow::Error::msg)?;
             let static_dir = std::env::var("STATIC_DIR").unwrap_or_else(|_| "static".into());
+            if !production() && std::env::var("DAILY_SYNC").is_ok_and(|v| v == "1") {
+                sync::daily::start(st.clone());
+            }
+            let setup = setup_link(&st).await?;
             let app = web::router(st, &static_dir);
             let port: u16 = std::env::var("PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(3000);
             // With sign-in bypassed, listen on this computer only so nobody on the network can open it.
@@ -113,6 +156,9 @@ async fn run() -> anyhow::Result<()> {
             }
             let listener = tokio::net::TcpListener::bind(addr).await?;
             tracing::info!("listening on http://{addr}");
+            if let Some(link) = setup {
+                println!("\n  Lumaurel is ready. Open this link to set it up:\n\n  {link}\n");
+            }
             axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>())
                 .with_graceful_shutdown(async {
                     let _ = tokio::signal::ctrl_c().await;

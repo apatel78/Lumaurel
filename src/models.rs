@@ -132,6 +132,8 @@ pub struct Account {
     pub duplicate_of: Option<Uuid>,
     /// "simplefin", "plaid", or None for manual accounts.
     pub provider: Option<String>,
+    /// The source of its second copy, which carries it on when its own is gone.
+    pub other_provider: Option<String>,
     /// You closed it: out of the lists and today's totals, still in its history.
     pub closed_on: Option<NaiveDate>,
 }
@@ -139,8 +141,12 @@ pub struct Account {
 const ACCOUNT_SELECT: &str = "SELECT a.id, a.connection_id, a.institution, a.source_name, a.display_name, a.account_type,
     a.is_manual, a.hidden, a.include_in_spending,
     greatest(a.last_new_data_at, (SELECT max(d.last_new_data_at) FROM accounts d WHERE d.duplicate_of = a.id)) AS last_new_data_at, l.balance_cents, l.as_of_date AS balance_date,
-    greatest(c.last_success_at, (SELECT max(dc.last_success_at) FROM accounts d JOIN connections dc ON dc.id = d.connection_id WHERE d.duplicate_of = a.id)) AS last_pull_at,
-    a.duplicate_of, c.provider, a.closed_on
+    -- One its source has stopped sending (you no longer share it) was last updated when it last came.
+    greatest(CASE WHEN a.last_seen_at < c.last_success_at - interval '1 day' THEN a.last_seen_at ELSE c.last_success_at END,
+      (SELECT max(CASE WHEN d.last_seen_at < dc.last_success_at - interval '1 day' THEN d.last_seen_at ELSE dc.last_success_at END)
+       FROM accounts d JOIN connections dc ON dc.id = d.connection_id WHERE d.duplicate_of = a.id)) AS last_pull_at,
+    a.duplicate_of, c.provider,
+    (SELECT dc.provider FROM accounts d JOIN connections dc ON dc.id = d.connection_id WHERE d.duplicate_of = a.id LIMIT 1) AS other_provider, a.closed_on
   FROM accounts a
   LEFT JOIN connections c ON c.id = a.connection_id
   LEFT JOIN LATERAL (SELECT balance_cents, as_of_date FROM balance_snapshots b WHERE b.account_id = a.id

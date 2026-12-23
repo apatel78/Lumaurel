@@ -19,6 +19,8 @@ pub struct Config {
     pub plaid_secret: Option<String>,
     pub plaid_env: String,
     pub plaid_redirect_uri: Option<String>,
+    /// The Plaid keys above were pasted on the Connections page (src/providers/plaid_keys.rs), not read from the environment.
+    pub plaid_keys_saved: bool,
     /// Local development only: DEV_AUTH_BYPASS=1 opens every page without a passkey.
     /// `check` refuses it in production or on any address other than localhost.
     pub dev_auth_bypass: bool,
@@ -49,6 +51,41 @@ impl std::fmt::Debug for Config {
     }
 }
 
+/// The keys a new copy needs, made up at random: fills in the ones a settings file leaves blank or out.
+/// None once it has SECRET_KEY_BASE, so a finished setup is never touched.
+pub fn fill_new_keys(text: &str) -> Option<String> {
+    let value = |line: &str, key: &str| {
+        let line = line.trim();
+        let (k, v) = line.strip_prefix("export ").unwrap_or(line).split_once('=')?;
+        (k.trim() == key).then(|| v.trim().trim_matches(['"', '\'']).to_string())
+    };
+    let has = |text: &str, key: &str| text.lines().any(|l| value(l, key).is_some_and(|v| !v.is_empty()));
+    if has(text, "SECRET_KEY_BASE") {
+        return None;
+    }
+    let mut out = text.to_string();
+    for key in ["SECRET_KEY_BASE", "ENCRYPTION_KEY", "SETUP_TOKEN"] {
+        if has(&out, key) {
+            continue;
+        }
+        let mut bytes = [0u8; 64];
+        getrandom::fill(&mut bytes).expect("the system's random source");
+        let made = match key {
+            "ENCRYPTION_KEY" => base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &bytes[..32]),
+            "SETUP_TOKEN" => hex::encode(&bytes[..16]),
+            _ => hex::encode(bytes),
+        };
+        // In place of the blank line, so its comment still explains it.
+        let mut lines: Vec<String> = out.lines().map(String::from).collect();
+        match lines.iter().position(|l| value(l, key).is_some()) {
+            Some(i) => lines[i] = format!("{key}={made}"),
+            None => lines.push(format!("{key}={made}")),
+        }
+        out = lines.join("\n") + "\n";
+    }
+    Some(out)
+}
+
 fn env(name: &str) -> Option<String> {
     std::env::var(name).ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty())
 }
@@ -69,6 +106,7 @@ impl Config {
             plaid_secret: env("PLAID_SECRET"),
             plaid_env: env("PLAID_ENV").unwrap_or_else(|| "sandbox".into()),
             plaid_redirect_uri: env("PLAID_REDIRECT_URI"),
+            plaid_keys_saved: false,
             dev_auth_bypass: env("DEV_AUTH_BYPASS").is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true")),
             trust_proxy: env("TRUST_PROXY").is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true")),
         };
@@ -121,6 +159,7 @@ impl Config {
             plaid_secret: None,
             plaid_env: "sandbox".into(),
             plaid_redirect_uri: None,
+            plaid_keys_saved: false,
             dev_auth_bypass: false,
             trust_proxy: false,
         }
@@ -163,6 +202,20 @@ mod tests {
         assert!(c.check(true).is_err(), "never in production");
         c.app_url = "https://lumaurel.example.com".into();
         assert!(c.check(false).is_err(), "never on a real address");
+    }
+
+    #[test]
+    fn a_new_copy_gets_its_own_keys_and_a_finished_one_is_left_alone() {
+        let get = |t: &str, k: &str| t.lines().find_map(|l| l.strip_prefix(&format!("{k}="))).unwrap_or("").to_string();
+        let made = super::fill_new_keys("").unwrap();
+        assert_eq!((get(&made, "SECRET_KEY_BASE").len(), get(&made, "SETUP_TOKEN").len()), (128, 32));
+        assert!(crate::providers::secret_box::encrypt(Some(&get(&made, "ENCRYPTION_KEY")), "x", "y").is_ok(), "a key that works");
+        assert_ne!(made, super::fill_new_keys("").unwrap(), "random each time");
+        assert!(super::fill_new_keys(&made).is_none());
+        // A key you already have stays: it opens your saved bank access.
+        let kept = super::fill_new_keys("# note\nA=1\nSECRET_KEY_BASE=\n\nENCRYPTION_KEY=mine\n").unwrap();
+        assert!(kept.starts_with("# note\nA=1\nSECRET_KEY_BASE=") && kept.contains("\n\nENCRYPTION_KEY=mine\n"), "{kept}");
+        assert_eq!(kept.matches("SECRET_KEY_BASE=").count(), 1);
     }
 
     #[test]

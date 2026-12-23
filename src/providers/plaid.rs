@@ -93,7 +93,12 @@ pub async fn post(cfg: &Config, http: &dyn Http, path: &str, mut body: Value) ->
         .call("POST", &format!("{}{path}", base_url(cfg)), headers, Some(body.to_string()), Duration::from_secs(45))
         .await
         .map_err(|e| PostError::Network(format!("Could not reach Plaid: {}", e.message)))?;
-    let node: Value = serde_json::from_str(&res.body).unwrap_or(json!({}));
+    let parsed: Result<Value, _> = serde_json::from_str(&res.body);
+    // Taken for an empty answer, a garbled one would look like every pending charge had been dropped.
+    if (200..300).contains(&res.status) && !matches!(&parsed, Ok(v) if v.is_object()) {
+        return Err(PostError::Network("Plaid sent an answer that couldn't be read. Try again in a while".into()));
+    }
+    let node = parsed.unwrap_or(json!({}));
     if !(200..300).contains(&res.status) {
         let code = node["error_code"].as_str().map(str::to_string).unwrap_or_else(|| format!("HTTP_{}", res.status));
         let msg = [&node["display_message"], &node["error_message"]]
@@ -101,7 +106,7 @@ pub async fn post(cfg: &Config, http: &dyn Http, path: &str, mut body: Value) ->
             .filter_map(|v| v.as_str())
             .find(|s| !s.is_empty())
             .map(str::to_string)
-            .unwrap_or_else(|| format!("Plaid returned {}", res.status));
+            .unwrap_or_else(|| format!("Plaid isn't working right now (error {}). Try again in a while", res.status));
         return Err(PostError::Api(ApiError { code, message: msg, status: res.status }));
     }
     Ok(node)
@@ -149,7 +154,12 @@ pub fn normalize(
     accounts
         .iter()
         .map(|a| {
-            let kind = account_type(a["type"].as_str().unwrap_or(""), a["subtype"].as_str().unwrap_or(""));
+            let mut kind = account_type(a["type"].as_str().unwrap_or(""), a["subtype"].as_str().unwrap_or(""));
+            // Plaid has no type for a high-yield one, but its name often says so.
+            let named = |k: &str| a[k].as_str().is_some_and(|n| crate::models::guess_account_type(n, institution, false) == "hysa");
+            if kind == "savings" && (named("name") || named("official_name")) {
+                kind = "hysa";
+            }
             let owed = kind == "credit_card" || kind == "loan";
             let bal = &a["balances"];
             let current = cents(&bal["current"]).unwrap_or(0);

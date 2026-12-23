@@ -14,6 +14,7 @@ use crate::web::core::*;
 use crate::web::coverage;
 use super::banks::{self, Bank, Link, Need};
 use crate::models::settings;
+use crate::providers::plaid_keys;
 use crate::state::AppState;
 use crate::sync::policy::{self, backfill_key, Backfill, Trigger};
 use crate::sync::{connections, runner::{self, RunResult, Runner}};
@@ -105,6 +106,14 @@ struct ConnectionsPage {
     plaid_names: String,
     /// Plaid's keys are set up.
     plaid: bool,
+    /// They were pasted on this page, so they can be changed here.
+    plaid_saved: bool,
+    /// Demo mode's bank is pretend, so there's nothing to set up.
+    pretend: bool,
+    /// What to add to Plaid's list of allowed addresses.
+    plaid_address: String,
+    /// Plaid takes that address (it has to be https).
+    plaid_address_ok: bool,
     /// "Add a bank" is open.
     adding: bool,
     runs: Vec<RunView>,
@@ -189,7 +198,7 @@ async fn service(conn: &mut sqlx::PgConnection, st: &AppState, ctx: &Ctx, links:
                 Some(format!("{} asked us to slow down, so syncing is paused until {until}", if l.plaid { format!("Plaid ({})", l.name) } else { l.name.clone() }))
             })
             .collect(),
-        history: (!downloads.is_empty() && count > 0).then(|| history_text(running, oldest, ctx.today)),
+        history: (!downloads.is_empty() && count > 0).then(|| if running && !ids.iter().any(|i| syncing.contains(i)) { "More history comes with the next sync".into() } else { history_text(running, oldest, ctx.today) }),
         history_running: running,
         syncing: ids.iter().any(|i| syncing.contains(i)),
         // Only Plaid can be asked for more than the year already loaded, and only up to two years; and not when the
@@ -264,6 +273,7 @@ pub async fn connections_page(State(st): State<AppState>, ctx: Ctx, Query(q): Qu
         })
         .collect();
     let simplefin = links.iter().find(|l| !l.plaid);
+    let plaid_cfg = plaid_keys::with_saved(&st.db, &st.cfg).await;
     let mut names: Vec<&str> = links.iter().filter(|l| l.plaid).map(|l| l.name.as_str()).collect();
     names.dedup();
     let follows = |b: &&Bank| !b.by_hand;
@@ -275,7 +285,11 @@ pub async fn connections_page(State(st): State<AppState>, ctx: Ctx, Query(q): Qu
         simplefin_ended: simplefin.is_some_and(Link::refused),
         simplefin_empty: simplefin.is_some_and(|l| l.last_success.is_some()) && !banks.iter().any(|b| b.simplefin),
         plaid_names: names.join(", "),
-        plaid: st.cfg.plaid_configured(),
+        plaid: plaid_cfg.plaid_configured(),
+        plaid_saved: plaid_cfg.plaid_keys_saved,
+        pretend: st.http.pretend(),
+        plaid_address: plaid_keys::address(&st.cfg),
+        plaid_address_ok: st.cfg.secure_cookies(),
         adding: q.add.is_some() || (links.is_empty() && banks.iter().all(|b| b.by_hand)),
         banks,
         services,
@@ -353,7 +367,7 @@ pub async fn connect_simplefin(State(st): State<AppState>, ctx: Ctx, Form(f): Fo
 }
 
 pub async fn remove_connection(State(st): State<AppState>, ctx: Ctx, Path(id): Path<Uuid>) -> Res {
-    match connections::remove(&st.db, &st.cfg, st.http.as_ref(), id).await {
+    match connections::remove(&st.db, plaid_keys::with_saved(&st.db, &st.cfg).await.as_ref(), st.http.as_ref(), id).await {
         Ok(()) => Ok(ctx.redirect_notice("/settings/connections", "Connection removed. Its accounts and history are kept")),
         Err(e) => Ok(ctx.redirect_alert("/settings/connections", &e)),
     }
@@ -425,6 +439,34 @@ fn backfill_message(r: &RunResult, downloading: bool) -> (bool, String) {
     }
 }
 
+#[derive(Deserialize)]
+pub struct PlaidKeysForm {
+    client_id: Option<String>,
+    secret: Option<String>,
+}
+
+const ADD_BANK: &str = "/settings/connections?add=1";
+
+/// Saves Plaid's keys, once Plaid has accepted them.
+pub async fn save_plaid_keys(State(st): State<AppState>, ctx: Ctx, Form(f): Form<PlaidKeysForm>) -> Res {
+    // Demo mode's database is locked with a key anyone can read, so nothing real may be saved there.
+    if st.http.pretend() {
+        return Ok(ctx.redirect_alert(ADD_BANK, "Turn off demo mode to set up Plaid"));
+    }
+    let clip = |s: Option<String>| s.unwrap_or_default().trim().chars().take(200).collect::<String>();
+    Ok(match plaid_keys::save(&st.db, &st.cfg, st.http.as_ref(), &clip(f.client_id), &clip(f.secret)).await {
+        Ok(said) => ctx.redirect_notice(ADD_BANK, &said),
+        Err(e) => ctx.redirect_alert(ADD_BANK, &e),
+    })
+}
+
+pub async fn remove_plaid_keys(State(st): State<AppState>, ctx: Ctx) -> Res {
+    Ok(match plaid_keys::remove(&st.db).await {
+        Ok(()) => ctx.redirect_notice(ADD_BANK, "Plaid's keys removed"),
+        Err(e) => ctx.redirect_alert(ADD_BANK, &e),
+    })
+}
+
 #[derive(Deserialize, Default)]
 pub struct LinkTokenBody {
     connection_id: Option<String>,
@@ -432,7 +474,7 @@ pub struct LinkTokenBody {
 
 pub async fn plaid_link_token(State(st): State<AppState>, Json(b): Json<LinkTokenBody>) -> Res {
     let id = b.connection_id.as_deref().and_then(|c| Uuid::parse_str(c).ok());
-    match connections::create_link_token(&st.db, &st.cfg, st.http.as_ref(), id).await {
+    match connections::create_link_token(&st.db, plaid_keys::with_saved(&st.db, &st.cfg).await.as_ref(), st.http.as_ref(), id).await {
         Ok(t) => Ok(Json(json!({ "linkToken": t })).into_response()),
         Err(e) => Ok(json_error(StatusCode::UNPROCESSABLE_ENTITY, &e)),
     }
@@ -449,7 +491,7 @@ pub async fn plaid_exchange(State(st): State<AppState>, ctx: Ctx, Json(b): Json<
         b.institution.map(|i| i.trim().chars().take(80).collect::<String>()).filter(|i| !i.is_empty()).unwrap_or_else(|| "Plaid institution".into());
     let (s, public_token, inst) = (st.clone(), b.public_token.unwrap_or_default(), institution.clone());
     // Only the new link: SimpleFIN and other Plaid links spend nothing.
-    let result = match connect_and_download(&st, async move { connections::connect_plaid(&s.db, &s.cfg, s.http.as_ref(), &public_token, &inst).await }).await? {
+    let result = match connect_and_download(&st, async move { connections::connect_plaid(&s.db, plaid_keys::with_saved(&s.db, &s.cfg).await.as_ref(), s.http.as_ref(), &public_token, &inst).await }).await? {
         Ok(r) => r,
         Err(e) => return Ok(json_error(StatusCode::UNPROCESSABLE_ENTITY, &e)),
     };

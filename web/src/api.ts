@@ -12,6 +12,8 @@ export interface Account {
   balance_cents: Cents | null
   stale: boolean
   is_manual?: boolean
+  /** A bank source still brings it. */
+  connected?: boolean
 }
 
 export interface Category {
@@ -585,7 +587,11 @@ export interface Splits {
 
 /** What a change answers. `undo` puts it back, for the ones that can be. */
 export type Msg = { message: string; undo?: () => Promise<Msg> }
-const undoable = async (p: Promise<Msg>, undo: () => Promise<Msg>): Promise<Msg> => ({ ...(await p), undo })
+const undoable = async (p: Promise<Msg & { undo_id?: string }>, undo: (id?: string) => Promise<Msg>): Promise<Msg> => {
+  const r = await p
+  // This very change: another window may have made one since.
+  return { ...r, undo: () => undo(r.undo_id) }
+}
 /** What the server's form endpoints answer when asked for JSON. */
 export type Done = { ok: true; message: string; location?: string }
 type Form = Record<string, string | string[] | number | boolean | null | undefined>
@@ -639,7 +645,7 @@ export const api = {
     undoable(post<Msg>("/transactions/bulk_category", pairs({ ids, category_id: categoryId, always: always ? "1" : undefined })), api.bulkUndo),
   review: (ignored = false) => get<{ groups: ReviewGroup[] }>(`/api/v1/review${ignored ? "?ignored=1" : ""}`),
   ignoreReview: (ids: string[], always: boolean) => undoable(post<Msg>("/api/v1/review/ignore", pairs({ ids, always: always ? "1" : undefined })), api.undoIgnore),
-  undoIgnore: (): Promise<Msg> => post<Msg>("/api/v1/review/undo", []),
+  undoIgnore: (id?: string): Promise<Msg> => post<Msg>("/api/v1/review/undo", pairs({ undo_id: id })),
   ignoreNewOnes: (payee: string, on: boolean) => post<Msg>("/api/v1/review/new_ones", [["payee", payee], ["on", on ? "1" : "0"]]),
   restoreReview: (payee: string) => post<Msg>("/api/v1/review/restore", [["payee", payee]]),
   /** scope "merchant" renames every transaction from the same merchant. Empty name resets. */
@@ -657,7 +663,7 @@ export const api = {
 
   recurring: () => get<RecurringPage>("/api/v1/recurring"),
   saveRecurring: (id: number | null, f: Form) => post<Msg>(id == null ? "/api/v1/recurring" : `/api/v1/recurring/${id}`, pairs(f)),
-  addInterest: (f: { account_id: string; apy: string; next_date: string }) => post<Msg>("/api/v1/recurring/interest", pairs(f)),
+  addInterest: (f: { account_id: string; apy: string }) => post<Msg>("/api/v1/recurring/interest", pairs(f)),
   splitRecurring: (id: number, parts: { account_id: string; amount: string }[]) =>
     post<Msg>(`/api/v1/recurring/${id}/split`, parts.flatMap((p): [string, string][] => [["account_id", p.account_id], ["amount", p.amount]])),
   deleteRecurring: (id: number) => post<Msg>(`/api/v1/recurring/${id}/delete`, []),
@@ -750,5 +756,5 @@ export const api = {
   saveApy: (id: string, rate: string) => post<Done>(`/accounts/${id}/apy`, pairs({ rate })),
   saveCost: (id: string, security_id: number, cost: string) => post<Done>(`/accounts/${id}/cost`, pairs({ security_id: String(security_id), cost })),
   saveLoanTerms: (id: string, rate: string, payment: string) => post<Done>(`/accounts/${id}/loan`, pairs({ rate, payment })),
-  bulkUndo: (): Promise<Msg> => post<Msg>("/transactions/bulk_undo", []),
+  bulkUndo: (id?: string): Promise<Msg> => post<Msg>("/transactions/bulk_undo", pairs({ undo_id: id })),
 }

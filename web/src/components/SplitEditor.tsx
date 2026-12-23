@@ -8,12 +8,11 @@ interface Line {
   amount: string
 }
 
-/** "12.50", "$1,200" → cents; NaN when it isn't a number. Blank is 0. */
+/** "12.50", "$1,200" → cents; NaN when it isn't an amount (the server takes the same ones). Blank is 0. */
 export function lineCents(amount: string): number {
   const v = amount.replace(/[$,\s]/g, "")
   if (v === "") return 0
-  const n = Number(v)
-  return Number.isFinite(n) ? Math.round(Math.abs(n) * 100) : NaN
+  return /^[+-]?(\d+(\.\d{0,2})?|\.\d{1,2})$/.test(v) ? Math.round(Math.abs(Number(v)) * 100) : NaN
 }
 
 /** Where the lines stand against the transaction's total. */

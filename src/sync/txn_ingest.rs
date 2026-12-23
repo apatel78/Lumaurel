@@ -62,11 +62,12 @@ fn same_merchant(a: &str, b: &str) -> bool {
 }
 
 /// Pairs vanished pending rows with posted ones: same amount, at most 5 days apart, closest first.
-pub fn match_pending_to_posted(pending: &[(Uuid, NaiveDate, i64)], posted: &[(String, NaiveDate, i64)]) -> HashMap<Uuid, String> {
+/// `came_after` says whether that posted one arrived later: one that was already there is another purchase.
+pub fn match_pending_to_posted(pending: &[(Uuid, NaiveDate, i64)], posted: &[(String, NaiveDate, i64)], came_after: impl Fn(Uuid, &str) -> bool) -> HashMap<Uuid, String> {
     let mut pairs = vec![];
     for (pid, pdate, pamt) in pending {
         for (sid, qdate, qamt) in posted {
-            if qamt != pamt {
+            if qamt != pamt || !came_after(*pid, sid) {
                 continue;
             }
             let gap = (*pdate - *qdate).num_days().abs();
@@ -175,8 +176,7 @@ pub async fn ingest(
         }
     }
 
-    // A bank can change an amount after the fact; splits that no longer add up are
-    // archived (so you can redo them) and removed from the ledger.
+    // A bank can change an amount after the fact.
     if r.updated > 0 {
         let broken: Vec<Uuid> = sqlx::query_scalar(
             "SELECT t.id FROM transactions t
@@ -187,8 +187,7 @@ pub async fn ingest(
         .fetch_all(&mut *db)
         .await?;
         for id in broken {
-            archive(&mut *db, id, "amount_changed_splits", None).await?;
-            sqlx::query("DELETE FROM transaction_splits WHERE transaction_id = $1").bind(id).execute(&mut *db).await?;
+            refit_splits(&mut *db, id).await?;
         }
     }
 
@@ -228,11 +227,7 @@ pub async fn ingest(
                 matches.insert(p.id, t.source_txn_id.clone());
             }
         }
-        let taken: HashSet<String> = matches.values().cloned().collect();
-        let left: Vec<_> = pending.iter().filter(|p| !matches.contains_key(&p.0)).copied().collect();
-        let open: Vec<_> = posted_seen.iter().filter(|p| !taken.contains(&p.0)).cloned().collect();
-        matches.extend(match_pending_to_posted(&left, &open));
-        // The rest may have posted with another amount. Only a row that came after the pending one can be it.
+        // Only a row that came after the pending one can be it.
         let rows: Vec<(String, NaiveDate, i64, String, DateTime<Utc>)> = sqlx::query_as(
             "SELECT source_txn_id, posted_date, amount_cents, payee_normalized, created_at FROM transactions
              WHERE account_id = $1 AND NOT pending AND merged_from IS NULL AND source_txn_id = ANY($2)",
@@ -241,6 +236,13 @@ pub async fn ingest(
         .bind(&seen)
         .fetch_all(&mut *db)
         .await?;
+        let stored: HashMap<&str, DateTime<Utc>> = rows.iter().map(|x| (x.0.as_str(), x.4)).collect();
+        let first_seen: HashMap<Uuid, DateTime<Utc>> = vanished.iter().map(|v| (v.id, v.created_at)).collect();
+        let taken: HashSet<String> = matches.values().cloned().collect();
+        let left: Vec<_> = pending.iter().filter(|p| !matches.contains_key(&p.0)).copied().collect();
+        let open: Vec<_> = posted_seen.iter().filter(|p| !taken.contains(&p.0)).cloned().collect();
+        matches.extend(match_pending_to_posted(&left, &open, |p, s| stored.get(s) > first_seen.get(&p)));
+        // The rest may have posted with another amount.
         let taken: HashSet<String> = matches.values().cloned().collect();
         let since = vanished.iter().map(|p| p.created_at).min().unwrap_or(now);
         let left: Vec<_> = vanished.iter().filter(|p| !matches.contains_key(&p.id)).map(|p| (p.id, p.posted_date, p.amount_cents, p.payee_normalized.as_str())).collect();
@@ -267,6 +269,28 @@ pub async fn ingest(
         }
     }
     Ok(r)
+}
+
+/// Makes a transaction's splits add up again after its amount changed (a tip): the largest part takes the difference.
+/// When that can't work (it would turn the part around) they're archived and removed, so you can split it again.
+pub async fn refit_splits(db: &mut PgConnection, id: Uuid) -> sqlx::Result<()> {
+    let total: i64 = sqlx::query_scalar("SELECT amount_cents FROM transactions WHERE id = $1").bind(id).fetch_one(&mut *db).await?;
+    let parts: Vec<(i32, i64)> = sqlx::query_as("SELECT position, amount_cents FROM transaction_splits WHERE transaction_id = $1 ORDER BY abs(amount_cents) DESC, position")
+        .bind(id)
+        .fetch_all(&mut *db)
+        .await?;
+    let Some((position, largest)) = parts.first().copied() else { return Ok(()) };
+    let off = total - parts.iter().map(|p| p.1).sum::<i64>();
+    if off == 0 {
+        return Ok(());
+    }
+    if (largest + off).signum() == largest.signum() {
+        sqlx::query("UPDATE transaction_splits SET amount_cents = amount_cents + $3 WHERE transaction_id = $1 AND position = $2").bind(id).bind(position).bind(off).execute(&mut *db).await?;
+    } else {
+        archive(&mut *db, id, "amount_changed_splits", None).await?;
+        sqlx::query("DELETE FROM transaction_splits WHERE transaction_id = $1").bind(id).execute(&mut *db).await?;
+    }
+    Ok(())
 }
 
 /// Copies a transaction row and its splits to `archived_transactions` (kept forever).
@@ -302,7 +326,7 @@ mod tests {
         let (p1, p2) = (Uuid::new_v4(), Uuid::new_v4());
         let pending = vec![(p1, d(1), -500), (p2, d(10), -900)];
         let posted = vec![("a".to_string(), d(3), -500), ("b".to_string(), d(2), -500), ("c".to_string(), d(20), -900)];
-        let m = match_pending_to_posted(&pending, &posted);
+        let m = match_pending_to_posted(&pending, &posted, |_, _| true);
         assert_eq!(m.get(&p1).map(String::as_str), Some("b"));
         assert!(!m.contains_key(&p2));
     }

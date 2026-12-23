@@ -36,6 +36,8 @@ pub struct ParsedHoldings {
     pub errors: Vec<RowError>,
     /// The file lists positions on several days: only the newest one's were read.
     pub newest_of: Option<(NaiveDate, usize)>,
+    /// The day these positions are from, when the file says.
+    pub dated: Option<NaiveDate>,
 }
 
 /// The day of each row, when the file has a column that says so.
@@ -48,7 +50,7 @@ fn row_dates(header: &[String], data: &[Vec<String>]) -> Option<Vec<Option<Naive
 /// How many accounts a file covers, when it says ("Account" in our own export, "Account Number" at Fidelity).
 pub fn accounts_in(header: &[String], data: &[Vec<String>]) -> usize {
     let Some(at) = ["account number", "account", "account name"].iter().find_map(|w| header.iter().position(|h| h.trim().to_lowercase() == *w)) else { return 0 };
-    data.iter().filter_map(|r| r.get(at)).map(|c| c.trim()).filter(|c| !c.is_empty() && c.len() <= 80).collect::<std::collections::HashSet<_>>().len()
+    data.iter().filter_map(|r| r.get(at)).map(|c| c.trim()).filter(|c| !c.is_empty() && c.len() <= 80 && !TOTAL.is_match(c)).collect::<std::collections::HashSet<_>>().len()
 }
 
 /// Errors when a mapped column is missing, so a changed export is noticed.
@@ -183,15 +185,21 @@ pub fn to_txns(header: &[String], data: &[Vec<String>], m: &TxnMapping) -> Resul
 
 static CASH: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\b(money market|cash|sweep|core position)\b").unwrap());
 
+/// The latest day a positions file is from, when it says.
+pub fn newest_day(header: &[String], data: &[Vec<String>]) -> Option<NaiveDate> {
+    row_dates(header, data)?.into_iter().flatten().max()
+}
+
 /// A positions file to holdings; total rows are skipped. Cash is often listed with a value
 /// and no share count, and counts as one share per dollar.
 pub fn to_holdings(header: &[String], data: &[Vec<String>], m: &HoldingsMapping) -> Result<ParsedHoldings, String> {
     check_columns(header, &m.columns())?;
     let get = Getter::new(header);
-    let mut out = ParsedHoldings { holdings: vec![], errors: vec![], newest_of: None };
+    let mut out = ParsedHoldings { holdings: vec![], errors: vec![], newest_of: None, dated: None };
     let dates = row_dates(header, data);
     let days: std::collections::BTreeSet<NaiveDate> = dates.iter().flatten().flatten().copied().collect();
     let newest = days.last().copied().filter(|_| days.len() > 1);
+    out.dated = days.last().copied();
     out.newest_of = newest.map(|d| (d, days.len()));
     for (i, row) in data.iter().enumerate() {
         if newest.is_some() && dates.as_ref().and_then(|d| d[i]) != newest {

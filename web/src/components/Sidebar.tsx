@@ -1,5 +1,5 @@
 import { within } from "../format"
-import type { Account } from "../api"
+import { api, type Account } from "../api"
 import { useEffect, useRef, useState } from "react"
 import { getTheme, setTheme, type Theme } from "../theme"
 import { IBank, IEye, IIncome, IList, IOverview, IPie, IPlane, IRepeat, ISettings, ISync, ITrend, IMoon, ISun, Logo } from "./Icons"
@@ -68,6 +68,17 @@ export function Sidebar({ page, accounts, uncategorized, lastSync, syncing, onSy
     window.addEventListener("keydown", key)
     return () => window.removeEventListener("keydown", key)
   }, [more])
+  // Handed to someone in demo mode, nothing here can be synced.
+  const [locked, setLocked] = useState(false)
+  useEffect(() => {
+    if (!demo) return setLocked(false)
+    let live = true
+    api.demoLock().then((l) => live && setLocked(l.locked), () => {})
+    return () => {
+      live = false
+    }
+  }, [demo])
+  const synced = (a: { is_manual?: boolean; connected?: boolean }) => !a.is_manual && a.connected !== false
   const inMore = NAV.some((n) => !PHONE.includes(n.page) && (n.page === page || n.also?.includes(page)))
   return (
     <aside className={more ? "side more" : "side"}>
@@ -114,7 +125,14 @@ export function Sidebar({ page, accounts, uncategorized, lastSync, syncing, onSy
           </span>
         </label>
         {/* Nothing to sync or count until there's an account. */}
-        {(accounts.some((a) => !a.is_manual) || attention.length > 0) && (
+        {accounts.some((a) => !a.is_manual) && !accounts.some(synced) && attention.length === 0 && (
+          <div className="attention">
+            <a href="/settings/connections" onClick={() => setMore(false)}>
+              No bank is connected
+            </a>
+          </div>
+        )}
+        {(accounts.some(synced) || attention.length > 0) && (
           <>
         <div className="sync-status">
           <span className="dot" style={{ background: trouble ? "#d28e05" : "#16a34a" }} />
@@ -148,7 +166,7 @@ export function Sidebar({ page, accounts, uncategorized, lastSync, syncing, onSy
             )}
           </div>
         )}
-        <button className="btn-outline" onClick={onSync} disabled={syncing} aria-busy={syncing || undefined}>
+        <button className="btn-outline" onClick={onSync} disabled={syncing || locked} title={locked ? "Locked in demo mode" : undefined} aria-busy={syncing || undefined}>
           <ISync />
           {syncing ? "Syncing…" : "Sync now"}
         </button>

@@ -69,7 +69,7 @@ export const sortValue = (key: SortKey, total: number): ((h: HoldingRow) => stri
     case "holding": return (h) => (h.symbol || h.name).toLowerCase()
     case "type": return (h) => securityTypeOne(h.type).toLowerCase()
     case "shares": return bought((h) => Number(h.quantity))
-    case "price": return (h) => unitPrice(h)
+    case "price": return bought((h) => unitPrice(h))
     case "avg": return avgCost
     case "cost": return (h) => h.cost_basis_cents
     case "share": return (h) => h.value_cents / total

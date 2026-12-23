@@ -1,19 +1,39 @@
-# Local PostgreSQL for development:  docker compose up -d
-# Then DATABASE_URL=postgres://lumaurel:lumaurel@localhost:5432/lumaurel
-# (Port taken? DB_PORT=5433 docker compose up -d, and use :5433 in DATABASE_URL.)
+# Runs Lumaurel on this computer:  docker compose up
+# Then open the setup link it prints. Everything you add is kept until you run `docker compose down -v`.
+#
+# To change these, put them in a file called .env next to this one:
+#   APP_TIMEZONE=America/Chicago   your time zone
+#   APP_PORT=3001                  if something else already uses 3000
+#
+# Working on the code? Start only the database (see docs/development.md):  docker compose up -d --wait db
 name: lumaurel   # fixed, so renaming the project folder keeps the same database
 services:
+  app:
+    image: ghcr.io/apatel78/lumaurel:latest
+    build: { context: ., target: app }   # only used if the image can't be downloaded
+    depends_on: { db: { condition: service_healthy } }
+    environment:
+      DATABASE_URL: postgres://lumaurel:lumaurel@db:5432/lumaurel
+      APP_URL: http://localhost:${APP_PORT:-3000}
+      APP_TIMEZONE: ${APP_TIMEZONE:-America/New_York}
+      SETTINGS_FILE: /data/settings.env   # this copy's own keys, made up on the first start
+      DAILY_SYNC: "1"
+    ports: ["127.0.0.1:${APP_PORT:-3000}:3000"]   # this computer only
+    volumes: ["settings:/data"]
+    restart: unless-stopped
   db:
     image: postgres:17
     environment:
       POSTGRES_USER: lumaurel
       POSTGRES_PASSWORD: lumaurel
       POSTGRES_DB: lumaurel
-    ports: ["127.0.0.1:${DB_PORT:-5432}:5432"]  # this computer only
+    ports: ["127.0.0.1:${DB_PORT:-0}:5432"]   # 0 = any free port; .env.example sets it for development
     volumes: ["pgdata:/var/lib/postgresql/data"]
     healthcheck:
       test: ["CMD", "pg_isready", "-U", "lumaurel"]
       interval: 5s
       retries: 10
+    restart: unless-stopped
 volumes:
   pgdata:
+  settings:

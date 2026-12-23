@@ -65,22 +65,36 @@ pub async fn ignore(State(st): State<AppState>, ctx: Ctx, Form(p): Form<Vec<(Str
             .await?;
     }
     // Only what this changed, so undoing it leaves earlier ones ignored.
-    settings::set(&mut tx, IGNORE_UNDO, &json!({ "ids": done, "payees": payees })).await?;
+    let undo = Uuid::new_v4();
+    settings::set(&mut tx, &format!("{IGNORE_UNDO}{undo}"), &json!({ "ids": done, "payees": payees })).await?;
+    // Undo shows for seconds; a day covers any window left open.
+    sqlx::query("DELETE FROM app_settings WHERE key LIKE 'ignore_undo%' AND updated_at < now() - interval '1 day'").execute(&mut *tx).await?;
     tx.commit().await?;
-    Ok(Json(json!({ "ok": true, "message": format!("Ignored {}", pluralize(ids.len() as i64, "transaction")) })).into_response())
+    Ok(Json(json!({ "ok": true, "message": format!("Ignored {}", pluralize(ids.len() as i64, "transaction")), "undo_id": undo })).into_response())
 }
 
-const IGNORE_UNDO: &str = "ignore_undo";
+/// Settings key prefix: each ignoring has its own, so two windows don't undo each other's.
+const IGNORE_UNDO: &str = "ignore_undo:";
 
-/// POST /api/v1/review/undo: asks about the last ones you ignored again.
-pub async fn undo_ignore(State(st): State<AppState>, ctx: Ctx) -> Res {
+/// POST /api/v1/review/undo: undo_id (the last one if left out). Asks about the ones you ignored again.
+pub async fn undo_ignore(State(st): State<AppState>, ctx: Ctx, Form(p): Form<Vec<(String, String)>>) -> Res {
+    let change = match super::transactions::undo_id(&p) {
+        Ok(c) => c,
+        Err(e) => return Ok(super::transactions::error_reply(&ctx, e)),
+    };
     let mut tx = st.db.begin().await?;
-    let Some(last) = settings::get(&mut tx, IGNORE_UNDO).await?.filter(|v| v.is_object()) else { return Ok(super::transactions::error_reply(&ctx, "Nothing to undo")) };
+    let last: Option<Value> = sqlx::query_scalar(
+        "DELETE FROM app_settings WHERE key = (SELECT key FROM app_settings WHERE key LIKE $1 || '%' AND ($2::text IS NULL OR key = $1 || $2) ORDER BY updated_at DESC LIMIT 1) RETURNING value",
+    )
+    .bind(IGNORE_UNDO)
+    .bind(change.map(|c| c.to_string()))
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(last) = last.filter(|v| v.is_object()) else { return Ok(super::transactions::error_reply(&ctx, "Nothing to undo")) };
     let texts = |key: &str| last[key].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_string)).collect::<Vec<_>>();
     let ids: Vec<Uuid> = texts("ids").iter().filter_map(|i| i.parse().ok()).collect();
     sqlx::query("UPDATE transactions SET review_ignored = false, updated_at = now() WHERE id = ANY($1)").bind(&ids).execute(&mut *tx).await?;
     sqlx::query("DELETE FROM review_ignored_payees WHERE payee_normalized = ANY($1)").bind(texts("payees")).execute(&mut *tx).await?;
-    settings::set(&mut tx, IGNORE_UNDO, &Value::Null).await?;
     tx.commit().await?;
     Ok(Json(json!({ "ok": true, "message": "Back under To review" })).into_response())
 }

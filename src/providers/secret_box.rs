@@ -9,6 +9,7 @@ use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 
 pub const AAD_SIMPLEFIN: &str = "connection:simplefin";
 pub const AAD_PLAID: &str = "connection:plaid";
+pub const AAD_PLAID_KEYS: &str = "settings:plaid-keys";
 
 fn key(raw: Option<&str>) -> Result<Aes256Gcm, String> {
     let raw = raw.ok_or("ENCRYPTION_KEY is not set. Generate one with: openssl rand -base64 32")?;

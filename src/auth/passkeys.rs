@@ -147,6 +147,7 @@ pub async fn remove(db: &mut PgConnection, id: Uuid, current: &str) -> sqlx::Res
     }
     sqlx::query("DELETE FROM passkeys WHERE id = $1").bind(id).execute(&mut *tx).await?;
     let out = sqlx::query("DELETE FROM owner_sessions WHERE (passkey_id = $1 OR passkey_id IS NULL) AND id <> $2").bind(id).bind(current).execute(&mut *tx).await?;
+    super::enroll::cancel(&mut tx).await?;
     tx.commit().await?;
     Ok(Removed::Yes(out.rows_affected()))
 }

@@ -27,7 +27,10 @@ export function Toast({ toast, onDone, onUndo }: { toast: ToastMessage; onDone: 
     return () => window.removeEventListener(PANEL_CHANGE, move)
   }, [])
   // A popover, so it shows above everything.
-  useEffect(() => box.current?.showPopover?.(), [toast, home])
+  // Not while its panel is being closed and taken away: it moves to the page right after, and shows there.
+  useEffect(() => {
+    if (box.current?.isConnected) box.current.showPopover?.()
+  }, [toast, home])
 
   const [held, setHeld] = useState(false)
   useEffect(() => {

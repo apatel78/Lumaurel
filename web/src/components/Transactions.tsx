@@ -1,5 +1,5 @@
 import { ReviewByMerchant } from "./ReviewByMerchant"
-import { useEffect, useMemo, useRef, useState } from "react"
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import { CategoryMark, categoryLabel } from "./CategoryMark"
 import { api, type Account, type Category, type Msg, type Trip, type Txn, type TxnPage } from "../api"
 import { money, signed, txnDate } from "../format"
@@ -157,6 +157,8 @@ export function Transactions({ accounts, categories, uncategorized, query, onCle
     return !a || ["investments", "hsa"].includes(a.group)
   })
   const hideTrades = show === "all" && !investing && !query.trim()
+  // Trades can only be left out while they can be in the list.
+  const leftOut = useMemo(() => (hideTrades ? hidden.filter((k) => k !== "investment") : hidden), [hidden, hideTrades])
   const [pages, setPages] = useState(1)
   const [rows, setRows] = useState<Txn[] | null>(null)
   const [meta, setMeta] = useState<Omit<TxnPage, "rows"> | null>(null)
@@ -176,16 +178,16 @@ export function Transactions({ accounts, categories, uncategorized, query, onCle
       account: account.join(",") || undefined,
       kind: show === "trades" ? "investment" : undefined,
       trades: hideTrades ? "hide" : undefined,
-      hide: (typed && hidden.join(",")) || undefined,
+      hide: (typed && leftOut.join(",")) || undefined,
       counts,
       amounts: rangesOf(amount),
       ...datesOf(when),
     }),
-    [query, show, category, account, hideTrades, typed, hidden, counts, when, amount],
+    [query, show, category, account, hideTrades, typed, leftOut, counts, when, amount],
   )
 
   // Kept in the address: opening an account and coming Back finds the same list.
-  const hash = addressOf({ show, category, account, hidden, counts, when, amount, mode }, query.trim())
+  const hash = addressOf({ show, category, account, hidden: leftOut, counts, when, amount, mode }, query.trim())
   useEffect(() => {
     if (!full) return
     if (hash === location.hash) return
@@ -262,7 +264,7 @@ export function Transactions({ accounts, categories, uncategorized, query, onCle
   }
 
   // How many of the menus leave something out, and everything back to the start.
-  const active = [when.key, amount.keys.length, typed && hidden.length, show !== "review" && category.length, account.length].filter(Boolean).length
+  const active = [when.key, amount.keys.length, typed && leftOut.length, show !== "review" && category.length, account.length].filter(Boolean).length
   const filtered = active > 0 || !!counts || !!query.trim()
   const clear = () => {
     setWhen({ key: "" })
@@ -276,6 +278,13 @@ export function Transactions({ accounts, categories, uncategorized, query, onCle
   // A phone keeps the menus behind one button.
   const [menus, setMenus] = useState(false)
 
+  // Picking rows swaps the menus for shorter ones; the head keeps its height so the list doesn't move under your finger.
+  const head = useRef<HTMLDivElement>(null)
+  const headHeight = useRef<number | undefined>(undefined)
+  useLayoutEffect(() => {
+    if (!selected.size && head.current && window.innerWidth > 640) headHeight.current = head.current.offsetHeight
+  })
+
   const ids = [...selected]
   const inTrip = shown.some((r) => selected.has(r.id) && r.trip_id != null)
 
@@ -283,7 +292,7 @@ export function Transactions({ accounts, categories, uncategorized, query, onCle
     <>
     {adding && <AddTransaction accounts={accounts} categories={categories} today={today ?? iso(new Date())} run={run} onDone={() => setAdding(false)} />}
     <section className="tx-card">
-      <div className={`tx-head${full ? " two" : ""}${selected.size ? " selecting" : ""}`}>
+      <div ref={head} style={selected.size && window.innerWidth > 640 ? { minHeight: headHeight.current } : undefined} className={`tx-head${full ? " two" : ""}${selected.size ? " selecting" : ""}`}>
         <div>
           {full ? (
             <h2 role="status">{selected.size ? `${selected.size} selected` : merchants && mode === "ignored" ? "Ignored" : meta ? `${meta.count.toLocaleString()} transaction${meta.count === 1 ? "" : "s"}` : "Transactions"}</h2>
@@ -435,7 +444,7 @@ export function Transactions({ accounts, categories, uncategorized, query, onCle
           )}
           {!!meta.elsewhere && <span>{meta.elsewhere === 1 ? "1 is" : `${meta.elsewhere.toLocaleString()} are`} counted under another category</span>}
           {filtered && (
-            <button className="link-btn" onClick={clear}>
+            <button className="link-btn small" onClick={clear}>
               Clear filters
             </button>
           )}
@@ -509,7 +518,7 @@ export function Transactions({ accounts, categories, uncategorized, query, onCle
           {filtered && (
             <>
               {". "}
-              <button className="link-btn" onClick={clear}>
+              <button className="link-btn small" onClick={clear}>
                 Clear filters
               </button>
             </>

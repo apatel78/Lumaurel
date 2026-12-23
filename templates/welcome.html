@@ -1,0 +1,11 @@
+{% extends "auth_layout.html" %}
+{% block content %}
+<div class="card">
+  <div class="stack">
+    <h1>How do you want to start?</h1>
+    <p class="muted">You can switch at any time. Sample data is kept apart from yours</p>
+    <form method="post" action="/api/v1/demo/explore"><button class="btn block" data-busy="Making sample data…">Explore with sample data</button></form>
+    <a class="btn primary block" href="/settings/connections?add=1">Start with my own</a>
+  </div>
+</div>
+{% endblock %}

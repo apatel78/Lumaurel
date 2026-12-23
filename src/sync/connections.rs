@@ -106,7 +106,7 @@ fn require_plaid(cfg: &Config) -> Result<(), String> {
     if cfg.plaid_configured() {
         Ok(())
     } else {
-        Err("Plaid is not set up. Add PLAID_CLIENT_ID and PLAID_SECRET to the app's environment variables".into())
+        Err("Plaid isn't set up. Add its keys on the Connections page".into())
     }
 }
 
@@ -143,7 +143,13 @@ pub async fn create_link_token(db: &PgPool, cfg: &Config, http: &dyn Http, conne
         body["optional_products"] = json!(plaid::LINK_OPTIONAL);
         body["transactions"] = json!({ "days_requested": 730 });
     }
-    let r = wrap(plaid::post(cfg, http, "/link/token/create", body).await)?;
+    let mut r = plaid::post(cfg, http, "/link/token/create", body.clone()).await;
+    // The address isn't on Plaid's list yet (the Connections page says how to add it). Most banks connect without it.
+    if cfg.plaid_keys_saved && matches!(&r, Err(PostError::Api(e)) if e.message.to_lowercase().contains("redirect")) {
+        body.as_object_mut().expect("an object").remove("redirect_uri");
+        r = plaid::post(cfg, http, "/link/token/create", body).await;
+    }
+    let r = wrap(r)?;
     r["link_token"].as_str().map(str::to_string).ok_or_else(|| "Plaid did not return a link token".into())
 }
 

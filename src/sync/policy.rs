@@ -92,7 +92,7 @@ impl Trigger {
             "manual" => "Manual sync",
             "backfill" => "History download",
             "connect" => "New connection",
-            "reconnect" => "Signed in again",
+            "reconnect" => "Bank updated",
             _ => "Automatic sync",
         }
     }

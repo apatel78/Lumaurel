@@ -8,7 +8,7 @@ use uuid::Uuid;
 use crate::categorize::{classifier, engine};
 use crate::models::settings;
 
-pub const MAX_IDS: usize = 500;
+pub const MAX_IDS: usize = 2000;
 
 #[derive(Debug, thiserror::Error)]
 pub enum EditError {
@@ -119,6 +119,18 @@ pub async fn save_rules(db: &mut PgConnection, ids: &[Uuid], category_id: i64) -
     Ok(!payees.is_empty())
 }
 
+/// How many others from this merchant a rule can't move: they're one side of a matched transfer.
+pub async fn matched_elsewhere(db: &mut PgConnection, id: Uuid, category_id: i64) -> sqlx::Result<i64> {
+    sqlx::query_scalar(
+        "SELECT count(*) FROM transactions t JOIN transactions me ON me.id = $1 AND me.payee_normalized = t.payee_normalized AND me.payee_normalized <> ''
+         WHERE t.id <> $1 AND t.transfer_group_id IS NOT NULL AND t.category_id IS DISTINCT FROM $2",
+    )
+    .bind(id)
+    .bind(category_id)
+    .fetch_one(db)
+    .await
+}
+
 /// Lets rules and earlier choices decide again for these transactions. Call inside a transaction.
 pub async fn clear_category(db: &mut PgConnection, ids: &[Uuid]) -> Result<(), EditError> {
     sqlx::query("DELETE FROM transaction_splits WHERE transaction_id = ANY($1)").bind(ids).execute(&mut *db).await?;
@@ -151,8 +163,12 @@ pub async fn remove_split(db: &mut PgConnection, id: Uuid) -> Result<(), EditErr
     Ok(())
 }
 
-const BULK_UNDO: &str = "bulk_undo";
-const BULK_UNDO_RULES: &str = "bulk_undo_rules";
+/// Settings key prefix of a change that can be taken back. Each change has its own, so Undo in one window can't
+/// take back what another did since.
+const UNDO: &str = "bulk_undo:";
+const UNDO_RULES: &str = "bulk_undo_rules";
+/// How many changes can still be taken back. Undo shows for seconds, so this only has to cover a few open windows.
+const UNDO_KEPT: i64 = 10;
 
 /// Notes the merchant rules a bulk change is about to save over (or add), so undoing it takes them back too.
 pub async fn remember_rules(db: &mut PgConnection, ids: &[Uuid]) -> sqlx::Result<()> {
@@ -164,16 +180,18 @@ pub async fn remember_rules(db: &mut PgConnection, ids: &[Uuid]) -> sqlx::Result
     .bind(ids)
     .fetch_one(&mut *db)
     .await?;
-    settings::set(db, BULK_UNDO_RULES, &serde_json::json!(before)).await
+    settings::set(db, UNDO_RULES, &serde_json::json!(before)).await
 }
 
-async fn undo_rules(db: &mut PgConnection) -> sqlx::Result<()> {
-    let Some(before) = settings::get(db, BULK_UNDO_RULES).await?.filter(|v| v.is_array()) else { return Ok(()) };
+async fn undo_rules(db: &mut PgConnection, before: &serde_json::Value) -> sqlx::Result<()> {
+    if !before.is_array() {
+        return Ok(());
+    }
     sqlx::query(
         "DELETE FROM category_rules r USING jsonb_to_recordset($1) AS b(payee text, rule bigint, after bigint)
          WHERE b.rule IS NULL AND r.set_category_id IS NOT DISTINCT FROM b.after AND r.field = 'payee' AND r.match = 'equals' AND r.pattern = b.payee",
     )
-    .bind(&before)
+    .bind(before)
     .execute(&mut *db)
     .await?;
     sqlx::query(
@@ -181,10 +199,10 @@ async fn undo_rules(db: &mut PgConnection) -> sqlx::Result<()> {
          FROM jsonb_to_recordset($1) AS b(rule bigint, category_id bigint, enabled boolean, after bigint)
          WHERE r.id = b.rule AND r.set_category_id IS NOT DISTINCT FROM b.after AND EXISTS (SELECT 1 FROM categories c WHERE c.id = b.category_id)",
     )
-    .bind(&before)
+    .bind(before)
     .execute(&mut *db)
     .await?;
-    settings::set(db, BULK_UNDO_RULES, &serde_json::json!(null)).await
+    Ok(())
 }
 
 /// Notes how everything is filed before a bulk change. Call keep_changes after it, in the same transaction.
@@ -201,8 +219,8 @@ pub async fn remember(db: &mut PgConnection) -> sqlx::Result<()> {
 }
 
 /// Keeps what the change touched, so it can be taken back: the picked rows, and any that
-/// were re-filed along with them (merchant memory, transfer pairs).
-pub async fn keep_changes(db: &mut PgConnection, ids: &[Uuid]) -> sqlx::Result<()> {
+/// were re-filed along with them (merchant memory, transfer pairs). Returns what `undo_bulk` takes to undo this one.
+pub async fn keep_changes(db: &mut PgConnection, ids: &[Uuid]) -> sqlx::Result<Uuid> {
     let before: Option<serde_json::Value> = sqlx::query_scalar(
         "SELECT jsonb_agg(to_jsonb(b) || jsonb_build_object('after', jsonb_build_object('category_id', t.category_id, 'category_locked', t.category_locked, 'also', t.also_category_ids, 'splits',
            coalesce((SELECT jsonb_agg(to_jsonb(s) ORDER BY s.id) FROM transaction_splits s WHERE s.transaction_id = t.id), '[]'))))
@@ -213,21 +231,44 @@ pub async fn keep_changes(db: &mut PgConnection, ids: &[Uuid]) -> sqlx::Result<(
     .bind(ids)
     .fetch_one(&mut *db)
     .await?;
-    settings::set(db, BULK_UNDO, &serde_json::json!(before)).await?;
     let rules: Option<serde_json::Value> = sqlx::query_scalar(
         "SELECT jsonb_agg(b || jsonb_build_object('after', (SELECT r.set_category_id FROM category_rules r WHERE r.field = 'payee' AND r.match = 'equals' AND r.pattern = b->>'payee')))
          FROM jsonb_array_elements($1) b",
     )
-    .bind(settings::get(&mut *db, BULK_UNDO_RULES).await?.filter(|v| v.is_array()).unwrap_or(serde_json::json!([])))
+    .bind(settings::get(&mut *db, UNDO_RULES).await?.filter(|v| v.is_array()).unwrap_or(serde_json::json!([])))
     .fetch_one(&mut *db)
     .await?;
-    settings::set(db, BULK_UNDO_RULES, &serde_json::json!(rules)).await
+    let change = Uuid::new_v4();
+    // clock_timestamp: the latest is the latest even among changes in one transaction.
+    sqlx::query("INSERT INTO app_settings (key, value, updated_at) VALUES ($1, $2, clock_timestamp())")
+        .bind(format!("{UNDO}{change}"))
+        .bind(serde_json::json!({ "rows": before, "rules": rules }))
+        .execute(&mut *db)
+        .await?;
+    sqlx::query(
+        "DELETE FROM app_settings WHERE key = $3 OR (key LIKE $1 || '%' AND key NOT IN
+           (SELECT key FROM app_settings WHERE key LIKE $1 || '%' ORDER BY updated_at DESC LIMIT $2))",
+    )
+    .bind(UNDO)
+    .bind(UNDO_KEPT)
+    .bind(UNDO_RULES)
+    .execute(&mut *db)
+    .await?;
+    Ok(change)
 }
 
-/// Puts the last bulk change back, except what you've filed differently since. Returns how many transactions went back
+/// Puts a bulk change back (the last one for None), except what you've filed differently since. Returns how many transactions went back
 /// and how many were left alone. Call inside a transaction.
-pub async fn undo_bulk(db: &mut PgConnection) -> Result<(u64, u64), EditError> {
-    let Some(before) = settings::get(db, BULK_UNDO).await?.filter(|v| v.is_array()) else { return invalid("Nothing to undo") };
+pub async fn undo_bulk(db: &mut PgConnection, change: Option<Uuid>) -> Result<(u64, u64), EditError> {
+    let kept: Option<serde_json::Value> = sqlx::query_scalar(
+        "DELETE FROM app_settings WHERE key = (SELECT key FROM app_settings WHERE key LIKE $1 || '%' AND ($2::text IS NULL OR key = $1 || $2) ORDER BY updated_at DESC LIMIT 1) RETURNING value",
+    )
+    .bind(UNDO)
+    .bind(change.map(|c| c.to_string()))
+    .fetch_optional(&mut *db)
+    .await?;
+    let Some(kept) = kept.filter(|v| v["rows"].is_array()) else { return invalid("Nothing to undo") };
+    let before = kept["rows"].clone();
     let restored: Vec<Uuid> = sqlx::query_scalar(
         "UPDATE transactions t SET category_id = (SELECT c.id FROM categories c WHERE c.id = b.category_id), category_locked = b.category_locked, category_once = coalesce(b.category_once, false),
            kind = b.kind, transfer_group_id = b.transfer_group_id, also_category_ids = coalesce(b.also_category_ids, '{}'), updated_at = now()
@@ -249,8 +290,7 @@ pub async fn undo_bulk(db: &mut PgConnection) -> Result<(u64, u64), EditError> {
     .bind(&restored)
     .execute(&mut *db)
     .await?;
-    undo_rules(&mut *db).await?;
-    settings::set(db, BULK_UNDO, &serde_json::json!(null)).await?;
+    undo_rules(&mut *db, &kept["rules"]).await?;
     let all: Vec<Uuid> = before.as_array().into_iter().flatten().filter_map(|b| b["id"].as_str()?.parse().ok()).collect();
     let left: i64 = sqlx::query_scalar("SELECT count(*) FROM transactions WHERE id = ANY($1) AND id <> ALL($2)").bind(&all).bind(&restored).fetch_one(&mut *db).await?;
     if left > 0 {

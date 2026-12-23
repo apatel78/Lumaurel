@@ -58,6 +58,10 @@ pub async fn login_page(State(st): State<AppState>, ctx: Ctx) -> Res {
     if ctx.signed_in() {
         return Ok(redirect("/"));
     }
+    // A recovery code or one-time link was just used here: carry on with the passkey it's for.
+    if ctx.session.is_some() {
+        return Ok(redirect("/recover/passkey"));
+    }
     let fresh = no_owner_yet(&mut *st.db.acquire().await?).await?;
     render(LoginPage { l: ctx.layout("Sign in"), fresh })
 }
@@ -248,13 +252,46 @@ pub async fn setup_done(State(st): State<AppState>, ctx: Ctx, Query(q): Query<Sa
     if !ctx.signed_in() {
         return Ok(redirect("/login"));
     }
+    // Whoever was handed a locked demo mustn't find codes that sign in.
+    if in_locked_demo(&st, &ctx).await? {
+        return Ok(redirect("/"));
+    }
     let Some(codes) = take_codes(&st, &headers) else { return Ok(redirect("/")) };
     if q.saved.is_some() {
-        let mut r = redirect("/");
+        let mut r = redirect("/welcome");
         add_cookie(&mut r, &clear_codes_cookie(ctx.secure));
         return Ok(r);
     }
     render(SetupDonePage { l: ctx.layout("Recovery codes"), codes })
+}
+
+// ---- First visit --------------------------------------------------------------------
+
+#[derive(Template)]
+#[template(path = "welcome.html")]
+struct WelcomePage {
+    l: Layout,
+}
+
+/// Right after setup: look around with sample data, or start with your own. Skipped once there are accounts.
+pub async fn welcome(State(st): State<AppState>, ctx: Ctx) -> Res {
+    let started: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM accounts)").fetch_one(&st.db).await?;
+    if started {
+        return Ok(redirect("/"));
+    }
+    render(WelcomePage { l: ctx.layout("Welcome") })
+}
+
+/// "Explore with sample data": demo mode, which keeps its made-up accounts in a database of their own.
+pub async fn explore(State(st): State<AppState>, ctx: Ctx) -> Res {
+    demo_lock_start(State(st), ctx).await?;
+    let mut r = redirect("/app/");
+    add_cookie(&mut r, &demo_cookie());
+    Ok(r)
+}
+
+fn demo_cookie() -> String {
+    format!("{DEMO_COOKIE}=1; Path=/; Max-Age=31536000; SameSite=Lax")
 }
 
 // ---- Recovery ---------------------------------------------------------------------
@@ -399,6 +436,15 @@ async fn lock_setting(conn: &mut sqlx::PgConnection) -> sqlx::Result<bool> {
     Ok(crate::models::settings::get(conn, DEMO_LOCK_SETTING).await?.and_then(|v| v.as_bool()).unwrap_or(false))
 }
 
+/// Whether only a passkey gets this session out of demo mode.
+async fn in_locked_demo(st: &AppState, ctx: &Ctx) -> sqlx::Result<bool> {
+    match &ctx.session {
+        Some(s) if s.demo_locked => Ok(true),
+        Some(s) if ctx.demo => crate::demo::lock_if_required(&st.db, &s.id).await,
+        _ => Ok(false),
+    }
+}
+
 fn session_id(ctx: &Ctx) -> Option<&str> {
     ctx.session.as_ref().map(|s| s.id.as_str())
 }
@@ -407,7 +453,7 @@ fn session_id(ctx: &Ctx) -> Option<&str> {
 pub async fn demo_lock_status(State(st): State<AppState>, ctx: Ctx) -> Res {
     let mut conn = st.db.acquire().await?;
     let required = lock_setting(&mut conn).await?;
-    let locked = ctx.session.as_ref().is_some_and(|s| s.demo_locked);
+    let locked = in_locked_demo(&st, &ctx).await?;
     Ok(Json(json!({ "required": required, "locked": locked })).into_response())
 }
 
@@ -481,7 +527,7 @@ pub async fn demo_leave(State(st): State<AppState>, ctx: Ctx, headers: axum::htt
         return Ok(json_error(StatusCode::UNAUTHORIZED, "That passkey was not accepted"));
     }
     if let Some(id) = session_id(&ctx) {
-        sqlx::query("UPDATE owner_sessions SET demo_locked = false WHERE id = $1").bind(id).execute(&mut *conn).await?;
+        sqlx::query("UPDATE owner_sessions SET demo_locked = false, demo_left_at = now() WHERE id = $1").bind(id).execute(&mut *conn).await?;
     }
     Ok(Json(json!({ "ok": true })).into_response())
 }

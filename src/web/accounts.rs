@@ -9,6 +9,7 @@ use sqlx::PgConnection;
 use uuid::Uuid;
 
 use super::core::*;
+use crate::categorize::classifier;
 use crate::investments::report;
 use crate::models::{display_balance, Account, ACCOUNT_TYPES, LIABILITIES, NOT_SPENDING};
 use crate::state::AppState;
@@ -124,7 +125,7 @@ pub struct AccountSettings {
 }
 
 pub async fn update(State(st): State<AppState>, ctx: Ctx, Path(id): Path<Uuid>, Form(f): Form<AccountSettings>) -> Res {
-    let mut conn = st.db.acquire().await?;
+    let mut conn = st.db.begin().await?;
     let a = Account::find(&mut conn, id).await?.or_404()?;
     let name: String = f.display_name.unwrap_or_else(|| a.display_name.clone().unwrap_or_default()).trim().chars().take(80).collect();
     let t = f.account_type.filter(|t| !t.is_empty()).unwrap_or_else(|| a.account_type.clone());
@@ -154,6 +155,11 @@ pub async fn update(State(st): State<AppState>, ctx: Ctx, Path(id): Path<Uuid>, 
     .bind(&NOT_SPENDING[..])
     .execute(&mut *conn)
     .await?;
+    if t != a.account_type {
+        // Whether money out of it is spending, a trade or a transfer depends on the type, for its whole history.
+        classifier::classify_range(&mut conn, None, None).await?;
+    }
+    conn.commit().await?;
     Ok(ctx.redirect_notice(&to, "Saved"))
 }
 
@@ -191,6 +197,7 @@ pub async fn arrange(State(st): State<AppState>, ctx: Ctx, axum::Json(b): axum::
         }
     }
     let mut tx = st.db.begin().await?;
+    let types: std::collections::HashMap<Uuid, String> = sqlx::query_as("SELECT id, account_type FROM accounts").fetch_all(&mut *tx).await?.into_iter().collect();
     for (i, a) in b.accounts.iter().enumerate() {
         let name: Option<String> = a.name.as_ref().map(|n| n.trim().chars().take(80).collect());
         if let Some(t) = &a.account_type {
@@ -228,6 +235,9 @@ pub async fn arrange(State(st): State<AppState>, ctx: Ctx, axum::Json(b): axum::
     .bind(ids.len() as i32)
     .execute(&mut *tx)
     .await?;
+    if b.accounts.iter().any(|a| a.account_type.is_some() && a.account_type.as_ref() != types.get(&a.id)) {
+        classifier::classify_range(&mut tx, None, None).await?;
+    }
     tx.commit().await?;
     Ok(ctx.redirect_notice("/accounts", "Accounts saved"))
 }
@@ -250,6 +260,8 @@ pub async fn show(State(st): State<AppState>, ctx: Ctx, Path(id): Path<Uuid>) ->
 pub async fn use_this_copy(State(st): State<AppState>, ctx: Ctx, Path(id): Path<Uuid>) -> Res {
     let mut tx = st.db.begin().await?;
     let ok = crate::sync::dedupe::swap(&mut tx, id).await?;
+    // Either copy can have its own type, and only what counts is sorted.
+    classifier::classify_range(&mut tx, None, None).await?;
     tx.commit().await?;
     Ok(if ok { ctx.redirect_notice("/accounts", "Now counting this copy; the other one is hidden") } else { ctx.redirect_alert("/accounts", "That account isn't a duplicate") })
 }
@@ -282,6 +294,7 @@ pub async fn different_accounts(State(st): State<AppState>, ctx: Ctx, Form(f): F
 pub async fn not_a_duplicate(State(st): State<AppState>, ctx: Ctx, Path(id): Path<Uuid>) -> Res {
     let mut conn = st.db.acquire().await?;
     let ok = crate::sync::dedupe::separate(&mut conn, id).await?;
+    classifier::classify_range(&mut conn, None, None).await?;
     Ok(if ok { ctx.redirect_notice("/accounts", "Shown as its own account, and it won't be matched again") } else { ctx.redirect_alert("/accounts", "That account isn't a duplicate") })
 }
 

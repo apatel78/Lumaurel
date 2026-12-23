@@ -95,7 +95,7 @@ function RecurringForm({ draft, cats, cadences, submit, onSave, onCancel, intere
       <label>
         Amount
         <input className="input" required inputMode="decimal" placeholder="15.49" value={d.amount} onChange={set("amount")} />
-        {(draft.payee || draft.followsActual) && <span className="muted">Replaced by the real amount whenever a charge posts</span>}
+        {(draft.payee || draft.followsActual) && <span className="muted">Kept until the next charge posts, then that amount is used</span>}
       </label>
       )}
       {!interest && (
@@ -141,13 +141,12 @@ function RecurringForm({ draft, cats, cadences, submit, onSave, onCancel, intere
 const monthlyInterest = (balance: number | null, apy: number) => (balance && balance > 0 && apy > 0 ? Math.round(balance * ((1 + apy / 100) ** (1 / 12) - 1)) : 0)
 
 /** Track a savings account's interest: no amount to type, just the account and (if you want) your own APY. */
-function InterestForm({ accounts, today, onSave, onCancel }: { accounts: HysaRow[]; today: string; onSave: (f: { account_id: string; apy: string; next_date: string }) => Promise<boolean>; onCancel: () => void }) {
+function InterestForm({ accounts, onSave, onCancel }: { accounts: HysaRow[]; onSave: (f: { account_id: string; apy: string }) => Promise<boolean>; onCancel: () => void }) {
   useReturnFocus()
   const [id, setId] = useState(accounts[0]?.id ?? "")
   const acct = accounts.find((a) => a.id === id)
   const auto = acct?.apy ? String(acct.apy.percent) : ""
   const [apy, setApy] = useState<string | null>(null)
-  const [date, setDate] = useState("")
   const shown = apy ?? auto
   const rate = Number(shown) || 0
   return (
@@ -157,7 +156,7 @@ function InterestForm({ accounts, today, onSave, onCancel }: { accounts: HysaRow
       onSubmit={async (e) => {
         e.preventDefault()
         // Only your own rate is sent; left alone it follows the account's rate on every sync.
-        await onSave({ account_id: id, apy: apy !== null && apy !== auto ? apy : "", next_date: date })
+        await onSave({ account_id: id, apy: apy !== null && apy !== auto ? apy : "" })
       }}
     >
       <label className="wide">
@@ -173,12 +172,6 @@ function InterestForm({ accounts, today, onSave, onCancel }: { accounts: HysaRow
       <label>
         APY %
         <input className="input" inputMode="decimal" maxLength={6} placeholder="3.80" value={shown} onChange={(e) => setApy(e.target.value.replace(/[^0-9.]/g, "").replace(/^(\d*\.?\d{0,2}).*$/, "$1"))} />
-      </label>
-      <label>
-        <span>
-          Next interest date <span className="muted">(optional)</span>
-        </span>
-        <input className="input" type="date" min={today} value={date} onChange={(e) => setDate(e.target.value)} />
       </label>
       <div className="hint wide">
         {rate > 0 ? (
@@ -455,7 +448,6 @@ export function RecurringPage({ o, version, run }: PageProps) {
           <h2>Track interest</h2>
           <InterestForm
             accounts={data.hysa.filter((h) => !h.tracked)}
-            today={o.today}
             onSave={async (f) => {
               const ok = await run(api.addInterest(f))
               if (ok) setEditing(null)

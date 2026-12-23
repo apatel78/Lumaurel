@@ -88,7 +88,12 @@ pub fn parse_access_url(access_url: &str) -> Result<Access, String> {
 /// Exchanges a one-time setup token for the long-lived access URL.
 pub async fn claim_setup_token(token: &str, http: &dyn Http) -> Result<String, ProviderError> {
     let claim = decode_setup_token(token).map_err(|m| ProviderError::new(m, ErrorKind::InvalidResponse))?;
-    let res = http.call("POST", claim.as_str(), vec![], Some(String::new()), Duration::from_secs(30)).await?;
+    let res = http.call("POST", claim.as_str(), vec![], Some(String::new()), Duration::from_secs(30)).await.map_err(|e| {
+        ProviderError::new(format!("Couldn't reach SimpleFIN ({}). Try again in a few minutes with the same token", e.message), ErrorKind::Network)
+    })?;
+    if res.status == 404 {
+        return Err(ProviderError::with_status("SimpleFIN doesn't know this token. It may have been cut off: copy all of it and try again", ErrorKind::Auth, 404));
+    }
     if res.status == 403 {
         return Err(ProviderError::with_status(
             "SimpleFIN says this token does not exist or was already claimed. Create a new token in SimpleFIN and try again; if you did not claim it yourself, revoke it there",
@@ -97,7 +102,7 @@ pub async fn claim_setup_token(token: &str, http: &dyn Http) -> Result<String, P
         ));
     }
     if !(200..300).contains(&res.status) {
-        return Err(ProviderError::with_status(format!("SimpleFIN claim failed ({})", res.status), ErrorKind::Network, res.status));
+        return Err(ProviderError::with_status(format!("SimpleFIN isn't working right now (error {}). Try again in a few minutes with the same token", res.status), ErrorKind::Network, res.status));
     }
     let access = res.body.trim().to_string();
     parse_access_url(&access).map_err(|m| ProviderError::new(m, ErrorKind::InvalidResponse))?;
@@ -146,7 +151,7 @@ impl Provider for SimpleFin {
             _ => {}
         }
         let body: Value = serde_json::from_str(&res.body)
-            .map_err(|_| ProviderError::new("SimpleFIN returned something that is not JSON", ErrorKind::InvalidResponse))?;
+            .map_err(|_| ProviderError::new("SimpleFIN sent an answer that couldn't be read. Try again in a while", ErrorKind::InvalidResponse))?;
         normalize(&body, self.tz)
     }
 }
@@ -179,7 +184,7 @@ fn trim_or_none(s: Option<String>) -> Option<String> {
 }
 
 fn protocol(msg: String) -> ProviderError {
-    ProviderError::new(format!("SimpleFIN response did not match the protocol: {msg}"), ErrorKind::InvalidResponse)
+    ProviderError::new(format!("SimpleFIN's answer had something missing ({msg}). Try again in a while"), ErrorKind::InvalidResponse)
 }
 
 /// Numbers may arrive as strings or JSON numbers.

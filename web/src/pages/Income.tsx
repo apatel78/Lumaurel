@@ -194,7 +194,7 @@ export function IncomePage({ o, version, run }: PageProps) {
         <ul className="cat-list">
           {categoryRows(o.categories, d.by_category).map(({ c, total_cents, count }) => (
             <li key={c?.id ?? "none"} className="cat-row">
-              <a className="cat-main" href={c ? `#/income/${c.id}?month=${d.month.key}` : "#/transactions?category=none"}>
+              <a className="cat-main" href={c ? `#/income/${c.id}?month=${d.month.key}` : `#/transactions?category=none&show=all&counts=income&from=${d.month.key}-01&to=${d.month.key}-${d.month.days_in_month}`}>
                 <CategoryMark c={c} />
                 <span className="grow">
                   <span className="t">{c?.name ?? "Uncategorized"}</span>

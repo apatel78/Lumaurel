@@ -72,7 +72,7 @@ export function SpendingPage({ o, version, run }: PageProps) {
   const pace = d.month.current ? d.month.day / d.month.days_in_month : null
   const max = Math.max(1, ...rows.map((r) => Math.max(r.spent_cents, r.limit_cents ?? 0)))
   const before = d.previous_same_days_cents ?? d.previous_cents
-  const change = before > 0 ? d.total_cents - before : null
+  const change = before > 0 && fullFrom(addMonths(d.month.key, -1), d.history_from) ? d.total_cents - before : null
   const monthName = monthTitle(d.month.key, o.today)
   const lastMonth = monthTitle(addMonths(d.month.key, -1), o.today)
   const average = usualMonth(d.trend, o.today, d.history_from)
@@ -91,7 +91,7 @@ export function SpendingPage({ o, version, run }: PageProps) {
         <Stat label="Spent" value={dollars(d.total_cents)} sub={d.month.current ? `Since ${txnDate(d.month.start)}` : `Over ${monthName}`} />
         <Stat
           label="Change"
-          rate={growth(d.total_cents, before)}
+          rate={change == null ? null : growth(d.total_cents, before)}
           value={change == null ? "—" : signed(change, dollars)}
           tone={!change ? undefined : change > 0 ? "bad" : "good"}
           sub={change == null ? "Not enough history yet" : d.month.current ? <span title={`Compared with the same days of ${lastMonth}`}>Since last month</span> : `Since ${lastMonth}`}
@@ -341,6 +341,9 @@ export function CategoryDetail({ id, o, version, run, kind }: PageProps & { id: 
 const shown = (t: SpendingCategoryPage["rows"][number]) => t.in_category_cents ?? t.amount_cents
 /** Filed here too, but its money counts in its main category. */
 const elsewhere = (t: Txn, id: number) => t.category_id !== id && !!t.also_category_ids?.includes(id)
+
+/** Whether your history covers a month from its start, so it can be compared with another. */
+export const fullFrom = (month: string, from?: string | null) => !from || from.slice(0, 10) <= `${month}-07`
 
 /**
  * The usual full month, and what it was before the latest one, to show where it's heading (Income's cards do the same).

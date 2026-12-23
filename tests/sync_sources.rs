@@ -306,7 +306,7 @@ async fn a_simplefin_only_user_syncs_from_the_button(db: PgPool) {
     // Straight away again: SimpleFIN's 15-minute wait, named.
     let r = a.send(a.sync_request()).await;
     assert_eq!(r.json()["status"], "skipped");
-    assert_eq!(r.json()["message"], "SimpleFIN is already up to date. Try again in 15 minutes");
+    assert_eq!(r.json()["message"], "SimpleFIN is already up to date. Try again in 1 minute");
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -325,7 +325,7 @@ async fn a_plaid_only_user_gets_transactions_holdings_and_history(db: PgPool) {
     assert_eq!(a.banks.sf.fetches(), 0);
     // Plaid's wait is two minutes, not SimpleFIN's fifteen.
     let r = a.runner().run(Trigger::Manual).await.unwrap();
-    assert_eq!(r.note.as_deref(), Some("Plaid is already up to date. Try again in 2 minutes"));
+    assert_eq!(r.note.as_deref(), Some("Plaid is already up to date. Try again in 1 minute"));
     a.age_requests(chase, 3).await;
     assert_eq!(a.runner().run(Trigger::Manual).await.unwrap().status, "ok");
 }
@@ -431,7 +431,7 @@ async fn the_same_connection_is_never_synced_twice_at_once(db: PgPool) {
     let second = a.send(a.sync_request()).await;
     // Plaid was already done by the first tab (fetched side by side); SimpleFIN is still busy with it.
     assert_eq!(second.json()["status"], "skipped", "{}", second.body);
-    assert_eq!(second.json()["message"], "SimpleFIN is already syncing. Plaid is already up to date. Try again in 2 minutes", "{}", second.body);
+    assert_eq!(second.json()["message"], "SimpleFIN is already syncing. Plaid is already up to date. Try again in 1 minute", "{}", second.body);
     // The daily job fires meanwhile: it leaves SimpleFIN to the run that has it and still syncs Plaid.
     let cron = a.runner().run(Trigger::Cron).await.unwrap();
     assert_eq!((source(&cron, sf).status, source(&cron, chase).status), ("busy", "ok"), "{cron:?}");
@@ -1035,4 +1035,115 @@ async fn connecting_simplefin_twice_at_once_makes_one_connection(db: PgPool) {
     let two = lumaurel::sync::connections::connect_simplefin(&a.state.db, &a.state.cfg, a.banks.as_ref(), &token);
     let (one, two) = tokio::join!(one, two);
     assert_eq!(one.unwrap(), two.unwrap());
+}
+
+// ---- Plaid keys pasted in the app, and the daily sync at home ----------------------------
+
+/// Plaid that knows one client, whose secret is for `env`, and one redirect address or none.
+struct KeyedPlaid {
+    env: &'static str,
+    redirect_allowed: bool,
+    seen: Mutex<Vec<String>>,
+}
+
+#[async_trait::async_trait]
+impl Http for KeyedPlaid {
+    async fn call(&self, _: &str, url: &str, _: Vec<(String, String)>, body: Option<String>, _: Duration) -> Result<Response, ProviderError> {
+        let b: Value = serde_json::from_str(&body.unwrap()).unwrap();
+        self.seen.lock().unwrap().push(url.to_string());
+        let no = |code: &str, m: &str| Ok(Response { status: 400, body: json!({ "error_code": code, "error_message": m }).to_string() });
+        if !url.starts_with(&format!("https://{}.plaid.com", self.env)) || b["client_id"] != "me" || b["secret"] != "right" {
+            return no("INVALID_API_KEYS", "invalid client_id or secret provided");
+        }
+        if b.get("redirect_uri").is_some() && !self.redirect_allowed {
+            return no("INVALID_FIELD", "OAuth redirect URI must be configured in the developer dashboard");
+        }
+        Ok(Response { status: 200, body: json!({ "link_token": "link-1", "institutions": [] }).to_string() })
+    }
+}
+
+async fn app_without_keys(db: PgPool, http: Arc<dyn Http>) -> (Router, AppState, String) {
+    let mut cfg = Config::for_tests();
+    cfg.app_url = "https://money.example.test".into();
+    let state = AppState::new(db, cfg, http).unwrap();
+    let token = sessions::start(&mut state.db.acquire().await.unwrap(), &state.keys.sessions, None, false, false, None).await.unwrap();
+    (web::router(state.clone(), "static"), state, format!("__Host-lumaurel_session={token}"))
+}
+
+async fn ask(r: &Router, cookie: &str, method: &str, uri: &str, body: &str) -> Reply {
+    let kind = if body.starts_with('{') { "application/json" } else { "application/x-www-form-urlencoded" };
+    let req = Request::builder().method(method).uri(uri).header(header::COOKIE, cookie).header(header::ORIGIN, "https://money.example.test")
+        .header(header::ACCEPT, "application/json").header(header::CONTENT_TYPE, kind).body(Body::from(body.to_string())).unwrap();
+    let res = r.clone().oneshot(req).await.unwrap();
+    Reply { status: res.status(), body: String::from_utf8_lossy(&res.into_body().collect().await.unwrap().to_bytes()).into_owned() }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn plaid_keys_can_be_pasted_in_the_app(db: PgPool) {
+    let bank = Arc::new(KeyedPlaid { env: "production", redirect_allowed: false, seen: Mutex::default() });
+    let (r, st, me) = app_without_keys(db.clone(), bank.clone()).await;
+    const KEYS: &str = "/settings/connections/plaid_keys";
+    let page = ask(&r, &me, "GET", "/settings/connections", "").await.body;
+    assert!(page.contains("name=\"client_id\"") && page.contains("https://money.example.test/plaid-oauth"), "{page}");
+
+    let bad = ask(&r, &me, "POST", KEYS, "client_id=me&secret=wrong").await;
+    assert!(bad.body.contains("didn't accept those keys"), "{}", bad.body);
+    assert_eq!(sqlx::query_scalar::<_, i64>("SELECT count(*) FROM app_settings WHERE key = 'plaid_keys'").fetch_one(&db).await.unwrap(), 0);
+
+    let ok = ask(&r, &me, "POST", KEYS, "client_id=+me+&secret=right").await;
+    assert!(ok.status.is_success(), "{}", ok.body);
+    let stored: Value = sqlx::query_scalar("SELECT value FROM app_settings WHERE key = 'plaid_keys'").fetch_one(&db).await.unwrap();
+    assert!(!stored.to_string().contains("right"), "encrypted");
+    let page = ask(&r, &me, "GET", "/settings/connections", "").await.body;
+    assert!(page.contains("Connect with Plaid") && !page.contains("right\""), "the secret never comes back");
+
+    // The address isn't on Plaid's list yet: it still connects, without it.
+    let link = ask(&r, &me, "POST", "/settings/connections/plaid_link_token", "{}").await;
+    assert_eq!(link.json()["linkToken"], "link-1", "{}", link.body);
+
+    // They stay out of backups.
+    let backup = lumaurel::backup::make(&mut db.acquire().await.unwrap(), chrono::Utc::now()).await;
+    let mut text = String::new();
+    std::io::Read::read_to_string(&mut flate2::read::GzDecoder::new(&backup.unwrap()[..]), &mut text).unwrap();
+    assert!(!text.contains("plaid_keys"));
+
+    // With a bank linked they can't be removed or swapped for another Plaid account's.
+    let id = lumaurel::sync::connections::connect_plaid(&db, lumaurel::providers::plaid_keys::with_saved(&db, &st.cfg).await.as_ref(), bank.as_ref(), "p", "Bank").await.unwrap();
+    assert!(!ask(&r, &me, "POST", "/settings/connections/plaid_keys/remove", "").await.status.is_success());
+    assert!(ask(&r, &me, "POST", KEYS, "client_id=other&secret=right").await.body.contains("belong to the Plaid account"));
+    sqlx::query("DELETE FROM connections WHERE id = $1").bind(id).execute(&db).await.unwrap();
+    assert!(ask(&r, &me, "POST", "/settings/connections/plaid_keys/remove", "").await.status.is_success());
+    assert!(ask(&r, &me, "GET", "/settings/connections", "").await.body.contains("name=\"client_id\""));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_sandbox_secret_is_recognised_and_the_settings_file_wins(db: PgPool) {
+    let bank = Arc::new(KeyedPlaid { env: "sandbox", redirect_allowed: true, seen: Mutex::default() });
+    let mut cfg = Config::for_tests();
+    let said = lumaurel::providers::plaid_keys::save(&db, &Arc::new(cfg.clone()), bank.as_ref(), "me", "right").await.unwrap();
+    assert!(said.contains("test banks"), "{said}");
+    let used = lumaurel::providers::plaid_keys::with_saved(&db, &Arc::new(cfg.clone())).await;
+    assert_eq!((used.plaid_env.as_str(), used.plaid_client_id.as_deref()), ("sandbox", Some("me")));
+    cfg.plaid_client_id = Some("file".into());
+    cfg.plaid_secret = Some("file".into());
+    let cfg = Arc::new(cfg);
+    assert_eq!(lumaurel::providers::plaid_keys::with_saved(&db, &cfg).await.plaid_client_id.as_deref(), Some("file"));
+    assert!(lumaurel::providers::plaid_keys::save(&db, &cfg, bank.as_ref(), "me", "right").await.unwrap_err().contains("settings file"));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn the_daily_sync_at_home_runs_once_a_day(db: PgPool) {
+    use lumaurel::sync::daily::due;
+    assert!(!due(&db).await.unwrap(), "nothing connected");
+    let a = app(db.clone()).await;
+    a.simplefin().await;
+    assert!(!due(&db).await.unwrap(), "just connected");
+    sqlx::query("UPDATE connections SET created_at = now() - interval '2 days'").execute(&db).await.unwrap();
+    assert!(due(&db).await.unwrap());
+    a.runner().run(Trigger::Cron).await.unwrap();
+    assert!(!due(&db).await.unwrap(), "done for today");
+    sqlx::query("UPDATE sync_runs SET started_at = started_at - interval '25 hours'").execute(&db).await.unwrap();
+    assert!(due(&db).await.unwrap());
+    lumaurel::demo::mark_sample(&db).await.unwrap();
+    assert!(!due(&db).await.unwrap(), "the made-up accounts have no bank to ask");
 }

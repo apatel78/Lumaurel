@@ -33,7 +33,7 @@ use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, NaiveDate, Utc};
 use regex::Regex;
-use sqlx::PgConnection;
+use sqlx::{Connection, PgConnection};
 use std::sync::LazyLock;
 use uuid::Uuid;
 
@@ -565,6 +565,9 @@ async fn restore_first_copies(db: &mut PgConnection) -> sqlx::Result<()> {
     Ok(())
 }
 
+/// What can be tied to one account, and by which column.
+const POINTS_AT_ACCOUNT: [(&str, &str); 3] = [("category_rules", "account_id"), ("recurring", "interest_account_id"), ("recurring", "loan_account_id")];
+
 fn lent_key(from: Uuid, to: Uuid) -> String {
     format!("lent:{from}:{to}")
 }
@@ -575,12 +578,27 @@ async fn give_back_settings(db: &mut PgConnection, from: Uuid, to: Uuid) -> sqlx
     let Some(lent) = settings::get(&mut *db, &key).await? else { return Ok(()) };
     sqlx::query(
         "UPDATE accounts SET display_name = nullif(display_name, $2->>'name'), interest_rate_bps = nullif(interest_rate_bps, ($2->>'rate')::int),
-           monthly_payment_cents = nullif(monthly_payment_cents, ($2->>'payment')::bigint) WHERE id = $1",
+           monthly_payment_cents = nullif(monthly_payment_cents, ($2->>'payment')::bigint),
+           type_locked = type_locked AND ($2->>'type' IS NULL OR account_type <> $2->>'type'),
+           account_type = CASE WHEN account_type = $2->>'type' THEN $2->>'own_type' ELSE account_type END
+         WHERE id = $1",
     )
     .bind(to)
     .bind(&lent)
     .execute(&mut *db)
     .await?;
+    // The rules and recurring items that came along go back with it.
+    for (table, column) in POINTS_AT_ACCOUNT {
+        sqlx::query(&format!(
+            "UPDATE {table} SET {column} = $1 WHERE {column} = $2 AND to_jsonb(id) <@ coalesce($3->'{table}.{column}', '[]')
+               AND NOT EXISTS (SELECT 1 FROM {table} x WHERE '{table}' = 'recurring' AND x.{column} = $1)"
+        ))
+        .bind(from)
+        .bind(to)
+        .bind(&lent)
+        .execute(&mut *db)
+        .await?;
+    }
     sqlx::query("DELETE FROM app_settings WHERE key = $1").bind(&key).execute(db).await?;
     Ok(())
 }
@@ -590,19 +608,19 @@ async fn give_back_settings(db: &mut PgConnection, from: Uuid, to: Uuid) -> sqlx
 /// using, so its type and spending choice win too.
 async fn carry_settings(db: &mut PgConnection, from: Uuid, to: Uuid, was_counted: bool) -> sqlx::Result<()> {
     // Noted, so "Not a duplicate" can take it back out.
-    let lent: serde_json::Value = sqlx::query_scalar(
+    let mut lent: serde_json::Value = sqlx::query_scalar(
         "SELECT jsonb_build_object('name', CASE WHEN t.display_name IS NULL THEN f.display_name END,
                                    'rate', CASE WHEN t.interest_rate_bps IS NULL THEN f.interest_rate_bps END,
-                                   'payment', CASE WHEN t.monthly_payment_cents IS NULL THEN f.monthly_payment_cents END)
+                                   'payment', CASE WHEN t.monthly_payment_cents IS NULL THEN f.monthly_payment_cents END,
+                                   'type', CASE WHEN $3 AND f.type_locked AND NOT t.type_locked THEN f.account_type END,
+                                   'own_type', CASE WHEN $3 AND f.type_locked AND NOT t.type_locked THEN t.account_type END)
          FROM accounts f, accounts t WHERE f.id = $1 AND t.id = $2",
     )
     .bind(from)
     .bind(to)
+    .bind(was_counted)
     .fetch_one(&mut *db)
     .await?;
-    if lent.as_object().is_some_and(|o| o.values().any(|v| !v.is_null())) {
-        settings::set(&mut *db, &lent_key(from, to), &lent).await?;
-    }
     sqlx::query(
         "UPDATE accounts t SET display_name = coalesce(t.display_name, f.display_name),
            interest_rate_bps = coalesce(t.interest_rate_bps, f.interest_rate_bps),
@@ -618,12 +636,20 @@ async fn carry_settings(db: &mut PgConnection, from: Uuid, to: Uuid, was_counted
     .bind(was_counted)
     .execute(&mut *db)
     .await?;
-    for (table, column) in [("category_rules", "account_id"), ("recurring", "interest_account_id"), ("recurring", "loan_account_id")] {
-        sqlx::query(&format!("UPDATE {table} SET {column} = $2 WHERE {column} = $1 AND NOT EXISTS (SELECT 1 FROM {table} x WHERE '{table}' = 'recurring' AND x.{column} = $2)"))
-            .bind(from)
-            .bind(to)
-            .execute(&mut *db)
-            .await?;
+    for (table, column) in POINTS_AT_ACCOUNT {
+        let moved: Vec<i64> = sqlx::query_scalar(&format!(
+            "UPDATE {table} SET {column} = $2 WHERE {column} = $1 AND NOT EXISTS (SELECT 1 FROM {table} x WHERE '{table}' = 'recurring' AND x.{column} = $2) RETURNING id"
+        ))
+        .bind(from)
+        .bind(to)
+        .fetch_all(&mut *db)
+        .await?;
+        if !moved.is_empty() {
+            lent[format!("{table}.{column}")] = serde_json::json!(moved);
+        }
+    }
+    if lent.as_object().is_some_and(|o| o.values().any(|v| !v.is_null())) {
+        settings::set(&mut *db, &lent_key(from, to), &lent).await?;
     }
     Ok(())
 }
@@ -692,13 +718,22 @@ pub fn same_transactions(a: &[TxnRow], b: &[TxnRow]) -> HashMap<Uuid, Uuid> {
             out.insert(a[i].id, b[j].id);
         }
     }
-    // Still pending on one side at one amount, posted on the other at another (a tip): one charge, not two.
-    for waiting_a in [true, false] {
+    // Still pending on one side at one amount, posted on the other at another (a tip): one charge, not two. Or pending
+    // on both, when one has already heard of the tip.
+    for (waiting_a, waiting_b) in [(true, false), (false, true), (true, true)] {
         fn left<'r>(rows: &'r [TxnRow], used: &[bool], pending: bool) -> Vec<(Uuid, NaiveDate, i64, &'r str)> {
             rows.iter().zip(used).filter(|(r, u)| !**u && r.pending == pending).map(|(r, _)| (r.id, r.date, r.amount, r.payee.as_str())).collect()
         }
-        let (x, y) = (left(a, &used_a, waiting_a), left(b, &used_b, !waiting_a));
-        out.extend(super::txn_ingest::match_changed_amounts(&x, &y));
+        let (x, y) = (left(a, &used_a, waiting_a), left(b, &used_b, waiting_b));
+        let found = super::txn_ingest::match_changed_amounts(&x, &y);
+        for (i, r) in a.iter().enumerate() {
+            used_a[i] |= found.contains_key(&r.id);
+        }
+        let theirs: HashSet<Uuid> = found.values().copied().collect();
+        for (j, r) in b.iter().enumerate() {
+            used_b[j] |= theirs.contains(&r.id);
+        }
+        out.extend(found);
     }
     out
 }
@@ -775,18 +810,22 @@ pub(super) async fn carry_edits(db: &mut PgConnection, from: Uuid, to: Uuid) -> 
     .bind(to)
     .execute(&mut *db)
     .await?;
-    // Splits only fit a transaction of the same amount.
-    sqlx::query(
+    // Copied and made to fit in one go: splits that don't add up are refused when a transaction ends.
+    let mut tx = db.begin().await?;
+    let copied = sqlx::query(
         "INSERT INTO transaction_splits (transaction_id, amount_cents, category_id, note, position)
          SELECT $2, s.amount_cents, s.category_id, s.note, s.position FROM transaction_splits s
-         WHERE s.transaction_id = $1 AND NOT EXISTS (SELECT 1 FROM transaction_splits x WHERE x.transaction_id = $2)
-           AND (SELECT amount_cents FROM transactions WHERE id = $1) = (SELECT amount_cents FROM transactions WHERE id = $2)",
+         WHERE s.transaction_id = $1 AND NOT EXISTS (SELECT 1 FROM transaction_splits x WHERE x.transaction_id = $2)",
     )
     .bind(from)
     .bind(to)
-    .execute(&mut *db)
+    .execute(&mut *tx)
     .await?;
-    Ok(())
+    // It may have settled at another amount (a tip).
+    if copied.rows_affected() > 0 {
+        super::txn_ingest::refit_splits(&mut tx, to).await?;
+    }
+    tx.commit().await
 }
 
 /// Makes what you set on `to` the same as on `from`, the one you've been looking at: an older note, category or split
@@ -832,19 +871,25 @@ async fn load_txns(db: &mut PgConnection, account: Uuid, not_from: Option<Uuid>,
 
 /// The counted account gets a copy of each transaction only its duplicate has; one both have counts once.
 async fn pool_transactions(db: &mut PgConnection, dup: Uuid, kept: Uuid) -> sqlx::Result<()> {
-    // Copies follow the row they came from (a pending charge that posted, a reworded description).
-    sqlx::query(
-        "UPDATE transactions m SET posted_date = d.posted_date, transacted_date = d.transacted_date, description_raw = d.description_raw,
+    // Copies follow the row they came from (a pending charge that posted, a reworded description, a changed amount).
+    let mut tx = db.begin().await?;
+    let followed: Vec<Uuid> = sqlx::query_scalar(
+        "UPDATE transactions m SET amount_cents = d.amount_cents, posted_date = d.posted_date, transacted_date = d.transacted_date, description_raw = d.description_raw,
            payee_raw = d.payee_raw, payee_normalized = d.payee_normalized, memo = d.memo, pending = d.pending, updated_at = now()
          FROM transactions d
-         WHERE m.account_id = $2 AND m.merged_from = $1 AND d.account_id = $1 AND m.source_txn_id = 'merged:' || d.id AND d.amount_cents = m.amount_cents
-           AND (m.posted_date, m.transacted_date, m.description_raw, m.payee_raw, m.memo, m.pending)
-               IS DISTINCT FROM (d.posted_date, d.transacted_date, d.description_raw, d.payee_raw, d.memo, d.pending)",
+         WHERE m.account_id = $2 AND m.merged_from = $1 AND d.account_id = $1 AND m.source_txn_id = 'merged:' || d.id
+           AND (m.amount_cents, m.posted_date, m.transacted_date, m.description_raw, m.payee_raw, m.memo, m.pending)
+               IS DISTINCT FROM (d.amount_cents, d.posted_date, d.transacted_date, d.description_raw, d.payee_raw, d.memo, d.pending)
+         RETURNING m.id",
     )
     .bind(dup)
     .bind(kept)
-    .execute(&mut *db)
+    .fetch_all(&mut *tx)
     .await?;
+    for id in followed {
+        super::txn_ingest::refit_splits(&mut tx, id).await?;
+    }
+    tx.commit().await?;
     let (theirs, theirs_edited) = load_txns(db, dup, None, true).await?;
     // Everything the counted account has that didn't come from this duplicate (its own, and copies from a third source).
     let (ours, ours_edited) = load_txns(db, kept, Some(dup), false).await?;

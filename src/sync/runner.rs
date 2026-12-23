@@ -33,6 +33,7 @@ use crate::income;
 use crate::models::{NOT_SPENDING, guess_account_type, settings};
 use crate::providers::http::Http;
 use crate::providers::plaid::{Item, NOT_READY, Plaid};
+use crate::providers::plaid_keys;
 use crate::providers::simplefin::SimpleFin;
 use crate::providers::{Message, Provider, Txn, ProviderError, Range, Snapshot, secret_box};
 
@@ -351,7 +352,7 @@ impl Runner {
             }
             "plaid" => {
                 if !self.cfg.plaid_configured() {
-                    return Err("Plaid is not set up. Add PLAID_CLIENT_ID and PLAID_SECRET to the app's environment variables".into());
+                    return Err("Plaid isn't set up. Add its keys on the Connections page".into());
                 }
                 let item: Item = serde_json::from_str(&secret_box::decrypt(key, &c.secret_encrypted, secret_box::AAD_PLAID)?)
                     .map_err(|_| "Stored Plaid access is unreadable")?;
@@ -491,6 +492,11 @@ impl Runner {
     /// Syncs the given connections (all of them for None). Others are left alone: no requests to
     /// them, and their messages, budgets and history downloads are untouched.
     pub async fn run_only(&self, trigger: Trigger, only: Option<&[Uuid]>) -> sqlx::Result<RunResult> {
+        let me = Runner { cfg: plaid_keys::with_saved(&self.db, &self.cfg).await, ..self.clone() };
+        me.run_claimed(trigger, only).await
+    }
+
+    async fn run_claimed(&self, trigger: Trigger, only: Option<&[Uuid]>) -> sqlx::Result<RunResult> {
         let now = self.now.unwrap_or_else(Utc::now);
         let run_id = self.open_run(trigger, now).await?;
         let mut guard = RunGuard { db: self.db.clone(), run_id, claims: vec![], done: false };
@@ -630,7 +636,7 @@ impl Runner {
             // The same account through two sources counts once (before income, so it isn't doubled either).
             match super::dedupe::link(&mut conn).await {
                 Ok(0) => {}
-                Ok(n) => notes.push(format!("{n} account{} seen through two sources now count{} once (see Accounts → hidden)", if n == 1 { "" } else { "s" }, if n == 1 { "s" } else { "" })),
+                Ok(n) => notes.push(format!("{n} account{} seen through two sources now count{} once", if n == 1 { "" } else { "s" }, if n == 1 { "s" } else { "" })),
                 Err(e) => tracing::error!("Duplicate account check failed: {e}"),
             }
             // Recurring amounts follow what really posted, and interest follows each savings account's balance and APY.
@@ -668,7 +674,15 @@ impl Runner {
             .bind(now)
             .fetch_one(&self.db)
             .await?;
-            added = added.min(counted);
+            // A pending one that settled was already there.
+            let settled: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM archived_transactions x JOIN accounts a ON a.id = x.account_id
+                 WHERE x.reason = 'replaced_by_posted' AND x.replaced_by_source_txn_id IS NOT NULL AND x.archived_at >= $1 AND a.duplicate_of IS NULL",
+            )
+            .bind(now)
+            .fetch_one(&self.db)
+            .await?;
+            added = added.min((counted - settled).max(0));
         }
         let updated: i64 = outcomes.iter().map(|o| o.updated).sum();
         let note = if notes.is_empty() { None } else { Some(crate::util::sentences(&notes)) };
@@ -741,6 +755,8 @@ impl Runner {
                 o.held_back = true;
                 o.source.status = "out_of_requests";
             } else {
+                // Just connected: it's only a minute.
+                let mins = if now - c.created_at <= Duration::hours(1) { 1 } else { mins };
                 o.wait = Some((mins, None));
                 o.source.status = "cooldown";
             }

@@ -42,6 +42,19 @@ fn change_reply(ctx: &Ctx, message: &str) -> Res {
     Ok(ctx.redirect_notice(&ctx.back_or("/transactions"), message))
 }
 
+/// `change_reply` for a change that can be taken back: `undo_id` is what bulk_undo takes for this very one.
+fn undoable_reply(ctx: &Ctx, message: &str, undo_id: Uuid) -> Res {
+    if ctx.wants_json {
+        return Ok(Json(json!({ "ok": true, "message": message, "undo_id": undo_id })).into_response());
+    }
+    change_reply(ctx, message)
+}
+
+/// Which change to take back; the last one when it isn't said.
+pub(super) fn undo_id(pairs: &[(String, String)]) -> Result<Option<Uuid>, &'static str> {
+    first_value(pairs, "undo_id").map(|v| v.parse().map_err(|_| "Nothing to undo")).transpose()
+}
+
 pub(super) fn error_reply(ctx: &Ctx, message: &str) -> Response {
     ctx.redirect_alert(&ctx.back_or("/transactions"), message)
 }
@@ -70,9 +83,14 @@ pub async fn set_category(State(st): State<AppState>, ctx: Ctx, Path(id): Path<U
     edits::remember_rules(&mut tx, if always { std::slice::from_ref(&id) } else { &[] }).await?;
     match edits::set_category(&mut tx, &[id], cat, if always { Reach::Always } else { Reach::Once }).await {
         Ok(others) => {
-            edits::keep_changes(&mut tx, &[id]).await?;
+            let undo = edits::keep_changes(&mut tx, &[id]).await?;
+            let matched = if others.is_some() { edits::matched_elsewhere(&mut tx, id, cat).await? } else { 0 };
             tx.commit().await?;
-            change_reply(&ctx, &saved_message(others))
+            let mut said = saved_message(others);
+            if matched > 0 {
+                said = format!("{said}. {} matched as a transfer, so {}", if matched == 1 { "1 other is".into() } else { format!("{matched} others are") }, if matched == 1 { "it stays one" } else { "they stay that way" });
+            }
+            undoable_reply(&ctx, &said, undo)
         }
         Err(e) => edit_failed(&ctx, e),
     }
@@ -115,18 +133,22 @@ pub async fn bulk_category(State(st): State<AppState>, ctx: Ctx, Form(pairs): Fo
     };
     match result {
         Ok(()) => {
-            edits::keep_changes(&mut tx, &ids).await?;
+            let undo = edits::keep_changes(&mut tx, &ids).await?;
             tx.commit().await?;
-            change_reply(&ctx, &format!("Updated {}", pluralize(ids.len() as i64, "transaction")))
+            undoable_reply(&ctx, &format!("Updated {}", pluralize(ids.len() as i64, "transaction")), undo)
         }
         Err(e) => edit_failed(&ctx, e),
     }
 }
 
-/// POST /transactions/bulk_undo: put the last category change (one or many) back the way it was.
-pub async fn bulk_undo(State(st): State<AppState>, ctx: Ctx) -> Res {
+/// POST /transactions/bulk_undo: undo_id (the last one if left out). Puts a category change (one or many) back the way it was.
+pub async fn bulk_undo(State(st): State<AppState>, ctx: Ctx, Form(p): Form<Vec<(String, String)>>) -> Res {
+    let change = match undo_id(&p) {
+        Ok(c) => c,
+        Err(e) => return Ok(error_reply(&ctx, e)),
+    };
     let mut tx = st.db.begin().await?;
-    match edits::undo_bulk(&mut tx).await {
+    match edits::undo_bulk(&mut tx, change).await {
         Ok((n, left)) => {
             tx.commit().await?;
             let kept = if left > 0 { format!(", but not the {left} you changed since") } else { String::new() };

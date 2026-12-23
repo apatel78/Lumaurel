@@ -149,10 +149,11 @@ pub async fn income(State(st): State<AppState>, ctx: Ctx, Query(q): Query<MonthQ
     let mut conn = st.db.acquire().await?;
     let month = month_of(&q, ctx.today);
     let months = sources::monthly(&mut conn, month, 12).await?;
-    let (average, average_months) = sources::average_monthly(&months, month_start(ctx.today));
+    let since = sources::history_from(&mut conn).await?;
+    let (average, average_months) = sources::average_monthly(&months, month_start(ctx.today), since);
     // The average before the latest full month, to show where it's heading.
     let latest_full = months.iter().rev().map(|m| m.month).find(|m| *m < month_start(ctx.today));
-    let (average_before, _) = latest_full.map_or((0, 0), |m| sources::average_monthly(&months, m));
+    let (average_before, _) = latest_full.map_or((0, 0), |m| sources::average_monthly(&months, m, since));
     let rows: Vec<(i64, String, String, String, Option<i64>, i64, i32, NaiveDate, String)> = sqlx::query_as(
         "SELECT id, name, cadence, status, category_id, typical_amount_cents, deposit_count, last_seen, payee_normalized FROM income_sources WHERE status <> 'removed' ORDER BY status = 'suggested' DESC, last_seen DESC",
     )
@@ -169,6 +170,7 @@ pub async fn income(State(st): State<AppState>, ctx: Ctx, Query(q): Query<MonthQ
         "by_category": by_category.into_iter().map(|(id, total, count)| json!({ "category_id": id, "total_cents": total, "count": count })).collect::<Vec<_>>(),
         "previous_cents": previous,
         "previous_until": until,
+        "history_from": since,
         "payers": payers.into_iter().map(|(p, n, last)| json!({ "payee": p, "name": payees::display(&p), "count": n, "last_seen": last })).collect::<Vec<_>>(),
         "average_cents": average,
         "average_before_cents": average_before,
@@ -218,12 +220,7 @@ pub async fn income_year(State(st): State<AppState>, ctx: Ctx, Query(q): Query<Y
     let months = sources::monthly(&mut conn, dec, 12).await?;
     let lines = sources::by_payer(&mut conn, jan, month_end(dec)).await?;
     // Pay from before the first bank transaction isn't here, which matters on a tax return.
-    let since: Option<NaiveDate> = sqlx::query_scalar(
-        "SELECT min(t.posted_date) FROM transactions t JOIN accounts a ON a.id = t.account_id
-         WHERE NOT a.hidden AND a.account_type IN ('checking', 'savings', 'hysa')",
-    )
-    .fetch_one(&mut *conn)
-    .await?;
+    let since = sources::history_from(&mut conn).await?;
     Ok(Json(json!({
         "year": year,
         "years": years,
@@ -264,6 +261,7 @@ pub async fn income_category(State(st): State<AppState>, ctx: Ctx, Path(id): Pat
         "spent_cents": trend.last().map(|t| t.1).unwrap_or(0),
         "limit_cents": null,
         "trend": series(&trend),
+        "history_from": sources::history_from(&mut conn).await?,
         "merchants": payers.into_iter().map(|(payee, name, cents, count)| json!({ "name": name.unwrap_or_else(|| payees::display(&payee)), "payee": payee, "spent_cents": cents, "count": count })).collect::<Vec<_>>(),
         "rows": rows,
         "more": more,
@@ -425,7 +423,7 @@ fn account_json(a: &Account, now: chrono::DateTime<chrono::Utc>, tz: chrono_tz::
         "type_label": a.type_label(), "group": a.group(), "group_label": models::group_label(a.group()), "balance_cents": a.display_cents(),
         "balance_date": a.balance_date, "updated_on": updated_on(a, tz), "is_manual": a.is_manual, "hidden": a.hidden, "include_in_spending": a.include_in_spending,
         "stale": a.stale(now), "last_new_data_at": a.last_new_data_at,
-        "source": a.provider.as_deref().map(models::provider_label).unwrap_or(if a.is_manual { "Manual" } else { "Disconnected" }),
+        "source": a.provider.as_deref().map(models::provider_label).or(a.other_provider.as_deref().map(models::provider_label)).unwrap_or(if a.is_manual { "Manual" } else { "Disconnected" }),
         "duplicate_of": a.duplicate_of, "closed_on": a.closed_on,
     })
 }

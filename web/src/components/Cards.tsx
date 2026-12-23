@@ -76,7 +76,7 @@ export function NetWorthCard({ o }: { o: Overview }) {
       ? `Investments are only on record since ${within(shortDate(o.net_worth_since))}, so before that the line shows them at that day's value. Cash and cards are worked back from transactions`
       : "Cash and card history is worked back from transactions"
   return (
-    <Card title="Net worth" style={{ flex: "2 1 520px", gap: 12 }} sub={<span className="sub" title={how}>{from && points.length === o.net_worth.length && points.length < 360 ? `Since ${within(shortDate(from[0]))}` : range === "1M" ? "Last month" : range === "3M" ? "Last 3 months" : "Last 12 months"}</span>} head={<div className="seg" role="group" aria-label="Period">
+    <Card title="Net worth" style={{ flex: "2 1 520px", gap: 12 }} sub={<span className="sub" title={how}>{from && points.length === o.net_worth.length && points.length < 360 ? `Since ${within(shortDate(from[0]))}` : range === "1M" ? "Last month" : range === "3M" ? "Last 3 months" : range === "All" && from ? `Since ${within(shortDate(from[0]))}` : "Last 12 months"}</span>} head={<div className="seg" role="group" aria-label="Period">
           {RANGES.map((r) => (
             <button key={r.key} aria-pressed={range === r.key} onClick={() => setRange(r.key)}>
               {r.key}
@@ -242,7 +242,7 @@ export function GetStarted({ onDemo }: { onDemo: () => void }) {
         <li className="rec">
           <div className="grow">
             <div className="t">Connect your bank</div>
-            <div className="s">Through Plaid or SimpleFIN, then transactions arrive on their own. <a href="/settings/connections#guide">How it works</a></div>
+            <div className="s">Through Plaid or SimpleFIN, then transactions arrive on their own. <a href="/settings/connections?add=1">How it works</a></div>
           </div>
           <a className="btn-accent" href="/settings/connections">
             Connect

@@ -1,0 +1,5 @@
+<form method="post" action="/settings/connections/plaid_keys" class="stack">
+  <label class="field"><span>Client ID</span><input type="text" name="client_id" required maxlength="200" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+  <label class="field"><span>Production secret</span><input type="password" name="secret" required maxlength="200" autocomplete="off"></label>
+  <div><button class="btn{% if !plaid %} primary{% endif %}" data-busy="Checking with Plaid…">Save keys</button></div>
+</form>

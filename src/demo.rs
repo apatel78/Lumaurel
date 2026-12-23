@@ -233,11 +233,33 @@ impl Demo {
     }
 }
 
+/// Locks a session that's in demo mode when a passkey is needed to leave it: one that signed in again with demo mode
+/// still on, or was in it before the setting was turned on elsewhere. True if it's locked now.
+/// Requests sent just before a passkey let it out don't lock it again.
+pub async fn lock_if_required(db: &PgPool, session: &str) -> sqlx::Result<bool> {
+    let r = sqlx::query(
+        "UPDATE owner_sessions SET demo_locked = true
+         WHERE id = $1 AND (demo_left_at IS NULL OR demo_left_at < now() - interval '1 minute')
+           AND EXISTS (SELECT 1 FROM app_settings WHERE key = 'demo_requires_passkey' AND value = 'true'::jsonb)",
+    )
+    .bind(session)
+    .execute(db)
+    .await?;
+    Ok(r.rows_affected() == 1)
+}
+
 /// Sends a signed-in request to the demo copy of the app when the demo cookie is set.
 pub async fn switch(State((demo, app)): State<(Arc<Demo>, Router)>, req: Request, next: Next) -> Response {
     let cookie_on = CookieJar::from_headers(req.headers()).get(DEMO_COOKIE).is_some_and(|c| c.value() == "1");
     // A locked session is in demo whatever its cookie says: only a passkey gets it out.
-    let locked = req.extensions().get::<Session>().is_some_and(|s| s.demo_locked);
+    let locked = match req.extensions().get::<Session>() {
+        Some(s) if s.demo_locked => true,
+        Some(s) if cookie_on => match lock_if_required(&demo.real, &s.id).await {
+            Ok(locked) => locked,
+            Err(e) => return AppError::from(e).into_response(),
+        },
+        _ => false,
+    };
     // These decide whether you're in demo, so they always talk to the real app.
     if req.uri().path().starts_with("/api/v1/demo/") {
         return next.run(req).await;

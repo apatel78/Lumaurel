@@ -34,7 +34,24 @@
         <p class="danger" data-plaid-error></p>
       </div>
       {% else %}
-      <p class="muted">Plaid isn't set up here. Whoever runs this app has to add its keys first: <a href="https://github.com/apatel78/Lumaurel#connect-your-banks" rel="noreferrer" target="_blank">how to set it up</a></p>
+      {% if pretend %}
+      <p class="muted">Turn off demo mode to set up Plaid</p>
+      {% else %}
+      <ol>
+        <li><a href="https://dashboard.plaid.com/signup" rel="noreferrer" target="_blank">Create a Plaid account</a> and apply for the <a href="https://dashboard.plaid.com/trial-plan" rel="noreferrer" target="_blank">Trial plan</a>.</li>
+        {% if plaid_address_ok %}<li>There, open Developers → API → Allowed redirect URIs and add this address. <span class="copy-line"><code>{{ plaid_address }}</code> <button type="button" class="btn small" data-copy="{{ plaid_address }}">Copy</button></span></li>{% endif %}
+        <li>Open Developers → Keys, and paste the client ID and Production secret here. They're stored encrypted.</li>
+      </ol>
+      {% include "plaid_keys.html" %}
+      {% endif %}
+      {% endif %}
+      {% if plaid_saved %}
+      <details class="conn-accounts">
+        <summary>Change Plaid's keys</summary>
+        {% if plaid_address_ok %}<p class="muted">If a large bank won't open its sign-in page, check that this address is in Plaid under Developers → API → Allowed redirect URIs. <span class="copy-line"><code>{{ plaid_address }}</code> <button type="button" class="btn small" data-copy="{{ plaid_address }}">Copy</button></span></p>{% endif %}
+        {% include "plaid_keys.html" %}
+        <form method="post" action="/settings/connections/plaid_keys/remove" data-confirm="Remove Plaid's keys? You can paste them again later."><button class="btn small danger">Remove keys</button></form>
+      </details>
       {% endif %}
     </div>
     <div class="way">
@@ -63,7 +80,7 @@
       {% endif %}
     </div>
   </div>
-  <details class="conn-accounts">
+  <details class="conn-accounts" data-remember="guide">
     <summary>What happens next, and if something doesn't work</summary>
     <ul class="plain-list">
       <li>The first download can take a few minutes. After that it updates by itself every day, and Sync now asks right away.</li>
@@ -115,7 +132,7 @@
             <td data-label="Source">{{ row.source }}{% if row.source.contains(" + ") %}<br><small class="muted">Counted once</small>{% endif %}</td>
             <td data-label="Balance" class="{{ a.balance.css() }}">
               {% if let Some(c) = a.facts.balance_cents %}<span class="amount">{{ l.money(c) }}</span>{% else %}{{ a.balance.label() }}{% if let Some(act) = a.balance.action() %}<form method="post" action="/settings/coverage/account/{{ a.facts.id }}/skip" class="inline"><input type="hidden" name="check" value="balance"><input type="hidden" name="action" value="{{ act.0 }}"><button class="btn small">{{ act.1 }}</button></form>{% endif %}{% endif %}
-              {% if let Some(d) = a.facts.balance_date %}<br><small class="{% if a.fresh %}muted{% else %}warn{% endif %}">As of {{ crate::ui::within(self.short(d)) }}</small>{% endif %}
+              {% if let Some(d) = a.facts.balance_date %}<br><small class="{% if a.fresh %}muted{% else %}warn{% endif %}">Updated {{ crate::ui::within(self.short(d)) }}</small>{% endif %}
             </td>
             <td data-label="Transactions" class="{{ a.transactions.css() }}">
               {% if a.facts.txn_count > 0 %}{{ crate::ui::delimit(a.facts.txn_count) }}
@@ -131,6 +148,7 @@
       {% if !b.hidden.is_empty() %}<p class="muted bank-note">Hidden or closed: {{ b.hidden.join(", ") }}</p>{% endif %}
       {% if b.simplefin %}<p class="muted bank-note">To take this bank off SimpleFIN, remove it on SimpleFIN's website</p>{% endif %}
       {% for p in b.plaid %}
+      {% if let Some(names) = b.brought_by(p.id) %}<p class="muted bank-note">Sign-in for {{ names }}</p>{% endif %}
       <div class="row bank-options">
         {% if b.need.is_none() %}
         <div data-plaid data-token-url="/settings/connections/plaid_link_token" data-done-url="/settings/connections/{{ p.id }}/reconnected" data-connection="{{ p.id }}" data-institution="{{ p.name }}">
@@ -138,7 +156,7 @@
           <p class="danger" data-plaid-error></p>
         </div>
         {% endif %}
-        <form method="post" action="/settings/connections/{{ p.id }}/remove" class="inline" data-confirm="{{ b.remove_question() }}"><button class="btn small danger">Remove{% if b.simplefin || b.plaid.len() > 1 %} from Plaid{% endif %}</button></form>
+        <form method="post" action="/settings/connections/{{ p.id }}/remove" class="inline" data-confirm="{{ b.remove_question(p.id) }}"><button class="btn small danger">Remove{% if b.simplefin || b.plaid.len() > 1 %} from Plaid{% endif %}</button></form>
       </div>
       {% endfor %}
       {% if let Some(id) = b.watched_id %}

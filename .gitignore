@@ -35,8 +35,9 @@ web/test-results/
 web/playwright-report/
 .claude/settings.local.json
 
-# Notes stay local: the README is the only Markdown file in the repo
+# Notes stay local: only the README and the guides in docs/ are in the repo
 *.md
 !/README.md
+!/docs/*.md
 .neon
 node_modules/

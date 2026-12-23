@@ -205,13 +205,15 @@ pub fn monthly_interest(balance_cents: i64, apy_percent: f64) -> i64 {
 pub async fn refresh_actuals(conn: &mut PgConnection) -> sqlx::Result<()> {
     sqlx::query(
         "UPDATE recurring r SET amount_cents = t.amount_cents
-         FROM (SELECT DISTINCT ON (payee_normalized, sign(amount_cents)) payee_normalized, amount_cents FROM transactions
+         FROM (SELECT DISTINCT ON (payee_normalized, sign(amount_cents)) payee_normalized, amount_cents, posted_date, created_at FROM transactions
                -- Payments to a loan servicer are filed as transfers, and are what those bills follow.
                WHERE NOT pending AND payee_normalized <> '' AND kind <> 'refund'
                  AND (kind <> 'transfer' OR (amount_cents < 0 AND upper(description_raw || ' ' || coalesce(payee_raw, '')) ~ $1))
                ORDER BY payee_normalized, sign(amount_cents), posted_date DESC, created_at DESC) t
          WHERE r.payee_normalized = t.payee_normalized AND r.interest_account_id IS NULL AND r.amount_cents <> t.amount_cents
-           AND sign(r.amount_cents) = sign(t.amount_cents)",
+           AND sign(r.amount_cents) = sign(t.amount_cents)
+           -- One you typed stands until a charge that came after it.
+           AND (r.amount_set_at IS NULL OR (t.created_at > r.amount_set_at AND t.posted_date >= r.amount_set_at::date))",
     )
     .bind(crate::categorize::defaults::LOAN_SERVICERS.replace(r"\b", r"\y"))
     .execute(&mut *conn)
@@ -219,9 +221,10 @@ pub async fn refresh_actuals(conn: &mut PgConnection) -> sqlx::Result<()> {
     // A loan payment is the latest payment actually made on the loan.
     sqlx::query(
         "UPDATE recurring r SET amount_cents = -t.amount_cents
-         FROM (SELECT DISTINCT ON (account_id) account_id, amount_cents FROM transactions
+         FROM (SELECT DISTINCT ON (account_id) account_id, amount_cents, posted_date, created_at FROM transactions
                WHERE amount_cents > 0 AND NOT pending ORDER BY account_id, posted_date DESC, created_at DESC) t
-         WHERE r.loan_account_id = t.account_id AND r.amount_cents <> -t.amount_cents",
+         WHERE r.loan_account_id = t.account_id AND r.amount_cents <> -t.amount_cents
+           AND (r.amount_set_at IS NULL OR (t.created_at > r.amount_set_at AND t.posted_date >= r.amount_set_at::date))",
     )
     .execute(conn)
     .await?;
@@ -430,13 +433,13 @@ pub async fn refresh_interest(conn: &mut PgConnection, today: NaiveDate) -> sqlx
 /// When each item last actually posted: a bill by its merchant, interest by the account's interest deposits.
 pub async fn last_seen(conn: &mut PgConnection, items: &[Item]) -> sqlx::Result<HashMap<i64, NaiveDate>> {
     let payees: Vec<String> = items.iter().filter(|i| i.interest_account_id.is_none() && i.loan_account_id.is_none()).map(|i| i.payee_normalized.clone()).collect();
-    let by_payee: HashMap<String, NaiveDate> =
-        sqlx::query_as("SELECT payee_normalized, max(posted_date) FROM transactions WHERE payee_normalized = ANY($1) GROUP BY 1")
+    // Money going the same way only: a refund from the same place isn't the bill.
+    let rows: Vec<(String, bool, NaiveDate)> =
+        sqlx::query_as("SELECT payee_normalized, amount_cents > 0, max(posted_date) FROM transactions WHERE payee_normalized = ANY($1) GROUP BY 1, 2")
             .bind(&payees)
             .fetch_all(&mut *conn)
-            .await?
-            .into_iter()
-            .collect();
+            .await?;
+    let by_payee: HashMap<(String, bool), NaiveDate> = rows.into_iter().map(|(p, money_in, d)| ((p, money_in), d)).collect();
     let loans: Vec<Uuid> = items.iter().filter_map(|i| i.loan_account_id).collect();
     let by_loan: HashMap<Uuid, NaiveDate> =
         sqlx::query_as("SELECT account_id, max(posted_date) FROM transactions WHERE account_id = ANY($1) AND amount_cents > 0 AND NOT pending GROUP BY 1")
@@ -460,7 +463,7 @@ pub async fn last_seen(conn: &mut PgConnection, items: &[Item]) -> sqlx::Result<
         .filter_map(|i| match (i.interest_account_id, i.loan_account_id) {
             (Some(a), _) => by_account.get(&a).map(|d| (i.id, *d)),
             (_, Some(l)) => by_loan.get(&l).map(|d| (i.id, *d)),
-            _ => by_payee.get(&i.payee_normalized).map(|d| (i.id, *d)),
+            _ => by_payee.get(&(i.payee_normalized.clone(), i.amount_cents > 0)).map(|d| (i.id, *d)),
         })
         .collect())
 }

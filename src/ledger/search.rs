@@ -170,7 +170,8 @@ impl Search {
                 b.push(" AND a.include_in_spending AND (t.kind IN ('expense', 'fee', 'refund') OR EXISTS (SELECT 1 FROM transaction_splits s WHERE s.transaction_id = t.id))");
             }
             Some(_) => {
-                b.push(" AND a.account_type <> 'retirement' AND (t.kind IN ('income', 'interest') OR (t.amount_cents > 0 AND EXISTS (SELECT 1 FROM transaction_splits s WHERE s.transaction_id = t.id)))");
+                b.push(" AND (a.account_type <> 'retirement' OR t.kind = 'interest' OR EXISTS (SELECT 1 FROM categories ic WHERE ic.key IN ('interest', 'dividends')
+                    AND (ic.id = t.category_id OR EXISTS (SELECT 1 FROM transaction_splits s WHERE s.transaction_id = t.id AND s.category_id = ic.id)))) AND (t.kind IN ('income', 'interest') OR (t.amount_cents > 0 AND EXISTS (SELECT 1 FROM transaction_splits s WHERE s.transaction_id = t.id)))");
             }
             None => {}
         }

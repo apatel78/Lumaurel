@@ -83,6 +83,7 @@ export default function App() {
     if (month) url.searchParams.set("month", month)
     else url.searchParams.delete("month")
     history.replaceState(history.state, "", url)
+    window.lumaurelTrail?.record()
   }, [month])
 
   useEffect(() => {

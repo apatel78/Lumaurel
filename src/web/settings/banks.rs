@@ -88,6 +88,10 @@ pub struct Bank {
     pub hidden: Vec<String>,
     /// Its Plaid sign-ins, to add accounts to or remove.
     pub plaid: Vec<Link>,
+    /// Which accounts each of those brings, when there's more than one.
+    pub brings: Vec<(Uuid, String)>,
+    /// The accounts nothing else brings, for each Plaid sign-in: what stops when it's removed.
+    pub only_from: Vec<(Uuid, Vec<String>)>,
     pub simplefin: bool,
     pub watched_id: Option<i64>,
     pub by_hand: bool,
@@ -99,9 +103,22 @@ impl Bank {
         let count = if self.accounts.is_empty() { String::new() } else { pluralize(self.accounts.len() as i64, "account") };
         [self.sources.clone(), count, self.updated.clone()].into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join(" · ")
     }
+    /// The accounts a Plaid sign-in brings, when the bank has more than one sign-in to tell apart.
+    pub fn brought_by(&self, id: &Uuid) -> Option<&str> {
+        self.brings.iter().find(|b| b.0 == *id).map(|b| b.1.as_str())
+    }
     /// Asked when removing one of its Plaid sign-ins.
-    pub fn remove_question(&self) -> String {
-        let after = if self.simplefin { "SimpleFIN keeps updating it" } else { "Its accounts stop updating" };
+    pub fn remove_question(&self, id: &Uuid) -> String {
+        if let Some(names) = self.brought_by(id) {
+            let after = if self.simplefin { "SimpleFIN keeps updating what it has too" } else { "What only this sign-in brings stops updating" };
+            return format!("Remove this {} sign-in from Plaid ({names})? Accounts and history are kept. {after}.", self.name);
+        }
+        let stops = self.only_from.iter().find(|x| x.0 == *id).map(|x| x.1.as_slice()).unwrap_or_default();
+        let after = match (self.simplefin, stops) {
+            (true, []) => "SimpleFIN keeps updating it".to_string(),
+            (true, names) => format!("{} stop{} updating, and SimpleFIN keeps updating the rest", names.join(", "), if names.len() == 1 { "s" } else { "" }),
+            (false, _) => "Its accounts stop updating".to_string(),
+        };
         format!("Remove {} from Plaid? Accounts and history are kept. {after}.", self.name)
     }
 }
@@ -205,10 +222,38 @@ fn bank(g: Group, links: &[Link], today: NaiveDate, now: DateTime<Utc>, tz: chro
     let site = live.iter().find(|l| !l.plaid && l.about(&g.name).any(|m| m.code.ends_with(".auth")));
     let ended = live.iter().find(|l| !l.plaid && l.refused());
     let permission = live.iter().find(|l| l.messages.iter().any(Note::wants_permission));
-    // Another link still brings this bank in, so what's wrong with one matters less.
+    // Two sign-ins at one bank (yours and a partner's, say) are told apart by what they bring.
+    let plaid_links: Vec<&&Link> = live.iter().filter(|l| l.plaid).collect();
+    let brings: Vec<(Uuid, String)> = if plaid_links.len() < 2 {
+        vec![]
+    } else {
+        plaid_links
+            .iter()
+            .map(|l| {
+                let names: Vec<String> = accounts
+                    .iter()
+                    .filter(|a| a.cov.facts.connection_id == Some(l.id) || g.copies.iter().any(|c| c.connection_id == Some(l.id) && c.duplicate_of == Some(a.cov.facts.id)))
+                    .map(|a| a.cov.facts.name.clone())
+                    .collect();
+                (l.id, if names.is_empty() { "no accounts".into() } else { names.join(", ") })
+            })
+            .collect()
+    };
+    let only_from: Vec<(Uuid, Vec<String>)> = plaid_links
+        .iter()
+        .map(|l| {
+            let own = |a: &&BankAccount| {
+                let mut from: Vec<Uuid> = a.cov.facts.connection_id.into_iter().chain(g.copies.iter().filter(|c| c.duplicate_of == Some(a.cov.facts.id)).filter_map(|c| c.connection_id)).collect();
+                from.dedup();
+                from == [l.id]
+            };
+            (l.id, accounts.iter().filter(own).map(|a| a.cov.facts.name.clone()).collect())
+        })
+        .collect();
+    // The other service still brings this bank in, so what's wrong with one matters less.
     let still = |bad: &Link| {
         live.iter()
-            .find(|l| l.id != bad.id && !l.refused() && l.last_success.is_some_and(|t| now - t < Duration::days(2)) && !l.about(&g.name).any(|m| m.code.ends_with(".auth")))
+            .find(|l| l.plaid != bad.plaid && !l.refused() && l.last_success.is_some_and(|t| now - t < Duration::days(2)) && !l.about(&g.name).any(|m| m.code.ends_with(".auth")))
             .map(|l| l.service())
     };
     let failing = live.iter().any(|l| l.messages.iter().any(Note::error) && still(l).is_none());
@@ -225,7 +270,10 @@ fn bank(g: Group, links: &[Link], today: NaiveDate, now: DateTime<Utc>, tz: chro
         let other = still(l);
         notes.push(match other {
             Some(o) => format!("Plaid can't get in until you sign in again. {o} still updates it"),
-            None => "Nothing new arrives until you sign in again".into(),
+            None => match brings.iter().find(|b| b.0 == l.id) {
+                Some((_, names)) => format!("Nothing new arrives for {names} until you sign in again"),
+                None => "Nothing new arrives until you sign in again".into(),
+            },
         });
         ("Needs sign-in", tone_for(other), Some(Need::Plaid(l.id, "Sign in again")))
     } else if let Some(l) = site {
@@ -263,6 +311,10 @@ fn bank(g: Group, links: &[Link], today: NaiveDate, now: DateTime<Utc>, tz: chro
             Some(l) => ("No accounts", "warn", Some(Need::Plaid(l.id, "Add accounts"))),
             None => ("No accounts", "warn", None),
         }
+    } else if accounts.iter().any(|a| a.source == "Disconnected") {
+        let names: Vec<&str> = accounts.iter().filter(|a| a.source == "Disconnected").map(|a| a.cov.facts.name.as_str()).collect();
+        notes.push(format!("{} {} no longer connected", names.join(", "), if names.len() == 1 { "is" } else { "are" }));
+        ("Partly connected", "warn", Some(Need::Connect("Connect again")))
     } else if synced.iter().any(|c| !c.complete()) {
         for c in synced.iter().filter(|c| !c.complete()) {
             let missing: Vec<&str> =
@@ -318,6 +370,8 @@ fn bank(g: Group, links: &[Link], today: NaiveDate, now: DateTime<Utc>, tz: chro
         hidden: hidden.into_iter().map(|h| h.name).collect(),
         accounts,
         simplefin: live.iter().any(|l| !l.plaid),
+        brings,
+        only_from,
         plaid: live.iter().filter(|l| l.plaid).map(|l| (*l).clone()).collect(),
         watched_id: g.watched_id,
         by_hand,
@@ -372,6 +426,10 @@ pub fn attention(links: &[Link], now: DateTime<Utc>) -> Vec<String> {
             out.push(if l.plaid { format!("{} needs you to sign in again", l.name) } else { "SimpleFIN needs a new setup token".into() });
         } else if now - l.last_success.unwrap_or(l.created_at) > Duration::days(2) {
             out.push(format!("{} hasn't synced for {}", l.name, pluralize((now - l.last_success.unwrap_or(l.created_at)).num_days(), "day")));
+        } else if l.paused_until.is_some_and(|t| t > now) {
+            out.push(format!("{} asked for a break, so syncing is paused", l.name));
+        } else if l.messages.iter().any(Note::error) {
+            out.push(format!("{} didn't sync last time", l.name));
         }
         for i in l.messages.iter().filter(|m| m.code == "con.auth").filter_map(|m| m.institution.as_deref()) {
             out.push(format!("{i} needs you to sign in again on SimpleFIN"));
@@ -417,6 +475,9 @@ mod tests {
         let c = b.iter().find(|b| b.name == "Chase Bank").unwrap();
         assert_eq!((c.sources.as_str(), c.status, c.accounts.len(), c.plaid.len()), ("SimpleFIN + Plaid", "Up to date", 1, 1));
         assert_eq!(c.accounts[0].source, "SimpleFIN + Plaid");
+        assert!(c.remove_question(&chase.id).ends_with("SimpleFIN keeps updating it."));
+        let b2 = banks(&[sf.clone(), chase.clone()], vec![acct(10, "Chase Bank", Some(&sf)), acct(13, "Chase Bank", Some(&chase))]);
+        assert!(b2[0].remove_question(&chase.id).ends_with("Account 13 stops updating, and SimpleFIN keeps updating the rest."), "{}", b2[0].remove_question(&chase.id));
         assert!(c.need.is_none() && c.notes.is_empty() && c.hidden.is_empty(), "{c:?}");
     }
 
@@ -460,6 +521,19 @@ mod tests {
     }
 
     #[test]
+    fn two_sign_ins_at_one_bank_are_told_apart() {
+        let (mut mine, theirs) = (link(1, true, "Chase"), link(2, true, "Chase"));
+        mine.messages = vec![note("error.auth", "", None)];
+        let b = banks(&[mine.clone(), theirs.clone()], vec![acct(10, "Chase", Some(&mine)), acct(11, "Chase", Some(&theirs))]);
+        assert_eq!((b.len(), b[0].notes[0].as_str(), b[0].tone), (1, "Nothing new arrives for Account 10 until you sign in again", "danger"));
+        assert_eq!(b[0].brought_by(&theirs.id), Some("Account 11"));
+        assert!(b[0].remove_question(&mine.id).contains("(Account 10)"));
+        // One account's link was removed while the bank is still there through another.
+        let b = banks(std::slice::from_ref(&theirs), vec![acct(10, "Chase", None), acct(11, "Chase", Some(&theirs))]);
+        assert_eq!((b[0].status, b[0].notes[0].as_str()), ("Partly connected", "Account 10 is no longer connected"));
+    }
+
+    #[test]
     fn stopped_empty_and_removed_banks_say_so() {
         let chase = link(2, true, "Chase");
         // Signed in, but no account was shared.
@@ -489,6 +563,11 @@ mod tests {
         let (mut sf, mut chase) = (link(1, false, "SimpleFIN"), link(2, true, "Chase"));
         assert!(attention(&[sf.clone(), chase.clone()], now()).is_empty());
         chase.messages = vec![note("error.auth", "", None)];
+        let mut failed = sf.clone();
+        failed.messages = vec![note("error.network", "timed out", None)];
+        assert_eq!(attention(std::slice::from_ref(&failed), now()), ["SimpleFIN didn't sync last time"]);
+        failed.paused_until = Some(now() + Duration::hours(5));
+        assert_eq!(attention(&[failed], now()), ["SimpleFIN asked for a break, so syncing is paused"]);
         sf.last_success = Some(now() - Duration::days(4));
         assert_eq!(attention(&[sf, chase], now()), ["SimpleFIN hasn't synced for 4 days", "Chase needs you to sign in again"]);
     }
