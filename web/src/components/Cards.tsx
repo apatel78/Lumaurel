@@ -2,7 +2,7 @@ import { useMemo, useState } from "react"
 import { CategoryMark } from "./CategoryMark"
 import type { Category, Overview } from "../api"
 import { categoryColor, costBasis, dollars, money, parseDate, pct, percents, securityTypeLabel, shortDate, signed, typeColor, within } from "../format"
-import { AreaChart, Sparkline } from "./Charts"
+import { AreaChart } from "./Charts"
 import { Card } from "./Fold"
 
 const byId = (cats: Category[]) => new Map(cats.map((c) => [c.id, c]))
@@ -12,6 +12,8 @@ export function costGain(o: Pick<Overview, "investments">) {
   const c = costBasis(o.investments?.holdings ?? [])
   return c && { gain: c.gain_cents, cost: c.cost_cents, rate: c.cost_cents ? c.gain_cents / c.cost_cents : 0 }
 }
+
+const gainText = (g: { gain: number; rate: number }) => `${signed(g.gain, dollars)} gain · ${pct(g.rate).replace("+", "")}`
 
 /** "3 cards · 1 loan": the debts with something owed. */
 export function owedAcross(o: Pick<Overview, "accounts">) {
@@ -31,44 +33,24 @@ export const overWhat = (series: [string, number][], today: string) => {
 export function Kpis({ o }: { o: Overview }) {
   // Counted from the first day it all rests on records, not on investments held flat.
   const known = o.net_worth.filter(([d]) => !o.net_worth_since || d >= o.net_worth_since)
-  const nw = known
-  const first = nw[0]?.[1] ?? 0
-  const change = (nw[nw.length - 1]?.[1] ?? 0) - first
+  const change = (known[known.length - 1]?.[1] ?? 0) - (known[0]?.[1] ?? 0)
   const count = (g: string[]) => o.accounts.filter((a) => g.includes(a.group)).length
   const gain = costGain(o)
+  // Just the figures; the rest shows on hover.
+  const cards = [
+    { label: "Net worth", href: "#/accounts", cents: o.totals.net_worth_cents, more: `${signed(change, dollars)} ${overWhat(known, o.today)}` },
+    { label: "Cash", href: "#/accounts", cents: o.totals.cash_cents, more: accountCount(count(["cash"])) },
+    { label: "Investments", href: "#/investments", cents: o.totals.invested_cents, more: gain ? gainText(gain) : accountCount(count(["investments", "hsa"])) },
+    { label: "Owed", href: "#/spending", cents: o.totals.debt_cents, more: owedAcross(o) },
+  ]
   return (
     <div className="kpis">
-      <a className="kpi" href="#/accounts">
-        <span className="label">{o.month.current ? "Net worth" : "Net worth today"}</span>
-        <span className="row">
-          <span className="value num">{dollars(o.totals.net_worth_cents)}</span>
-          <Sparkline points={nw} />
-        </span>
-        <span className={`sub ${change >= 0 ? "good" : "bad"}`} style={{ fontWeight: 500 }}>
-          {signed(change, dollars)} {overWhat(nw, o.today)}
-        </span>
-      </a>
-      <a className="kpi" href="#/accounts">
-        <span className="label">{o.month.current ? "Cash" : "Cash today"}</span>
-        <span className="value num">{dollars(o.totals.cash_cents)}</span>
-        <span className="sub">{accountCount(count(["cash"]))}</span>
-      </a>
-      <a className="kpi" href="#/investments">
-        <span className="label">{o.month.current ? "Investments" : "Investments today"}</span>
-        <span className="value num">{dollars(o.totals.invested_cents)}</span>
-        {gain ? (
-          <span className={`sub ${gain.gain >= 0 ? "good" : "bad"}`} style={{ fontWeight: 500 }}>
-            {signed(gain.gain, dollars)} gain · {pct(gain.rate).replace("+", "")}
-          </span>
-        ) : (
-          <span className="sub">{accountCount(count(["investments", "hsa"]))}</span>
-        )}
-      </a>
-      <a className="kpi" href="#/spending">
-        <span className="label">{o.month.current ? "Owed" : "Owed today"}</span>
-        <span className="value num">{dollars(o.totals.debt_cents)}</span>
-        <span className="sub">{owedAcross(o)}</span>
-      </a>
+      {cards.map((c) => (
+        <a key={c.label} className="kpi" href={c.href} title={c.more}>
+          <span className="label">{o.month.current ? c.label : `${c.label} today`}</span>
+          <span className="value num">{dollars(c.cents)}</span>
+        </a>
+      ))}
     </div>
   )
 }
@@ -89,8 +71,12 @@ export function NetWorthCard({ o }: { o: Overview }) {
   const from = points[0]
   const to = points[points.length - 1]
   const label = from && to ? `Net worth went from ${money(from[1])} to ${money(to[1])}` : "Net worth"
+  const how =
+    from && o.net_worth_since && from[0] < o.net_worth_since
+      ? `Investments are only on record since ${within(shortDate(o.net_worth_since))}, so before that the line shows them at that day's value. Cash and cards are worked back from transactions`
+      : "Cash and card history is worked back from transactions"
   return (
-    <Card title="Net worth" style={{ flex: "2 1 520px", gap: 12 }} sub={<span className="sub">{from && points.length === o.net_worth.length && points.length < 360 ? `Since ${within(shortDate(from[0]))}` : range === "1M" ? "Last month" : range === "3M" ? "Last 3 months" : "Last 12 months"}</span>} head={<div className="seg" role="group" aria-label="Period">
+    <Card title="Net worth" style={{ flex: "2 1 520px", gap: 12 }} sub={<span className="sub" title={how}>{from && points.length === o.net_worth.length && points.length < 360 ? `Since ${within(shortDate(from[0]))}` : range === "1M" ? "Last month" : range === "3M" ? "Last 3 months" : "Last 12 months"}</span>} head={<div className="seg" role="group" aria-label="Period">
           {RANGES.map((r) => (
             <button key={r.key} aria-pressed={range === r.key} onClick={() => setRange(r.key)}>
               {r.key}
@@ -98,11 +84,6 @@ export function NetWorthCard({ o }: { o: Overview }) {
           ))}
         </div>}>
       <AreaChart points={points} label={label} />
-      <p className="note">
-        {from && o.net_worth_since && from[0] < o.net_worth_since
-          ? `Investments are only on record since ${within(shortDate(o.net_worth_since))}, so before that the line shows them at that day's value. Cash and cards are worked back from transactions`
-          : "Cash and card history is worked back from transactions"}
-      </p>
     </Card>
   )
 }
@@ -177,12 +158,6 @@ export function InvestmentsCard({ o }: { o: Overview }) {
   if (!inv) return null
   const total = inv.allocation.reduce((s, a) => s + a.value_cents, 0) || 1
   const gain = costGain(o)
-  const symbols = (type: string) =>
-    inv.holdings
-      .filter((h) => h.type === type && h.symbol)
-      .map((h) => h.symbol)
-      .slice(0, 3)
-      .join(", ")
   const shown = percents(inv.allocation.map((a) => a.value_cents / total))
   const parts = inv.allocation.map((a, i) => ({ ...a, share: a.value_cents / total, percent: shown[i], color: typeColor(a.type) }))
   return (
@@ -194,8 +169,8 @@ export function InvestmentsCard({ o }: { o: Overview }) {
           {dollars(o.totals.invested_cents)}
         </span>
         {gain && (
-          <span className={gain.gain >= 0 ? "good" : "bad"} style={{ fontSize: 13 }}>
-            {signed(gain.gain, dollars)} ({pct(gain.rate)}) on {dollars(gain.cost)} with a known cost
+          <span className={gain.gain >= 0 ? "good" : "bad"} style={{ fontSize: 13 }} title={`On ${dollars(gain.cost)} with a known cost`}>
+            {gainText(gain)}
           </span>
         )}
       </div>
@@ -210,9 +185,7 @@ export function InvestmentsCard({ o }: { o: Overview }) {
         {parts.map((p) => (
           <li key={p.type}>
             <span className="sw" style={{ background: p.color }} />
-            <span className="grow">
-              {securityTypeLabel(p.type)} <span className="muted">{securityTypeLabel(p.type) === "Cash" ? "uninvested" : symbols(p.type)}</span>
-            </span>
+            <span className="grow">{securityTypeLabel(p.type)}</span>
             <span className="num">{dollars(p.value_cents)}</span>
           </li>
         ))}

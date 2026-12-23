@@ -6,27 +6,6 @@ type Point = [string, number]
 /** A day as a number, so points sit where their dates are however far apart they come. */
 const dayOf = (iso: string) => Math.round(+parseDate(iso) / 864e5)
 
-/** Small trend line for a KPI tile. */
-export function Sparkline({ points, width = 84, height = 28 }: { points: Point[]; width?: number; height?: number }) {
-  const d = useMemo(() => {
-    if (points.length < 2) return ""
-    const step = Math.max(1, Math.floor(points.length / 40))
-    const pts = points.filter((_, i) => i % step === 0 || i === points.length - 1)
-    const vals = pts.map((p) => p[1])
-    const min = Math.min(...vals)
-    const max = Math.max(...vals)
-    const span = max - min || 1
-    const from = dayOf(pts[0][0])
-    const days = dayOf(pts[pts.length - 1][0]) - from || 1
-    return pts.map((p, i) => `${i ? "L" : "M"}${(((dayOf(p[0]) - from) / days) * (width - 4) + 2).toFixed(1)},${(height - 3 - ((p[1] - min) / span) * (height - 6)).toFixed(1)}`).join("")
-  }, [points, width, height])
-  return (
-    <svg width={width} height={height} viewBox={`0 0 ${width} ${height}`} aria-hidden="true">
-      <path d={d} fill="none" style={{ stroke: "var(--chart-line)" }} strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-    </svg>
-  )
-}
-
 const H = 232
 const PAD = { l: 52, r: 20, t: 24, b: 28 }
 
