@@ -363,7 +363,7 @@ async fn both_sources_sync_and_each_waits_only_for_itself(db: PgPool) {
     assert_eq!(source(&r, chase).requests, a.requests(chase).await);
 
     // Right after connecting, asking again is fine (banks are still being added); after that each names its own wait.
-    sqlx::query("UPDATE connections SET created_at = now() - interval '2 hours'").execute(&a.state.db).await.unwrap();
+    sqlx::query("UPDATE connections SET created_at = created_at - interval '2 hours'").execute(&a.state.db).await.unwrap();
     let r = a.runner().run(Trigger::Manual).await.unwrap();
     assert_eq!(r.status, "skipped");
     assert_eq!(r.note.as_deref(), Some("SimpleFIN is already up to date. Try again in 15 minutes. Plaid is already up to date. Try again in 2 minutes"));
