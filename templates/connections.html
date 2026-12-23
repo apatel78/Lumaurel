@@ -18,11 +18,28 @@
 
 <section class="card" id="add-bank"{% if !adding %} hidden{% endif %}>
   <h2>Add a bank</h2>
-  <p class="muted">A service in between signs in to your bank and passes your accounts along. Use either one, or both: an account that comes from both is counted once. It's read-only, and Lumaurel never sees your bank password</p>
+  <p class="muted">A service in between signs in to your bank and passes your accounts along. Start with Plaid, and add SimpleFIN only for a bank Plaid can't connect. An account that comes from both is counted once. It's read-only, and Lumaurel never sees your bank password</p>
   <div class="ways">
     <div class="way">
+      <h3>Plaid</h3>
+      <p class="muted">Use this first. Free for up to 10 bank connections on Plaid's Trial plan (US and Canada). Usually brings up to two years, and better details for investments</p>
+      {% if plaid %}
+      <ol>
+        <li>Press the button and pick your bank.</li>
+        <li>Sign in on your bank's own page and choose which accounts to share.</li>
+      </ol>
+      {% if !plaid_names.is_empty() %}<p class="muted">Already linked: {{ plaid_names }}. For another account there, use Add accounts on its row</p>{% endif %}
+      <div data-plaid data-token-url="/settings/connections/plaid_link_token" data-done-url="/settings/connections/plaid_exchange">
+        <button class="btn primary" data-plaid-open>Connect with Plaid</button>
+        <p class="danger" data-plaid-error></p>
+      </div>
+      {% else %}
+      <p class="muted">Plaid isn't set up here. Whoever runs this app has to add its keys first: <a href="https://github.com/apatel78/Lumaurel#connect-your-banks" rel="noreferrer" target="_blank">how to set it up</a></p>
+      {% endif %}
+    </div>
+    <div class="way">
       <h3>SimpleFIN</h3>
-      <p class="muted">The simple start: $1.50 a month or $15 a year (plus tax) for up to 25 banks. Updates daily, and usually brings the last few months</p>
+      <p class="muted">Only if Plaid can't connect your bank. $1.50 a month or $15 a year (plus tax) for up to 25 banks. Usually brings the last few months</p>
       {% if has_simplefin %}
       <ol>
         <li>Add the bank on <a href="https://beta-bridge.simplefin.org" rel="noreferrer" target="_blank">SimpleFIN's website</a>.</li>
@@ -43,23 +60,6 @@
         <li>Paste all of it here.</li>
       </ol>
       {% include "simplefin_token.html" %}
-      {% endif %}
-    </div>
-    <div class="way">
-      <h3>Plaid</h3>
-      <p class="muted">More history, up to two years, and better details for investments. Needs your own Plaid developer account; the cost depends on your plan</p>
-      {% if plaid %}
-      <ol>
-        <li>Press the button and pick your bank.</li>
-        <li>Sign in on your bank's own page and choose which accounts to share.</li>
-      </ol>
-      {% if !plaid_names.is_empty() %}<p class="muted">Already linked: {{ plaid_names }}. For another account there, use Add accounts on its row</p>{% endif %}
-      <div data-plaid data-token-url="/settings/connections/plaid_link_token" data-done-url="/settings/connections/plaid_exchange">
-        <button class="btn primary" data-plaid-open>Connect with Plaid</button>
-        <p class="danger" data-plaid-error></p>
-      </div>
-      {% else %}
-      <p class="muted">Plaid isn't set up here. Whoever runs this app has to add PLAID_CLIENT_ID and PLAID_SECRET to its settings first (see .env.example)</p>
       {% endif %}
     </div>
   </div>

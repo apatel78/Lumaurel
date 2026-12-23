@@ -1,12 +1,13 @@
 import { ReviewByMerchant } from "./ReviewByMerchant"
 import { useEffect, useMemo, useRef, useState } from "react"
 import { CategoryMark, categoryLabel } from "./CategoryMark"
-import { api, type Account, type Category, type Trip, type Txn, type TxnPage } from "../api"
+import { api, type Account, type Category, type Msg, type Trip, type Txn, type TxnPage } from "../api"
 import { money, signed, txnDate } from "../format"
 import { AddTransaction } from "./AddTransaction"
-import { TxnPanel } from "./TxnPanel"
+import { TxnPanel, useOpenRow } from "./TxnPanel"
 import { Failed, PendingTag } from "./Bits"
 import { FoldHead, useCollapsed } from "./Fold"
+import { AccountFilter, AmountFilter, CategoryFilter, DateFilter, TypeFilter, type When, amountsIn, categoriesIn, hiddenIn, rangesOf } from "./FilterMenu"
 
 type Show = "all" | "review" | "pending" | "trades"
 
@@ -15,9 +16,11 @@ interface Props {
   categories: Category[]
   uncategorized: number
   query: string
+  /** Empties the search box in the page's header. */
+  onClearSearch?: () => void
   /** Bumped by the parent to make this re-fetch (after a sync, say). */
   version: number
-  onChanged: (message: string) => void
+  onChanged: (message: string, failed?: boolean, undo?: Msg["undo"]) => void
   /** The full Transactions page: more rows, paging. The Overview shows a short list. */
   full?: boolean
   today?: string
@@ -66,8 +69,6 @@ export function CategorySelect({ cats, value, onChange, label, placeholder = "Ch
   )
 }
 
-type When = { key: string; from?: string; to?: string }
-
 const iso = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`
 
 /** The first and last day a date choice means. */
@@ -83,82 +84,25 @@ export function datesOf(w: When, now = new Date()): { from?: string; to?: string
   }
 }
 
-function DateFilter({ value, onChange }: { value: When; onChange: (w: When) => void }) {
-  return (
-    <>
-      <select className="select" aria-label="Dates" value={value.key} onChange={(e) => onChange({ ...value, key: e.target.value })}>
-        <option value="">Any date</option>
-        <option value="month">This month</option>
-        <option value="last">Last month</option>
-        <option value="90">Last 90 days</option>
-        <option value="year">This year</option>
-        <option value="custom">Custom…</option>
-      </select>
-      {value.key === "custom" && (
-        <span className="date-range">
-          <input className="input" type="date" aria-label="From" max={value.to} value={value.from ?? ""} onChange={(e) => onChange({ ...value, from: e.target.value })} />
-          <span className="muted">to</span>
-          <input className="input" type="date" aria-label="To" min={value.from} value={value.to ?? ""} onChange={(e) => onChange({ ...value, to: e.target.value })} />
-        </span>
-      )}
-    </>
-  )
-}
-
-/** An amount choice: one of AMOUNTS, or your own from and to. */
-type HowMuch = { key: string; min?: string; max?: string }
-
-const AMOUNTS: (HowMuch & { label: string })[] = [
-  { key: "", label: "Any amount" },
-  { key: "25", label: "Under $25", max: "24.99" },
-  { key: "100", label: "$25 to $100", min: "25", max: "100" },
-  { key: "500", label: "$100 to $500", min: "100", max: "500" },
-  { key: "up", label: "$500 and up", min: "500" },
-]
-
-function AmountFilter({ value, onChange }: { value: HowMuch; onChange: (a: HowMuch) => void }) {
-  return (
-    <>
-      <select
-        className="select"
-        aria-label="Amount"
-        value={value.key}
-        onChange={(e) => onChange(AMOUNTS.find((a) => a.key === e.target.value) ?? { ...value, key: e.target.value })}
-      >
-        {AMOUNTS.map((a) => (
-          <option key={a.key} value={a.key}>
-            {a.label}
-          </option>
-        ))}
-        <option value="custom">Custom…</option>
-      </select>
-      {value.key === "custom" && (
-        <span className="date-range amounts">
-          <input className="input" inputMode="decimal" aria-label="Lowest amount" placeholder="$ from" value={value.min ?? ""} onChange={(e) => onChange({ ...value, min: e.target.value })} />
-          <span className="muted">to</span>
-          <input className="input" inputMode="decimal" aria-label="Highest amount" placeholder="$ to" value={value.max ?? ""} onChange={(e) => onChange({ ...value, max: e.target.value })} />
-        </span>
-      )}
-    </>
-  )
-}
-
 const WHENS = ["month", "last", "90", "year"]
+type Mode = "merchant" | "one" | "ignored"
 
 /** The filters an address like #/transactions?account=…&from=… opens with. */
 function filtersIn(p: URLSearchParams) {
   const get = (k: string) => p.get(k) || undefined
   const none = p.get("category") === "none"
   const show = p.get("show")
-  const [from, to, min, max] = [get("from"), get("to"), get("min"), get("max")]
+  const [from, to] = [get("from"), get("to")]
   return {
     show: (show === "pending" || show === "trades" ? show : none && show !== "all" ? "review" : "all") as Show,
-    category: none && show !== "all" ? "" : (p.get("category") ?? ""),
-    account: p.get("account") ?? "",
+    category: none && show !== "all" ? [] : categoriesIn(p.get("category")),
+    account: (p.get("account") ?? "").split(".").filter(Boolean),
+    hidden: hiddenIn(p.get("hide")),
     // Opened from a figure on Spending or Income: only what that counts, so the list adds up to it.
     counts: (["spending", "income"] as const).find((c) => c === p.get("counts")),
     when: (from || to ? { key: "custom", from, to } : { key: WHENS.find((w) => w === p.get("when")) ?? "" }) as When,
-    amount: (AMOUNTS.find((a) => a.min === min && a.max === max) ?? { key: "custom", min, max }) as HowMuch,
+    amount: amountsIn(p),
+    mode: ((["one", "ignored"] as const).find((m) => m === p.get("review")) ?? "merchant") as Mode,
   }
 }
 
@@ -167,20 +111,26 @@ function addressOf(f: ReturnType<typeof filtersIn>, q: string) {
   const p = new URLSearchParams()
   const put = (k: string, v?: string) => v && p.set(k, v)
   put("q", q)
-  put("account", f.account)
-  put("category", f.show === "review" ? "none" : f.category)
-  put("show", f.show === "review" || (f.show === "all" && f.category !== "none") ? undefined : f.show)
+  put("account", f.account.join("."))
+  const category = f.category.join(".")
+  put("category", f.show === "review" ? "none" : category)
+  put("show", f.show === "review" || (f.show === "all" && category !== "none") ? undefined : f.show)
+  if (f.show === "review" && f.mode !== "merchant") put("review", f.mode)
+  put("hide", f.hidden.join("."))
   put("counts", f.counts)
   if (f.when.key === "custom") {
     put("from", f.when.from)
     put("to", f.when.to)
   } else put("when", f.when.key)
-  put("min", f.amount.min?.trim())
-  put("max", f.amount.max?.trim())
+  put("amount", f.amount.keys.filter((k) => k !== "custom").join("."))
+  if (f.amount.keys.includes("custom")) {
+    put("min", f.amount.min?.trim())
+    put("max", f.amount.max?.trim())
+  }
   return `#/transactions${p.size ? `?${p}` : ""}`
 }
 
-export function Transactions({ accounts, categories, uncategorized, query, version, onChanged, full, today }: Props) {
+export function Transactions({ accounts, categories, uncategorized, query, onClearSearch, version, onChanged, full, today }: Props) {
   // #/transactions?account=…&category=none links open the list already filtered.
   const [initial] = useState(() => filtersIn(new URLSearchParams(full ? location.hash.split("?")[1] : "")))
   // Only the Overview card folds; the full page is nothing but this list.
@@ -191,16 +141,21 @@ export function Transactions({ accounts, categories, uncategorized, query, versi
   const [account, setAccount] = useState(initial.account)
   const [counts, setCounts] = useState(initial.counts)
   const [when, setWhen] = useState<When>(initial.when)
-  const [amount, setAmount] = useState<HowMuch>(initial.amount)
+  const [amount, setAmount] = useState(initial.amount)
+  // Types you left out (transfers, say). To review and Trades are each one kind of thing already.
+  const [hidden, setHidden] = useState(initial.hidden)
+  const typed = show === "all" || show === "pending"
   const [adding, setAdding] = useState(false)
-  const narrowed = !!(query.trim() || account || when.key || amount.key)
+  const narrowed = !!(query.trim() || account.length || when.key || amount.keys.length)
   // To review, on the full page: a merchant at a time, or one by one.
-  const [mode, setMode] = useState<"merchant" | "one" | "ignored">("merchant")
+  const [mode, setMode] = useState<Mode>(initial.mode)
   const merchants = !!full && show === "review" && mode !== "one" && !narrowed
   // Buys and sells would bury your spending, so they stay under Trades unless you're looking for them.
-  const picked = accounts.find((a) => a.id === account)
   // A closed account isn't in the list; everything in it shows.
-  const investing = !!account && (!picked || ["investments", "hsa"].includes(picked.group))
+  const investing = account.some((id) => {
+    const a = accounts.find((a) => a.id === id)
+    return !a || ["investments", "hsa"].includes(a.group)
+  })
   const hideTrades = show === "all" && !investing && !query.trim()
   const [pages, setPages] = useState(1)
   const [rows, setRows] = useState<Txn[] | null>(null)
@@ -208,34 +163,35 @@ export function Transactions({ accounts, categories, uncategorized, query, versi
   const [error, setError] = useState<string | null>(null)
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [reload, setReload] = useState(0)
-  const [openId, setOpenId] = useState<string | null>(null)
+  const [open, setOpenId] = useOpenRow(rows)
+  const openId = open?.id ?? null
   const [trips, setTrips] = useState<Trip[]>([])
   const [newTrip, setNewTrip] = useState<string | null>(null)
 
   const params = useMemo(
     () => ({
       q: query.trim() || undefined,
-      category: show === "review" ? "review" : category || undefined,
+      category: show === "review" ? "review" : category.join(",") || undefined,
       status: show === "pending" ? "pending" : undefined,
-      account: account || undefined,
+      account: account.join(",") || undefined,
       kind: show === "trades" ? "investment" : undefined,
       trades: hideTrades ? "hide" : undefined,
+      hide: (typed && hidden.join(",")) || undefined,
       counts,
-      min: amount.min?.trim() || undefined,
-      max: amount.max?.trim() || undefined,
+      amounts: rangesOf(amount),
       ...datesOf(when),
     }),
-    [query, show, category, account, hideTrades, counts, when, amount],
+    [query, show, category, account, hideTrades, typed, hidden, counts, when, amount],
   )
 
   // Kept in the address: opening an account and coming Back finds the same list.
+  const hash = addressOf({ show, category, account, hidden, counts, when, amount, mode }, query.trim())
   useEffect(() => {
     if (!full) return
-    const hash = addressOf({ show, category, account, counts, when, amount }, query.trim())
     if (hash === location.hash) return
     history.replaceState(history.state, "", hash)
     window.lumaurelTrail?.record()
-  }, [full, show, category, account, counts, when, amount, query])
+  }, [full, hash])
 
   useEffect(() => setPages(1), [params])
   useEffect(() => {
@@ -260,7 +216,6 @@ export function Transactions({ accounts, categories, uncategorized, query, versi
   }, [version, reload])
 
   const shown = full ? (rows ?? []) : (rows ?? []).slice(0, 25)
-  const open = shown.find((r) => r.id === openId) ?? null
   const allChecked = shown.length > 0 && shown.every((r) => selected.has(r.id))
   const toggle = (id: string) =>
     setSelected((s) => {
@@ -293,25 +248,33 @@ export function Transactions({ accounts, categories, uncategorized, query, versi
     return () => window.removeEventListener("keydown", esc)
   }, [selected.size, openId])
 
-  const run = async (p: Promise<{ message: string }>) => {
+  const run = async (p: Promise<Msg>) => {
     try {
       const r = await p
-      onChanged(r.message)
+      onChanged(r.message, false, r.undo)
       setSelected(new Set())
       setReload((n) => n + 1)
       return true
     } catch (e) {
-      onChanged((e as Error).message)
+      onChanged((e as Error).message, true)
       return false
     }
   }
 
-  // The last bulk change can be put back; the button takes focus so the keyboard isn't lost.
-  const [canUndo, setCanUndo] = useState(false)
-  const undoButton = useRef<HTMLButtonElement>(null)
-  useEffect(() => {
-    if (canUndo) undoButton.current?.focus()
-  }, [canUndo])
+  // How many of the menus leave something out, and everything back to the start.
+  const active = [when.key, amount.keys.length, typed && hidden.length, show !== "review" && category.length, account.length].filter(Boolean).length
+  const filtered = active > 0 || !!counts || !!query.trim()
+  const clear = () => {
+    setWhen({ key: "" })
+    setAmount({ keys: [] })
+    setHidden([])
+    setCategory([])
+    setAccount([])
+    setCounts(undefined)
+    onClearSearch?.()
+  }
+  // A phone keeps the menus behind one button.
+  const [menus, setMenus] = useState(false)
 
   const ids = [...selected]
   const inTrip = shown.some((r) => selected.has(r.id) && r.trip_id != null)
@@ -320,12 +283,12 @@ export function Transactions({ accounts, categories, uncategorized, query, versi
     <>
     {adding && <AddTransaction accounts={accounts} categories={categories} today={today ?? iso(new Date())} run={run} onDone={() => setAdding(false)} />}
     <section className="tx-card">
-      <div className={selected.size ? "tx-head selecting" : "tx-head"}>
+      <div className={`tx-head${full ? " two" : ""}${selected.size ? " selecting" : ""}`}>
         <div>
           {full ? (
-            <h2>{merchants && mode === "ignored" ? "Ignored" : meta ? `${meta.count.toLocaleString()} transaction${meta.count === 1 ? "" : "s"}` : "Transactions"}</h2>
+            <h2 role="status">{selected.size ? `${selected.size} selected` : merchants && mode === "ignored" ? "Ignored" : meta ? `${meta.count.toLocaleString()} transaction${meta.count === 1 ? "" : "s"}` : "Transactions"}</h2>
           ) : (
-            <FoldHead title="Transactions" shut={shut} onToggle={() => fold("ov-transactions")} />
+            <FoldHead title={selected.size ? `${selected.size} selected` : "Transactions"} shut={shut} onToggle={() => fold("ov-transactions")} />
           )}
           {!shut && (
           <div className="seg" role="group" aria-label="Show">
@@ -343,20 +306,33 @@ export function Transactions({ accounts, categories, uncategorized, query, versi
             </button>
           </div>
           )}
+          {!shut && (
+            <div className={full ? "tx-acts" : "tx-acts small-only"}>
+              <button className="btn-outline small-only" aria-expanded={menus} onClick={() => setMenus((m) => !m)}>
+                Filters{active > 0 && <span className="badge">{active}</span>}
+              </button>
+              {full ? (
+                <>
+                  <a href="#/rules" className="btn-outline wide-only" title="Rules that categorize new transactions for you">
+                    Autocategorize
+                  </a>
+                  <button className="btn-outline" disabled={adding} onClick={() => setAdding(true)}>
+                    Add transaction
+                  </button>
+                </>
+              ) : (
+                <a href={hash} className="btn-outline">
+                  See all
+                </a>
+              )}
+            </div>
+          )}
         </div>
         {!shut && (
-        <div>
-          {canUndo && selected.size === 0 && (
-            <button ref={undoButton} className="btn-outline" onClick={async () => (await run(api.bulkUndo())) && setCanUndo(false)}>
-              Undo category change
-            </button>
-          )}
+        <div className={menus ? "tx-filters shown" : "tx-filters"}>
           {selected.size > 0 ? (
             <>
-              <span className="muted" style={{ fontSize: 13 }}>
-                {selected.size} selected
-              </span>
-              <CategorySelect cats={categories} value="" label="Set category for selected" placeholder="Set category…" onChange={async (c) => (await run(api.bulkCategory(ids, c))) && setCanUndo(true)} />
+              <CategorySelect cats={categories} value="" label="Set category for selected" placeholder="Set category…" onChange={(c) => run(api.bulkCategory(ids, c))} />
               {show === "review" && (
                 <button className="btn-outline" title="Leave without a category and stop asking" onClick={() => run(api.ignoreReview(ids, false))}>
                   Ignore
@@ -406,39 +382,18 @@ export function Transactions({ accounts, categories, uncategorized, query, versi
             <>
               <DateFilter value={when} onChange={setWhen} />
               {full && <AmountFilter value={amount} onChange={setAmount} />}
-              <select className="select" aria-label="Category" value={category} disabled={show === "review"} onChange={(e) => setCategory(e.target.value)}>
-                <option value="">All categories</option>
-                <option value="none">Uncategorized</option>
-                {categories.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name}
-                    {c.archived ? " (archived)" : ""}
-                  </option>
-                ))}
-              </select>
-              <select className="select" aria-label="Account" value={account} onChange={(e) => setAccount(e.target.value)}>
-                <option value="">All accounts</option>
-                {account && !picked && <option value={account}>{shown[0]?.account ?? "One account"}</option>}
-                {accounts.map((a) => (
-                  <option key={a.id} value={a.id}>
-                    {a.name}
-                  </option>
-                ))}
-              </select>
+              {full && <TypeFilter hidden={hidden} onChange={setHidden} trades={!hideTrades} disabled={!typed} />}
+              <CategoryFilter cats={categories} picked={category} onChange={setCategory} disabled={show === "review"} />
+              <AccountFilter accounts={accounts} picked={account} onChange={setAccount} missing={shown[0]?.account} />
+              {full && (
+                <a href="#/rules" className="btn-outline small-only">
+                  Autocategorize
+                </a>
+              )}
             </>
           )}
-          {full && selected.size === 0 && (
-            <a href="#/rules" className="btn-outline" title="Rules that categorize new transactions for you">
-              Autocategorize
-            </a>
-          )}
-          {full && selected.size === 0 && !adding && (
-            <button className="btn-outline" onClick={() => setAdding(true)}>
-              Add transaction
-            </button>
-          )}
           {!full && (
-            <a href="#/transactions" style={{ fontSize: 13, padding: "0 4px" }}>
+            <a href={hash} className="wide-only" style={{ fontSize: 13, padding: "0 4px" }}>
               See all
             </a>
           )}
@@ -462,7 +417,7 @@ export function Transactions({ accounts, categories, uncategorized, query, versi
           {mode === "ignored" && <span className="muted">Left uncategorized. They still count in your spending</span>}
         </div>
       )}
-      {full && !merchants && meta && meta.count > 0 && (narrowed || category || show !== "all") && (
+      {full && !merchants && meta && meta.count > 0 && (
         <div className="tx-sums num">
           <span>
             In <b>{money(meta.inflow_cents)}</b>
@@ -479,6 +434,11 @@ export function Transactions({ accounts, categories, uncategorized, query, versi
             </span>
           )}
           {!!meta.elsewhere && <span>{meta.elsewhere === 1 ? "1 is" : `${meta.elsewhere.toLocaleString()} are`} counted under another category</span>}
+          {filtered && (
+            <button className="link-btn" onClick={clear}>
+              Clear filters
+            </button>
+          )}
         </div>
       )}
       {shut ? null : merchants ? (
@@ -489,11 +449,7 @@ export function Transactions({ accounts, categories, uncategorized, query, versi
           onNewOnes={(payee, on) => run(api.ignoreNewOnes(payee, on))}
           onRestore={mode === "ignored" ? (payee) => run(api.restoreReview(payee)) : undefined}
           version={`${version}-${reload}`}
-          onSave={async (picked, c, always) => {
-            const ok = await run(api.bulkCategory(picked, c, always))
-            if (ok) setCanUndo(true)
-            return ok
-          }}
+          onSave={(picked, c, always) => run(api.bulkCategory(picked, c, always))}
         />
       ) : (
       <div className="tx-scroll">
@@ -501,7 +457,9 @@ export function Transactions({ accounts, categories, uncategorized, query, versi
           <thead>
             <tr>
               <th scope="col" style={{ width: "4%" }}>
-                <input type="checkbox" aria-label="Select all" checked={allChecked} onChange={() => setSelected(allChecked ? new Set() : new Set(shown.map((r) => r.id)))} />
+                <label className="pick">
+                  <input type="checkbox" aria-label="Select all" checked={allChecked} onChange={() => setSelected(allChecked ? new Set() : new Set(shown.map((r) => r.id)))} />
+                </label>
               </th>
               <th scope="col" style={{ width: "9%" }}>Date</th>
               <th scope="col" style={{ width: "33%" }}>Merchant</th>
@@ -514,9 +472,11 @@ export function Transactions({ accounts, categories, uncategorized, query, versi
           </thead>
           <tbody>
             {shown.map((t, i) => (
-              <tr key={t.id} className={[openId === t.id ? "open" : "", t.pending ? "is-pending" : ""].join(" ").trim() || undefined} onClick={(e) => (e.target as HTMLElement).closest("input, button") || setOpenId(t.id)}>
+              <tr key={t.id} className={[openId === t.id ? "open" : "", t.pending ? "is-pending" : ""].join(" ").trim() || undefined} onClick={(e) => (e.target as HTMLElement).closest("input, button, label") || setOpenId(t.id)}>
                 <td>
-                  <input type="checkbox" aria-label={`Select ${t.title}`} checked={selected.has(t.id)} onChange={(e) => pick(i, (e.nativeEvent as MouseEvent).shiftKey)} />
+                  <label className="pick">
+                    <input type="checkbox" aria-label={`Select ${t.title}`} checked={selected.has(t.id)} onChange={(e) => pick(i, (e.nativeEvent as MouseEvent).shiftKey)} />
+                  </label>
                 </td>
                 <td className="muted">{txnDate(t.date)}</td>
                 <td>
@@ -544,7 +504,17 @@ export function Transactions({ accounts, categories, uncategorized, query, versi
           </tbody>
         </table>
         {error && <Failed error={error} retry={() => setReload((n) => n + 1)} />}
-        {rows && shown.length === 0 && <div className="empty">{show === "review" ? "Nothing to review" : "No transactions match"}</div>}
+        {rows && shown.length === 0 && <div className="empty">
+          {show === "review" && !filtered ? "Nothing to review" : "No transactions match"}
+          {filtered && (
+            <>
+              {". "}
+              <button className="link-btn" onClick={clear}>
+                Clear filters
+              </button>
+            </>
+          )}
+        </div>}
         {!rows && !error && <div className="empty">Loading…</div>}
       </div>
       )}
@@ -558,7 +528,7 @@ export function Transactions({ accounts, categories, uncategorized, query, versi
               Load more
             </button>
           ) : (
-            <a href="#/transactions">Open full list</a>
+            <a href={hash}>Open full list</a>
           )}
         </div>
       )}

@@ -581,7 +581,9 @@ export interface Splits {
   lines: { category_id: number; amount_cents: Cents; note: string | null }[]
 }
 
-type Msg = { message: string }
+/** What a change answers. `undo` puts it back, for the ones that can be. */
+export type Msg = { message: string; undo?: () => Promise<Msg> }
+const undoable = async (p: Promise<Msg>, undo: () => Promise<Msg>): Promise<Msg> => ({ ...(await p), undo })
 /** What the server's form endpoints answer when asked for JSON. */
 export type Done = { ok: true; message: string; location?: string }
 type Form = Record<string, string | string[] | number | boolean | null | undefined>
@@ -611,7 +613,7 @@ export const api = {
   sync: () => post<{ status: string; message: string }>("/sync", [], true),
   /** always: also make a rule so future transactions from this payee get the category. */
   setCategory: (id: string, categoryId: number, always = false) =>
-    post<Msg>(`/transactions/${id}/category`, pairs({ category_id: categoryId, always: always ? "1" : undefined })),
+    undoable(post<Msg>(`/transactions/${id}/category`, pairs({ category_id: categoryId, always: always ? "1" : undefined })), api.bulkUndo),
   /** The other categories it's filed under; replaces the ones it had. */
   setAlso: (id: string, ids: number[]) => post<Msg>(`/transactions/${id}/also`, pairs({ ids: ids.map(String) })),
   /** One category again: the one it had before it was split. */
@@ -632,9 +634,10 @@ export const api = {
   setNote: (id: string, note: string) => post<Msg>(`/transactions/${id}/note`, pairs({ note }), true),
   /** always: true also saves a rule per merchant for new ones, false leaves the merchant's others alone; left out, it's remembered as usual. */
   bulkCategory: (ids: string[], categoryId: number, always?: boolean) =>
-    post<Msg>("/transactions/bulk_category", pairs({ ids, category_id: categoryId, always: always === undefined ? undefined : always ? "1" : "0" })),
+    undoable(post<Msg>("/transactions/bulk_category", pairs({ ids, category_id: categoryId, always: always ? "1" : undefined })), api.bulkUndo),
   review: (ignored = false) => get<{ groups: ReviewGroup[] }>(`/api/v1/review${ignored ? "?ignored=1" : ""}`),
-  ignoreReview: (ids: string[], always: boolean) => post<Msg>("/api/v1/review/ignore", pairs({ ids, always: always ? "1" : undefined })),
+  ignoreReview: (ids: string[], always: boolean) => undoable(post<Msg>("/api/v1/review/ignore", pairs({ ids, always: always ? "1" : undefined })), api.undoIgnore),
+  undoIgnore: (): Promise<Msg> => post<Msg>("/api/v1/review/undo", []),
   ignoreNewOnes: (payee: string, on: boolean) => post<Msg>("/api/v1/review/new_ones", [["payee", payee], ["on", on ? "1" : "0"]]),
   restoreReview: (payee: string) => post<Msg>("/api/v1/review/restore", [["payee", payee]]),
   /** scope "merchant" renames every transaction from the same merchant. Empty name resets. */
@@ -745,5 +748,5 @@ export const api = {
   saveApy: (id: string, rate: string) => post<Done>(`/accounts/${id}/apy`, pairs({ rate })),
   saveCost: (id: string, security_id: number, cost: string) => post<Done>(`/accounts/${id}/cost`, pairs({ security_id: String(security_id), cost })),
   saveLoanTerms: (id: string, rate: string, payment: string) => post<Done>(`/accounts/${id}/loan`, pairs({ rate, payment })),
-  bulkUndo: () => post<Msg>("/transactions/bulk_undo", []),
+  bulkUndo: (): Promise<Msg> => post<Msg>("/transactions/bulk_undo", []),
 }

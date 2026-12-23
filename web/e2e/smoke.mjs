@@ -19,6 +19,7 @@ const tag = `E2E ${Date.now().toString(36)}`
 
 const browser = await chromium.launch()
 const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } })
+page.setDefaultTimeout(8000)
 const errors = []
 // A 422 is the server refusing bad input, which some steps do on purpose.
 page.on("console", (m) => m.type() === "error" && !/status of 422/.test(m.text()) && errors.push(m.text()))
@@ -50,11 +51,15 @@ async function open(hash) {
 }
 // Waits for a toast saying this (an older one may still be fading out).
 const toast = async (re) => {
-  await page.locator(".toast", { hasText: re }).waitFor({ timeout: 8000 }).catch(async () => {
-    const seen = await page.locator(".toast").allInnerTexts()
+  await page.locator(".app-toast", { hasText: re }).waitFor({ timeout: 8000 }).catch(async () => {
+    const seen = await page.locator(".app-toast").allInnerTexts()
     throw new Error(`no toast matching ${re}; saw ${JSON.stringify(seen)}`)
   })
 }
+// The app asks in its own dialog before deleting.
+const confirm = (name = "Delete") => page.locator("dialog[open]").getByRole("button", { name, exact: true }).click()
+/** Picks the option with this name, whatever icon is in front of it. */
+const choose = async (select, name) => select.selectOption(await select.locator("option", { hasText: name }).first().getAttribute("value"))
 const noSideways = async () => {
   const [sw, cw] = await page.evaluate(() => [document.documentElement.scrollWidth, document.documentElement.clientWidth])
   assert.ok(sw <= cw + 1, `page scrolls sideways (${sw} > ${cw})`)
@@ -75,7 +80,7 @@ const PAGES = [
   ["#/accounts", "Accounts"],
   ["#/trips", "Trips"],
   ["#/recurring", "Recurring"],
-  ["#/rules", "Rules"],
+  ["#/rules", "Autocategorize"],
   ["#/settings", "Settings"],
   ["#/settings/categories", "Categories"],
 ]
@@ -165,39 +170,63 @@ await step("transactions: split one across two categories, then remove the split
   await page.waitForLoadState("networkidle")
   await page.locator(".tx tbody tr").first().click()
   const panel = page.locator(".panel")
-  await panel.getByRole("button", { name: "Split across categories" }).click()
-  const status = panel.getByRole("status")
+  await panel.getByRole("button", { name: "Split the amount" }).click()
+  const status = panel.locator(".split-editor [role=status]")
   await status.filter({ hasText: /second category/ }).waitFor()
   assert.equal(await panel.getByRole("button", { name: "Save split" }).isDisabled(), true, "can't save a half-filled split")
   await panel.getByLabel("Line 1 amount").fill("10")
-  await panel.getByLabel("Line 2 category").selectOption({ label: "Shopping" })
+  await status.filter({ hasText: /left to assign/ }).waitFor()
+  await choose(panel.getByLabel("Line 2 category"), "Entertainment")
   await panel.getByRole("button", { name: "Fill line 2 with the rest" }).click()
-  await status.filter({ hasText: "Adds up exactly." }).waitFor()
+  await status.filter({ hasText: "Adds up exactly" }).waitFor()
   await panel.getByRole("button", { name: "Save split" }).click()
   await toast(/Split into 2 categories/)
-  await panel.getByText("Split across 2 categories.").waitFor()
+  await panel.getByText(/^Split: /).waitFor()
   await panel.getByRole("button", { name: "Edit the split" }).click()
   assert.equal(await panel.getByLabel("Line 1 amount").inputValue(), "10.00", "the saved split loads back")
   await panel.getByRole("button", { name: "Remove split" }).click()
-  await toast(/rules decide again/)
-  await panel.getByRole("button", { name: "Split across categories" }).waitFor()
+  await toast(/Split removed/)
+  await panel.getByRole("button", { name: "Split the amount" }).waitFor()
   await page.keyboard.press("Escape")
 })
 
 await step("transactions: filters and review tab", async () => {
   await open("#/transactions")
-  await Promise.all([page.waitForResponse(/category=none/), page.getByRole("button", { name: /To review/ }).click()])
+  await Promise.all([page.waitForResponse(/api\/v1\/review/), page.getByRole("button", { name: /To review/ }).click()])
   await page.waitForTimeout(100)
+  assert.ok(await page.locator(".review").count(), "merchants to review")
+  await page.getByRole("button", { name: "One by one" }).click()
+  await page.locator(".tx tbody tr").first().waitFor()
   const pills = await page.locator(".tx tbody .pill-empty").count()
   const rows = await page.locator(".tx tbody tr").count()
   assert.ok(rows > 0 && pills === rows, "every row needs a category")
   await page.getByRole("button", { name: "All", exact: true }).click()
-  await Promise.all([page.waitForResponse(/account=/), page.getByLabel("Account").selectOption({ index: 1 })])
+  await page.getByRole("button", { name: /^Accounts:/ }).click()
+  await Promise.all([page.waitForResponse(/account=/), page.getByRole("group", { name: "Accounts" }).getByRole("checkbox", { name: /Checking/ }).first().check()])
+  await page.keyboard.press("Escape")
   await page.waitForTimeout(100)
   const accounts = new Set(await page.locator(".tx tbody td:nth-child(5)").allInnerTexts())
   assert.equal(accounts.size, 1, "one account shown")
   await page.getByRole("button", { name: "Load more" }).click()
   await page.waitForFunction(() => document.querySelectorAll(".tx tbody tr").length > 50)
+})
+
+await step("transactions: a category change can be undone, and filters cleared", async () => {
+  await open("#/transactions?hide=transfer&when=year")
+  const row = page.locator(".tx tbody tr").nth(2)
+  const before = await row.innerText()
+  const top = (await row.boundingBox()).y
+  await row.locator("input").check()
+  await page.locator(".tx-head h2", { hasText: "1 selected" }).waitFor()
+  assert.equal((await row.boundingBox()).y, top, "picking a row doesn't move the list")
+  await choose(page.getByLabel("Set category for selected"), "Travel")
+  await toast(/Updated 1 transaction/)
+  await row.filter({ hasText: "Travel" }).waitFor()
+  await page.getByRole("button", { name: "Undo", exact: true }).click()
+  await toast(/Put 1 transaction back/)
+  await page.waitForFunction((t) => document.querySelectorAll(".tx tbody tr")[2]?.innerText === t, before)
+  await page.getByRole("button", { name: "Clear filters" }).click()
+  await page.waitForFunction(() => location.hash === "#/transactions")
 })
 
 await step("transactions: select two and make a trip from them, then delete it", async () => {
@@ -214,6 +243,7 @@ await step("transactions: select two and make a trip from them, then delete it",
   await page.locator(".main h1", { hasText: `${tag} trip` }).waitFor()
   assert.match(await page.locator(".tx-head h2").first().innerText(), /2 transactions/)
   await page.getByRole("button", { name: "Delete" }).click()
+  await confirm()
   await page.locator(".main h1", { hasText: "Trips" }).waitFor()
   assert.equal(await page.locator(".trip-card", { hasText: `${tag} trip` }).count(), 0)
 })
@@ -264,21 +294,20 @@ await step("spending: a bad limit is refused with a message", async () => {
   await page.locator(".cat-row").getByRole("button", { name: /limit/ }).first().click()
   await page.locator(".cat-row input").fill("lots")
   await page.getByRole("button", { name: "Save" }).click()
-  await toast(/dollars/)
+  await toast(/Enter a limit above zero/)
 })
 
 // ---- Income, investments, accounts -----------------------------------------------------
-await step("income: find regular payers", async () => {
+await step("income: lists who pays you", async () => {
   await open("#/income")
-  await page.getByRole("button", { name: "Find regular payers" }).click()
-  await toast(/regular payer/)
+  await page.getByText("Who pays you").first().waitFor()
   assert.ok((await page.locator(".rec").count()) > 0, "payers listed")
 })
 
 await step("investments: periods, one account, HSA and Loans tabs", async () => {
   await open("#/investments")
   for (const p of ["1M", "All", "1Y"]) {
-    await page.locator(".head .seg button", { hasText: p }).click()
+    await page.locator(".card .seg button", { hasText: p }).first().click()
     await page.waitForLoadState("networkidle")
   }
   await page.locator(".acct-pick button").nth(1).click()
@@ -309,6 +338,7 @@ await step("accounts: open one, rename it, rename it back", async () => {
 await step("accounts: the add form refuses a bad balance", async () => {
   await open("#/accounts")
   await page.getByRole("button", { name: "Add manual account" }).click()
+  await page.locator(".chip-choice").first().click()
   await page.getByPlaceholder("Direct Loan").fill(`${tag} loan`)
   await page.getByPlaceholder("Loan servicer").fill("Nobody")
   await page.getByPlaceholder("12500").fill("a lot")
@@ -329,6 +359,7 @@ await step("recurring: add a bill, pause it, delete it", async () => {
   await row.getByRole("button", { name: "Pause" }).click()
   await page.locator(".rec.paused", { hasText: `${tag} gym` }).waitFor()
   await page.locator(".rec", { hasText: `${tag} gym` }).getByRole("button", { name: /Delete/ }).click()
+  await confirm("Stop tracking")
   await toast(/Stopped tracking/)
   // The list reloads just after the message.
   await page.locator(".rec", { hasText: `${tag} gym` }).waitFor({ state: "detached" })
@@ -339,13 +370,14 @@ await step("rules: write one, turn it off, delete it", async () => {
   await open("#/rules")
   await page.getByRole("button", { name: "New rule" }).click()
   await page.getByLabel("Text to match").fill(pattern)
-  await page.locator(".rule-form").getByLabel("Category").selectOption({ label: "Gifts & Donations" })
+  await choose(page.locator(".rule-form").getByLabel("Category"), "Entertainment")
   await page.getByRole("button", { name: "Save rule" }).click()
   await toast(/Rule saved/)
   const row = page.locator(".rec", { hasText: pattern })
   await row.getByRole("switch").click()
   await toast(/Rule off/)
   await page.locator(".rec", { hasText: pattern }).getByRole("button", { name: "Delete" }).click()
+  await confirm()
   await toast(/Rule deleted/)
 })
 
@@ -354,43 +386,38 @@ await step("rules: a broken regex is refused", async () => {
   await page.getByRole("button", { name: "New rule" }).click()
   await page.getByLabel("Match", { exact: true }).selectOption("regex")
   await page.getByLabel("Text to match").fill("(")
-  await page.locator(".rule-form").getByLabel("Category").selectOption({ label: "Travel" })
+  await choose(page.locator(".rule-form").getByLabel("Category"), "Travel")
   await page.getByRole("button", { name: "Save rule" }).click()
-  await page.locator(".toast").waitFor()
-  assert.doesNotMatch(await page.locator(".toast").innerText(), /Rule saved/)
+  await page.locator(".app-toast").waitFor()
+  assert.doesNotMatch(await page.locator(".app-toast").innerText(), /Rule saved/)
 })
 
 await step("categories: rename one and back; duplicates are refused", async () => {
   await open("#/settings/categories")
-  const row = page.locator(".rec", { hasText: "Gifts & Donations" })
+  const row = page.locator(".rec", { hasText: "Entertainment" })
   await row.getByRole("button", { name: "Edit" }).click()
-  await page.locator(".rec input[aria-label=Name]").fill(`${tag} gifts`)
+  await page.locator(".rec input[aria-label=Name]").fill(`${tag} shows`)
   await page.getByRole("button", { name: "Save" }).click()
   await toast(/Saved/)
-  await page.locator(".rec", { hasText: `${tag} gifts` }).getByRole("button", { name: "Edit" }).click()
-  await page.locator(".rec input[aria-label=Name]").fill("Gifts & Donations")
+  await page.locator(".rec", { hasText: `${tag} shows` }).getByRole("button", { name: "Edit" }).click()
+  await page.locator(".rec input[aria-label=Name]").fill("Entertainment")
   await page.getByRole("button", { name: "Save" }).click()
-  await page.locator(".rec .t", { hasText: "Gifts & Donations" }).waitFor()
+  await page.locator(".rec .t", { hasText: "Entertainment" }).waitFor()
   await page.getByPlaceholder("Pets").fill("groceries")
   await page.getByRole("button", { name: "Add" }).click()
   await toast(/already exists/)
 })
 
 // ---- Demo mode -------------------------------------------------------------------------
-await step("demo mode hides every amount, here and on server pages", async () => {
+await step("demo mode says it's on, everywhere, until it's turned off", async () => {
   await open("#/")
-  await page.getByRole("switch", { name: /Demo mode/ }).check()
-  await page.locator(".demo-banner").waitFor()
-  for (const text of await page.locator(".kpi .value, .acct-group .num, .up .amt, .tx td.num").allInnerTexts()) {
-    assert.doesNotMatch(text, /\d/, `"${text}" shows a number`)
-  }
+  await page.getByRole("switch", { name: /Demo mode/ }).click()
+  await page.locator(".demo-banner", { hasText: "everything here is made up" }).waitFor()
   await open("#/investments")
-  for (const text of await page.locator(".kpi .value, .tx td.num").allInnerTexts()) assert.doesNotMatch(text, /\$\d/)
-  await page.goto(`${BASE}/settings/connections`)
-  assert.equal(await page.evaluate(() => document.documentElement.classList.contains("demo-mode")), true)
-  await open("#/")
-  await page.getByRole("switch", { name: /Demo mode/ }).uncheck()
-  assert.match(await page.locator(".kpi .value").first().innerText(), /\$\d/)
+  await page.locator(".demo-banner").waitFor()
+  await page.locator(".demo-banner").getByRole("button", { name: "Show real numbers" }).click()
+  await confirm("Show them")
+  await page.locator(".demo-banner").waitFor({ state: "detached" })
 })
 
 // ---- Phone width -----------------------------------------------------------------------

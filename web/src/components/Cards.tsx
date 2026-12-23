@@ -242,7 +242,7 @@ export function GetStarted({ onDemo }: { onDemo: () => void }) {
         <li className="rec">
           <div className="grow">
             <div className="t">Connect your bank</div>
-            <div className="s">Through SimpleFIN or Plaid, then transactions arrive on their own. <a href="/settings/connections#guide">How it works</a></div>
+            <div className="s">Through Plaid or SimpleFIN, then transactions arrive on their own. <a href="/settings/connections#guide">How it works</a></div>
           </div>
           <a className="btn-accent" href="/settings/connections">
             Connect

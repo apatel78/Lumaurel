@@ -5,7 +5,7 @@ import { api, type Category, type SpendingCategoryPage, type SpendingPage as Dat
 import { addMonths, categoryColor, dollars, growth, money, monthTitle, signed, toInput, txnDate } from "../format"
 import { MonthBars, PendingTag, MonthSwitch, PageHead, Stat, useReturnFocus } from "../components/Bits"
 import { CategoryPill } from "../components/Transactions"
-import { RowPanel } from "../components/TxnPanel"
+import { RowPanel, useOpenRow } from "../components/TxnPanel"
 import { Card, FoldCard } from "../components/Fold"
 import type { PageProps } from "./types"
 
@@ -245,8 +245,8 @@ export function CategoryDetail({ id, o, version, run, kind }: PageProps & { id: 
   const income = kind === "income"
   const [month, setMonth] = useHashMonth()
   const [editing, setEditing] = useState(false)
-  const [openId, setOpenId] = useState<string | null>(null)
   const { d, trouble, waiting } = useLoad<SpendingCategoryPage>(() => (income ? api.incomeCategory : api.spendingCategory)(id, month), [id, month, version, income])
+  const [open, setOpenId] = useOpenRow(d?.rows)
   if (!d) return waiting
   const c = d.category
   const color = categoryColor(c)
@@ -332,7 +332,7 @@ export function CategoryDetail({ id, o, version, run, kind }: PageProps & { id: 
         </table>
         {d.rows.length === 0 && <div className="empty">No {c.name.toLowerCase()} {income ? "income" : "spending"} in {d.month.label}</div>}
       </FoldCard>
-      {d.rows.some((t) => t.id === openId) && <RowPanel t={d.rows.find((t) => t.id === openId)!} categories={o.categories} run={run} onClose={() => setOpenId(null)} />}
+      {open && <RowPanel t={open} categories={o.categories} run={run} onClose={() => setOpenId(null)} />}
     </>
   )
 }

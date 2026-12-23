@@ -17,13 +17,14 @@ export function lineCents(amount: string): number {
 }
 
 /** Where the lines stand against the transaction's total. */
-export function splitStatus(total: number, lines: Line[]): { left: number; bad: boolean; few: boolean; ready: boolean } {
+export function splitStatus(total: number, lines: Line[]): { left: number; /** Something typed isn't an amount. */ wrong: boolean; /** Something isn't filled in yet. */ missing: boolean; few: boolean; ready: boolean } {
   const used = lines.filter((l) => l.category_id !== "" || l.amount.trim() !== "")
   const cents = used.map((l) => lineCents(l.amount))
-  const bad = cents.some(Number.isNaN) || used.some((l) => l.category_id === "" || lineCents(l.amount) === 0)
+  const wrong = cents.some(Number.isNaN)
+  const missing = used.some((l) => l.category_id === "" || lineCents(l.amount) === 0)
   const left = total - cents.reduce((s, c) => s + (Number.isNaN(c) ? 0 : c), 0)
   const few = used.length < 2
-  return { left, bad, few, ready: !bad && !few && left === 0 }
+  return { left, wrong, missing, few, ready: !wrong && !missing && !few && left === 0 }
 }
 
 interface Props {
@@ -60,7 +61,7 @@ export function SplitEditor({ t, categories, onCancel, run }: Props) {
   if (error) return <div className="hint">Couldn't load the split: {error}</div>
   if (!lines) return <div className="hint">Loading…</div>
 
-  const { left, bad, few, ready } = splitStatus(total, lines)
+  const { left, wrong, missing, few, ready } = splitStatus(total, lines)
   const set = (i: number, l: Partial<Line>) => setLines(lines.map((x, j) => (j === i ? { ...x, ...l } : x)))
   const fill = (i: number) => {
     const others = lines.reduce((s, l, j) => s + (j === i ? 0 : lineCents(l.amount) || 0), 0)
@@ -112,9 +113,19 @@ export function SplitEditor({ t, categories, onCancel, run }: Props) {
       <button className="link-btn" onClick={() => setLines([...lines, { category_id: "", amount: "" }])}>
         + Add a line
       </button>
-      {/* Nothing to complain about until an amount is typed */}
-      <div className={`hint num ${lines.some((l) => l.amount.trim()) && (bad || left !== 0) ? "bad" : ""}`} role="status">
-        {bad ? "Each line needs a category and an amount" : few ? "Pick a second category and move some of the amount to it" : left === 0 ? "Adds up exactly" : left > 0 ? `${money(left)} left to assign` : `${money(-left)} too much`}
+      {/* Red only for a mistake, not for what you haven't got to yet. */}
+      <div className={`hint num ${wrong || left < 0 ? "bad" : ""}`} role="status">
+        {wrong
+          ? "Type amounts like 12.50"
+          : left < 0
+            ? `${money(-left)} too much`
+            : left > 0
+              ? `${money(left)} left to assign`
+              : few
+                ? "Pick a second category and move some of the amount to it"
+                : missing
+                  ? "Each line needs a category and an amount"
+                  : "Adds up exactly"}
       </div>
       <div className="btn-row">
         <button className="btn-accent" disabled={!ready} onClick={save}>

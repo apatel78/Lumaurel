@@ -51,18 +51,16 @@ pub fn distinct(raw: &[String]) -> Result<Vec<Uuid>, EditError> {
 /// Which other transactions follow a category you pick.
 #[derive(Clone, Copy, PartialEq)]
 pub enum Reach {
-    /// None: the merchant's others are left for you to pick.
+    /// None: the merchant's others, new ones too, are left for you to pick.
     Once,
-    /// New ones remember it (merchant memory); the ones already sorted stay as they are.
-    Remember,
-    /// All of the payee's, through a rule.
+    /// All of the payee's that you haven't filed yourself, through a rule.
     Always,
 }
 
 /// Sets one category on transactions (removing any splits). With Reach::Always,
-/// also saves a rule for each payee and re-applies rules to all history; returns
-/// whether a rule was saved. Call inside a transaction.
-pub async fn set_category(db: &mut PgConnection, ids: &[Uuid], category_id: i64, reach: Reach) -> Result<bool, EditError> {
+/// also saves a rule for each payee and re-applies rules to all history; returns how many
+/// others that moved, or None when no rule was saved. Call inside a transaction.
+pub async fn set_category(db: &mut PgConnection, ids: &[Uuid], category_id: i64, reach: Reach) -> Result<Option<usize>, EditError> {
     let ctx = classifier::load_context(&mut *db).await?;
     let Some(cat) = ctx.categories.get(&category_id).filter(|c| !c.archived).cloned() else { return invalid("That category no longer exists") };
     let rows: Vec<(Uuid, i64, String, Option<Uuid>)> = sqlx::query_as(
@@ -77,27 +75,23 @@ pub async fn set_category(db: &mut PgConnection, ids: &[Uuid], category_id: i64,
     }
     sqlx::query("DELETE FROM transaction_splits WHERE transaction_id = ANY($1)").bind(ids).execute(&mut *db).await?;
     for (id, amount, account_type, group) in &rows {
-        sqlx::query("UPDATE transactions SET category_id = $2, category_locked = true, category_once = $5, kind = $3, transfer_group_id = $4, updated_at = now(),
+        sqlx::query("UPDATE transactions SET category_id = $2, category_locked = true, category_once = true, kind = $3, transfer_group_id = $4, updated_at = now(),
                        also_category_ids = ARRAY(SELECT x.id FROM unnest(also_category_ids) WITH ORDINALITY AS x(id, n) JOIN categories c ON c.id = x.id
-                                                 WHERE x.id <> $2 AND c.kind = $6 ORDER BY x.n) WHERE id = $1")
+                                                 WHERE x.id <> $2 AND c.kind = $5 ORDER BY x.n) WHERE id = $1")
             .bind(id)
             .bind(cat.id)
             .bind(engine::derive_kind(Some(&cat), *amount, account_type, ""))
             .bind(if cat.kind == "transfer" { *group } else { None })
-            .bind(reach == Reach::Once)
             .bind(&cat.kind)
             .execute(&mut *db)
             .await?;
     }
-    let mut rule_created = false;
-    if reach == Reach::Always {
-        rule_created = save_rules(&mut *db, ids, cat.id).await?;
-        classifier::classify_range(&mut *db, None, None).await?;
-    } else {
-        // Re-pair around the edit (e.g. the other side of an un-marked transfer).
-        reclassify_around(&mut *db, ids).await?;
+    if reach == Reach::Always && save_rules(&mut *db, ids, cat.id).await? {
+        return Ok(Some(classifier::classify_range(&mut *db, None, None).await?.changed));
     }
-    Ok(rule_created)
+    // Re-pair around the edit (e.g. the other side of an un-marked transfer).
+    reclassify_around(&mut *db, ids).await?;
+    Ok(None)
 }
 
 /// Saves a rule for each payee of these transactions, for new ones. Changes no transaction itself; returns
@@ -125,7 +119,7 @@ pub async fn save_rules(db: &mut PgConnection, ids: &[Uuid], category_id: i64) -
     Ok(!payees.is_empty())
 }
 
-/// Lets rules and merchant memory decide again for these transactions. Call inside a transaction.
+/// Lets rules and earlier choices decide again for these transactions. Call inside a transaction.
 pub async fn clear_category(db: &mut PgConnection, ids: &[Uuid]) -> Result<(), EditError> {
     sqlx::query("DELETE FROM transaction_splits WHERE transaction_id = ANY($1)").bind(ids).execute(&mut *db).await?;
     sqlx::query("UPDATE transactions SET category_locked = false, category_id = NULL, also_category_ids = '{}', updated_at = now() WHERE id = ANY($1)")

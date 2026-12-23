@@ -3078,7 +3078,16 @@ async fn trades_can_be_hidden_and_dates_narrow_the_list(db: PgPool) {
     };
     assert_eq!(names("").await.len(), 3);
     assert_eq!(names("?trades=hide").await, ["CAFE", "OLD CAFE"]);
+    assert_eq!(names(&format!("?account={card},{broker}")).await.len(), 3);
+    assert_eq!(names(&format!("?account={broker},nonsense")).await, ["VERIZON"]);
     assert_eq!(names("?kind=investment").await, ["VERIZON"]);
+    // Any types you leave out; ones that don't exist are ignored, and the totals follow.
+    plain_txn(&a, card, 2, 2_000, "PAYMENT THANK YOU", "transfer").await;
+    assert_eq!(names("?hide=transfer,investment").await, ["CAFE", "OLD CAFE"]);
+    assert_eq!(names("?hide=expense,nonsense").await, ["VERIZON", "PAYMENT THANK YOU"]);
+    let page = a.get_api("/api/v1/transactions?hide=transfer,investment").await;
+    assert_eq!((page["count"].as_i64(), page["inflow_cents"].as_i64(), page["outflow_cents"].as_i64()), (Some(2), Some(0), Some(-1_200)));
+    sqlx::query("DELETE FROM transactions WHERE kind = 'transfer'").execute(&a.state.db).await.unwrap();
     let from = a.state.cfg.today() - chrono::Duration::days(10);
     assert_eq!(names(&format!("?trades=hide&from={from}")).await, ["CAFE"]);
     assert_eq!(names(&format!("?to={from}")).await, ["OLD CAFE"]);
@@ -3186,13 +3195,95 @@ async fn changing_one_purchase_leaves_the_merchants_others_alone(db: PgPool) {
     a.post_form(&format!("/transactions/{}/category", ids[1]), &[("category_id", gifts.to_string())]).await;
     assert_eq!(category_of(&a, ids[1]).await, Some(gifts));
     assert_eq!([category_of(&a, ids[0]).await, category_of(&a, ids[2]).await], [Some(dining); 2]);
-    // The next sync looks over the same days again: a new one follows your last choice, the sorted ones stay.
+    // The next sync looks over the same days again: a new one is left for you to pick, the sorted ones stay.
     let new = plain_txn(&a, card, 0, -1_000, "CORNER SHOP", "expense").await;
     let mut conn = a.state.db.acquire().await.unwrap();
     let today = a.state.cfg.today();
     lumaurel::categorize::classifier::classify_range(&mut conn, Some(today - chrono::Duration::days(5)), Some(today)).await.unwrap();
-    assert_eq!(category_of(&a, new).await, Some(gifts));
+    assert_eq!(category_of(&a, new).await, None);
     assert_eq!([category_of(&a, ids[0]).await, category_of(&a, ids[2]).await], [Some(dining); 2]);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn picking_a_category_files_nothing_you_did_not_pick(db: PgPool) {
+    let mut a = app(db);
+    a.sign_in().await;
+    let card = plain_account(&a, "Card", "credit_card").await;
+    let (dining, gifts) = (a.category_id("Dining").await, a.category_id("Groceries").await);
+    let mut ids = vec![];
+    for d in [9, 3, 2, 1] {
+        ids.push(plain_txn(&a, card, d, -1_000, "ZORBLAT", "expense").await);
+    }
+    // One filed by hand before picks stopped teaching: its merchant is remembered.
+    sqlx::query("UPDATE transactions SET category_id = $2, category_locked = true WHERE id = $1").bind(ids[0]).bind(dining).execute(&a.state.db).await.unwrap();
+
+    // Picking one, or a few, leaves the rest waiting for you, whatever is remembered.
+    a.post_form(&format!("/transactions/{}/category", ids[1]), &[("category_id", gifts.to_string())]).await;
+    a.post_form("/transactions/bulk_category", &[("ids", ids[2].to_string()), ("category_id", gifts.to_string())]).await;
+    a.post_form("/settings/rules/rerun", &[]).await;
+    assert_eq!([category_of(&a, ids[1]).await, category_of(&a, ids[2]).await, category_of(&a, ids[3]).await], [Some(gifts), Some(gifts), None]);
+
+    // One that just arrived, in the same go as the sync, still follows what's remembered.
+    let mut tx = a.state.db.begin().await.unwrap();
+    let new: uuid::Uuid = sqlx::query_scalar(
+        "INSERT INTO transactions (account_id, source, source_txn_id, posted_date, amount_cents, description_raw, payee_normalized, kind)
+         SELECT account_id, source, 'just-arrived', posted_date, amount_cents, description_raw, payee_normalized, kind FROM transactions WHERE id = $1 RETURNING id",
+    )
+    .bind(ids[3])
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    lumaurel::categorize::classifier::classify_range(&mut tx, None, None).await.unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!([category_of(&a, new).await, category_of(&a, ids[3]).await], [Some(dining), None]);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn always_use_says_how_many_moved_and_can_be_undone(db: PgPool) {
+    let mut a = app(db);
+    a.sign_in().await;
+    let card = plain_account(&a, "Card", "credit_card").await;
+    let (dining, gifts) = (a.category_id("Dining").await, a.category_id("Groceries").await);
+    let mut ids = vec![];
+    for d in [3, 2, 1] {
+        let id = plain_txn(&a, card, d, -1_000, "ZORBLAT", "expense").await;
+        sqlx::query("UPDATE transactions SET category_id = $2 WHERE id = $1").bind(id).bind(dining).execute(&a.state.db).await.unwrap();
+        ids.push(id);
+    }
+    let r = a.post_api(&format!("/transactions/{}/category", ids[0]), &[("category_id", gifts.to_string()), ("always", "1".into())]).await;
+    assert!(r.body.contains("2 other transactions changed too"), "{}", r.body);
+    for id in &ids {
+        assert_eq!(category_of(&a, *id).await, Some(gifts));
+    }
+    a.post_api("/transactions/bulk_undo", &[]).await;
+    for id in &ids {
+        assert_eq!(category_of(&a, *id).await, Some(dining));
+    }
+    assert_eq!(a.scalar::<i64>("SELECT count(*) FROM category_rules").await, 0);
+    // One pick can be undone too.
+    a.post_api(&format!("/transactions/{}/category", ids[1]), &[("category_id", gifts.to_string())]).await;
+    a.post_api("/transactions/bulk_undo", &[]).await;
+    assert_eq!(category_of(&a, ids[1]).await, Some(dining));
+    // The panel can ask for one row, whatever the list is filtered to.
+    let one = a.get_api(&format!("/api/v1/transactions?id={}&category=none", ids[1])).await;
+    assert_eq!((one["count"].as_i64(), one["rows"][0]["id"].as_str()), (Some(1), Some(ids[1].to_string().as_str())));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn ignoring_can_be_undone_without_touching_earlier_ones(db: PgPool) {
+    let mut a = app(db);
+    a.sign_in().await;
+    let card = plain_account(&a, "Card", "credit_card").await;
+    let old = plain_txn(&a, card, 3, -1_000, "ZORBLAT", "expense").await;
+    let new = plain_txn(&a, card, 2, -1_000, "ZORBLAT", "expense").await;
+    a.post_api("/api/v1/review/ignore", &[("ids", old.to_string())]).await;
+    a.post_api("/api/v1/review/ignore", &[("ids", old.to_string()), ("ids", new.to_string()), ("always", "1".into())]).await;
+    assert_eq!(a.scalar::<i64>("SELECT count(*) FROM review_ignored_payees").await, 1);
+    let r = a.post_api("/api/v1/review/undo", &[]).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(a.scalar::<i64>("SELECT count(*) FROM review_ignored_payees").await, 0);
+    assert_eq!(a.scalar::<uuid::Uuid>("SELECT id FROM transactions WHERE review_ignored").await, old);
+    assert_eq!(a.post_api("/api/v1/review/undo", &[]).await.status, StatusCode::UNPROCESSABLE_ENTITY);
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -3363,6 +3454,11 @@ async fn transactions_can_be_added_by_hand_changed_and_deleted(db: PgPool) {
         assert_eq!(r.status, StatusCode::OK, "{}", r.body);
     }
     assert_eq!(a.scalar::<i64>("SELECT count(*) FROM accounts WHERE source_name = 'Cash'").await, 1);
+    let of = async |r: &str| a.get_api(&format!("/api/v1/transactions?amounts={r}")).await["count"].as_i64().unwrap();
+    // Several ranges add up; the wrong way round and nonsense are harmless.
+    let every = a.get_api("/api/v1/transactions").await["count"].as_i64().unwrap();
+    assert_eq!((of("0-12").await + of("12.01-").await, of("0-12,12.01-").await), (every, every));
+    assert_eq!((of("13-12").await, of("abc-,x").await), (of("12-13").await, every));
     let list = a.get_api("/api/v1/transactions?min=12&max=13").await;
     assert_eq!((&list["count"], &list["outflow_cents"], &list["rows"][0]["by_hand"], &list["rows"][0]["title"]), (&2.into(), &(-2_500).into(), &true.into(), &"Night market".into()));
     assert_eq!(a.get_api("/api/v1/spending").await["trend"].as_array().unwrap().iter().map(|p| p[1].as_i64().unwrap()).sum::<i64>(), 2_500);
@@ -3434,11 +3530,22 @@ async fn a_categorys_totals_count_only_its_part_of_a_split(db: PgPool) {
         async move { sqlx::query_scalar::<_, i64>("SELECT id FROM categories WHERE name = $1").bind(name).fetch_one(&db).await.unwrap().to_string() }
     };
     let (food, dining) = (cat("Groceries").await, cat("Dining").await);
-    let lines = [("lines[0][category_id]", food.clone()), ("lines[0][amount]", "70".into()), ("lines[1][category_id]", dining), ("lines[1][amount]", "30".into())];
+    let lines = [("lines[0][category_id]", food.clone()), ("lines[0][amount]", "70".into()), ("lines[1][category_id]", dining.clone()), ("lines[1][amount]", "30".into())];
     let r = a.post_api(&format!("/transactions/{id}/splits"), &lines).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
     assert_eq!(a.get_api(&format!("/api/v1/transactions?category={food}")).await["outflow_cents"], -7_000);
     assert_eq!(a.get_api("/api/v1/transactions").await["outflow_cents"], -10_000);
+    // Several categories: every part in any of them, plus the ones without a category if asked.
+    plain_txn(&a, bank, 2, -500, "MYSTERY", "expense").await;
+    let of = async |c: String| {
+        let t = a.get_api(&format!("/api/v1/transactions?category={c}")).await;
+        (t["count"].as_i64().unwrap(), t["outflow_cents"].as_i64().unwrap())
+    };
+    assert_eq!(of(format!("{food},{dining}")).await, (1, -10_000));
+    assert_eq!(of(format!("{food},none")).await, (2, -7_500));
+    assert_eq!(of(format!("{food},none&counts=spending")).await, (2, -7_500));
+    assert_eq!(of("none".into()).await, (1, -500));
+    assert_eq!(of("nonsense".into()).await, (2, -10_500));
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -3452,8 +3559,7 @@ async fn undoing_a_bulk_change_keeps_what_you_changed_since(db: PgPool) {
     pairs.extend([("category_id", groceries.to_string()), ("always", "1".into())]);
     assert_eq!(a.post_api("/transactions/bulk_category", &pairs).await.status, StatusCode::OK);
     // Afterwards one is filed by hand, one is split, and one merchant's rule is changed.
-    let r = a.post_api(&format!("/transactions/{one}/category"), &[("category_id", dining.to_string())]).await;
-    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    sqlx::query("UPDATE transactions SET category_id = $2 WHERE id = $1").bind(one).bind(dining).execute(&a.state.db).await.unwrap();
     let lines = [("lines[0][category_id]", dining.to_string()), ("lines[0][amount]", "15".into()), ("lines[1][category_id]", groceries.to_string()), ("lines[1][amount]", "5".into())];
     assert_eq!(a.post_api(&format!("/transactions/{two}/splits"), &lines).await.status, StatusCode::OK);
     sqlx::query("UPDATE category_rules SET set_category_id = $1 WHERE pattern = 'SHOP ONE'").bind(travel).execute(&a.state.db).await.unwrap();
@@ -3543,6 +3649,10 @@ async fn one_charge_can_be_in_several_categories_but_counts_once(db: PgPool) {
     // Listed under Travel, adding nothing there or to the total.
     let t = a.get_api(&format!("/api/v1/transactions?category={travel}")).await;
     assert_eq!((&t["count"], &t["outflow_cents"], &t["elsewhere"]), (&json!(1), &json!(0), &json!(1)));
+    // Under both of its categories it's one row, counted once.
+    let t = a.get_api(&format!("/api/v1/transactions?category={travel},{dining}")).await;
+    assert_eq!((row(t.clone()).is_some(), &t["elsewhere"]), (true, &json!(0)));
+    assert_eq!(t["outflow_cents"], a.get_api(&format!("/api/v1/transactions?category={dining}")).await["outflow_cents"]);
     let page = a.get_api(&format!("/api/v1/spending/{travel}")).await;
     assert_eq!((&page["spent_cents"], &row(page.clone()).unwrap()["in_category_cents"]), (&json!(0), &json!(0)));
     assert_eq!(a.get_api("/api/v1/spending").await["total_cents"], 7_000);

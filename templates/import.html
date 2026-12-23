@@ -1,7 +1,7 @@
 {% extends "layout.html" %}
 {% block content %}
 <header class="page-head"><div class="head-title"><a class="back-link" href="/app/#/settings" aria-label="Back to settings" title="Back to settings"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg></a><h1>Import Data</h1></div></header>
-<p class="muted">For institutions SimpleFIN and Plaid can't reach. Download a CSV from the institution's website, then import it into a manual account. Re-importing overlapping files never creates duplicates.</p>
+<p class="muted">For institutions Plaid and SimpleFIN can't reach. Download a CSV from the institution's website, then import it into a manual account. Re-importing overlapping files never creates duplicates.</p>
 
 <form method="post" action="/settings/import/inspect" enctype="multipart/form-data" class="card form-grid import-form" data-keep-typed>
   <fieldset class="field">

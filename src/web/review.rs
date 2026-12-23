@@ -8,11 +8,12 @@ use axum::response::IntoResponse;
 use axum::{Form, Json};
 use chrono::{Datelike, NaiveDate};
 use serde_json::{json, Value};
+use uuid::Uuid;
 
 use super::api_v1::txn_json;
 use super::core::*;
 use crate::ledger::{edits, search};
-use crate::models::{Category, TxnRow, TXN_ROW_SELECT};
+use crate::models::{settings, Category, TxnRow, TXN_ROW_SELECT};
 use crate::recurring::{self, Item};
 use crate::state::AppState;
 use crate::util::pluralize;
@@ -54,15 +55,34 @@ pub async fn ignore(State(st): State<AppState>, ctx: Ctx, Form(p): Form<Vec<(Str
         Err(e) => return Ok(super::transactions::error_reply(&ctx, &e.to_string())),
     };
     let mut tx = st.db.begin().await?;
-    let n = sqlx::query("UPDATE transactions SET review_ignored = true, updated_at = now() WHERE id = ANY($1)").bind(&ids).execute(&mut *tx).await?.rows_affected();
+    let done: Vec<Uuid> =
+        sqlx::query_scalar("UPDATE transactions SET review_ignored = true, updated_at = now() WHERE id = ANY($1) AND NOT review_ignored RETURNING id").bind(&ids).fetch_all(&mut *tx).await?;
+    let mut payees: Vec<String> = vec![];
     if first_value(&p, "always").as_deref() == Some("1") {
-        sqlx::query("INSERT INTO review_ignored_payees (payee_normalized) SELECT DISTINCT payee_normalized FROM transactions WHERE id = ANY($1) AND payee_normalized <> '' ON CONFLICT DO NOTHING")
+        payees = sqlx::query_scalar("INSERT INTO review_ignored_payees (payee_normalized) SELECT DISTINCT payee_normalized FROM transactions WHERE id = ANY($1) AND payee_normalized <> '' ON CONFLICT DO NOTHING RETURNING payee_normalized")
             .bind(&ids)
-            .execute(&mut *tx)
+            .fetch_all(&mut *tx)
             .await?;
     }
+    // Only what this changed, so undoing it leaves earlier ones ignored.
+    settings::set(&mut tx, IGNORE_UNDO, &json!({ "ids": done, "payees": payees })).await?;
     tx.commit().await?;
-    Ok(Json(json!({ "ok": true, "message": format!("Ignored {}", pluralize(n as i64, "transaction")) })).into_response())
+    Ok(Json(json!({ "ok": true, "message": format!("Ignored {}", pluralize(ids.len() as i64, "transaction")) })).into_response())
+}
+
+const IGNORE_UNDO: &str = "ignore_undo";
+
+/// POST /api/v1/review/undo: asks about the last ones you ignored again.
+pub async fn undo_ignore(State(st): State<AppState>, ctx: Ctx) -> Res {
+    let mut tx = st.db.begin().await?;
+    let Some(last) = settings::get(&mut tx, IGNORE_UNDO).await?.filter(|v| v.is_object()) else { return Ok(super::transactions::error_reply(&ctx, "Nothing to undo")) };
+    let texts = |key: &str| last[key].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(str::to_string)).collect::<Vec<_>>();
+    let ids: Vec<Uuid> = texts("ids").iter().filter_map(|i| i.parse().ok()).collect();
+    sqlx::query("UPDATE transactions SET review_ignored = false, updated_at = now() WHERE id = ANY($1)").bind(&ids).execute(&mut *tx).await?;
+    sqlx::query("DELETE FROM review_ignored_payees WHERE payee_normalized = ANY($1)").bind(texts("payees")).execute(&mut *tx).await?;
+    settings::set(&mut tx, IGNORE_UNDO, &Value::Null).await?;
+    tx.commit().await?;
+    Ok(Json(json!({ "ok": true, "message": "Back under To review" })).into_response())
 }
 
 /// POST /api/v1/review/new_ones: payee, on ("1" or "0"). Whether an ignored merchant's new transactions are ignored too;

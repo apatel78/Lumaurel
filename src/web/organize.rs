@@ -813,12 +813,13 @@ pub async fn rules(State(st): State<AppState>) -> Res {
 /// POST /api/v1/rules/{id}/toggle — on/off without re-entering the rule.
 pub async fn toggle_rule(State(st): State<AppState>, Path(id): Path<i64>) -> Res {
     let mut tx = st.db.begin().await?;
-    let (on, category): (bool, i64) = sqlx::query_as("UPDATE category_rules SET enabled = NOT enabled WHERE id = $1 RETURNING enabled, set_category_id")
+    let before = classifier::rule(&mut tx, id).await?;
+    let on: bool = sqlx::query_scalar("UPDATE category_rules SET enabled = NOT enabled WHERE id = $1 RETURNING enabled")
         .bind(id)
         .fetch_optional(&mut *tx)
         .await?
         .or_404()?;
-    let changed = classifier::classify_after_rule(&mut tx, Some(category)).await?.changed;
+    let changed = classifier::classify_after_rule(&mut tx, before).await?.changed;
     tx.commit().await?;
     ok(format!("Rule {}. {} recategorized", if on { "on" } else { "off" }, pluralize(changed as i64, "transaction")))
 }

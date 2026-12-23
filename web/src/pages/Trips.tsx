@@ -1,5 +1,5 @@
-import { RowPanel } from "../components/TxnPanel"
-import { useState } from "react"
+import { RowPanel, useOpenRow } from "../components/TxnPanel"
+import { useMemo, useState } from "react"
 import { useLoad } from "../components/load"
 import { api, type Category, type TripDetail, type TripInput, type TripSuggestion, type Txn } from "../api"
 import { categoryColor, changed, dateRange, dollars, inCurrency, money, signed, toInput, txnDate } from "../format"
@@ -247,9 +247,10 @@ export function TripPage({ id, o, version, run }: PageProps & { id: number }) {
   const [picked, setPicked] = useState<Set<string>>(new Set())
   const [tick, setTick] = useState(0)
   const [deleted, setDeleted] = useState(false)
-  const [openId, setOpenId] = useState<string | null>(null)
   // After a delete, the refresh would ask for a trip that's gone.
   const { d, trouble, waiting } = useLoad<TripDetail>(() => (deleted ? new Promise(() => {}) : api.trip(id)), [id, version, tick, deleted])
+  const all = useMemo(() => d && [...d.rows, ...d.candidates, ...(d.bookings ?? [])], [d])
+  const [open, setOpenId] = useOpenRow(all)
   const act = async (p: Promise<{ message: string }>) => {
     const ok = await run(p)
     if (ok) {
@@ -394,11 +395,7 @@ export function TripPage({ id, o, version, run }: PageProps & { id: number }) {
           />
         </FoldCard>
       )}
-      {[...d.rows, ...d.candidates, ...(d.bookings ?? [])]
-        .filter((r) => r.id === openId)
-        .map((r) => (
-          <RowPanel key={r.id} t={r} categories={o.categories} run={act} onClose={() => setOpenId(null)} />
-        ))}
+      {open && <RowPanel t={open} categories={o.categories} run={act} onClose={() => setOpenId(null)} />}
     </>
   )
 }

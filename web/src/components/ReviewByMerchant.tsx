@@ -23,6 +23,8 @@ function Group({ g, cats, onSave, onIgnore, onRestore, onNewOnes }: { g: ReviewG
   const [saving, setSaving] = useState(false)
   const ids = g.rows.filter((r) => !skip.has(r.id)).map((r) => r.id)
   const all = ids.length === g.rows.length
+  // What Save would file: the ticked ones.
+  const total = g.rows.reduce((s, r) => (skip.has(r.id) ? s - r.amount_cents : s), g.total_cents)
   const busy = async (p: Promise<boolean>) => {
     setSaving(true)
     await p
@@ -45,7 +47,7 @@ function Group({ g, cats, onSave, onIgnore, onRestore, onNewOnes }: { g: ReviewG
             </span>
           </span>
         </button>
-        <span className={`num review-sum ${g.total_cents > 0 ? "good" : ""}`}>{signed(g.total_cents, money)}</span>
+        <span className={`num review-sum ${total > 0 ? "good" : ""}`}>{signed(total, money)}</span>
         {onRestore ? (
           <div className="review-pick ignored">
             {g.payee && onNewOnes && (

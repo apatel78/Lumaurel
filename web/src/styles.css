@@ -261,7 +261,7 @@ select.select {
 .input-group .input { flex: 1; }
 .btn-ghost { border-color: var(--control); background: transparent; color: var(--text-2); }
 .btn-ghost:hover:not(:disabled) { background: var(--hover); color: var(--text); }
-.btn-ghost.bad, .btn-outline.bad { color: var(--bad); }
+.btn-ghost.bad, .btn-outline.bad, .btn-ghost.bad:hover:not(:disabled) { color: var(--bad); }
 .link-btn { border: 0; background: none; padding: 0; color: var(--text-2); font: inherit; text-align: left; }
 .link-btn:hover { color: var(--accent); }
 .tx .merchant .link-btn { color: var(--text); font-weight: 500; }
@@ -446,6 +446,33 @@ a.btn-outline:hover, a.btn-ghost:hover { color: var(--text); }
   background: var(--toast-bg); border: 1px solid var(--hover-line); border-radius: 12px; box-shadow: 0 12px 32px var(--shadow);
   display: grid; gap: 10px;
 }
+.filter-menu { position: relative; min-width: 0; }
+/* A menu that leaves something out stands out from the ones that don't. */
+.filter-menu > button.on { color: var(--text); font-weight: 600; border-color: var(--faint); }
+.filter-menu > button {
+  width: 100%; padding-right: 30px; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer;
+  background: transparent url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' fill='none' stroke='%238b8f97' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 4.5l3 3 3-3'/%3E%3C/svg%3E") no-repeat right 10px center;
+}
+.filter-menu > button:disabled { cursor: not-allowed; }
+.filter-pop {
+  position: absolute; z-index: 30; top: calc(100% + 6px); left: 0; min-width: max(100%, 180px); max-width: 280px; width: max-content; padding: 6px;
+  background: var(--toast-bg); border: 1px solid var(--hover-line); border-radius: 12px; box-shadow: 0 12px 32px var(--shadow);
+}
+.filter-pop label { display: flex; align-items: center; gap: 10px; min-height: 34px; padding: 0 8px; border-radius: 6px; font-size: 13px; cursor: pointer; }
+.filter-list { max-height: min(360px, 50vh); overflow-y: auto; overscroll-behavior: contain; }
+.filter-group { padding: 8px 8px 2px; font-size: 12px; color: var(--muted); }
+.filter-pop label:hover { background: var(--hover); }
+.filter-pop input:is([type="checkbox"], [type="radio"]) { accent-color: var(--accent); margin: 0; flex: none; }
+.filter-pop label span { overflow-wrap: anywhere; min-width: 0; }
+.filter-range { display: flex; align-items: center; gap: 6px; padding: 4px 8px 8px; font-size: 13px; }
+.filter-range .input { width: 92px; flex: 1 1 92px; }
+.input[aria-invalid="true"] { border-color: var(--bad); }
+.input[aria-invalid="true"]:focus { outline-color: var(--bad); }
+.filter-pop:has(.dates) { max-width: 360px; }
+.filter-range.dates .input { flex: 1 0 138px; }
+.filter-pop .link-btn { margin: 6px 8px; }
+/* A short list would cut the menu off. */
+.tx-card:has(.filter-pop) { overflow: visible; }
 .look-tabs { display: grid; grid-template-columns: 1fr 1fr; }
 .look-grid { display: grid; grid-template-columns: repeat(8, 1fr); gap: 2px; }
 .look-grid button { height: 32px; border: 0; border-radius: 6px; background: transparent; padding: 0; display: flex; align-items: center; justify-content: center; }
@@ -508,6 +535,8 @@ a.btn-outline:hover, a.btn-ghost:hover { color: var(--text); }
   .cat-link > .grow { flex-basis: 100px; }
   .tx-head > div { min-width: 0; max-width: 100%; }
   .tx-head .select { flex: 1 1 100%; min-width: 0; max-width: 100%; }
+  .filter-menu { flex: 1 1 100%; }
+  .filter-pop { scroll-margin-bottom: 88px; }
   .tx td, .tx th { padding-left: 4px; padding-right: 4px; }
   .tx tr > :first-child { padding-left: 12px; }
   .tx tr > :last-child { padding-right: 12px; }
@@ -556,7 +585,39 @@ html:has(dialog.panel[open]) { overflow: hidden; }
 .alloc-key li { display: flex; align-items: center; gap: 6px; }
 .alloc-key .sw { width: 10px; height: 10px; border-radius: 2px; }
 /* What you can do with selected rows stays in reach while you scroll. */
-.tx-head.selecting { position: sticky; top: 0; z-index: 5; background: var(--card); border-bottom: 1px solid var(--line); }
+.tx-head.selecting { position: sticky; top: 0; z-index: 5; background: var(--card); box-shadow: 0 8px 10px -10px var(--shadow); }
+/* The full page: what you're looking at and what you can do, then the menus (or, with rows picked, what to do with them). */
+.tx-head.two > div { flex: 1 1 100%; min-width: 0; }
+.tx-head.two h2 { min-width: 128px; }
+.tx-head.two .select { max-width: 220px; }
+.tx-acts { display: flex; align-items: center; gap: 8px; margin-left: auto; }
+.tx-acts .badge { margin-left: 6px; }
+@media (min-width: 641px) { .small-only { display: none !important; } }
+@media (max-width: 640px) {
+  .wide-only { display: none !important; }
+  .tx-head.two .select { max-width: 100%; }
+  .tx-head { padding: 12px 14px; gap: 10px; }
+  .tx-head > div { gap: 10px; }
+  .tx-card > .tx-sums { gap: 4px 12px; padding: 0 14px 8px; font-size: 12px; }
+  .main:has(> .tx-card) { gap: 14px; }
+  .tx-list thead th { padding-top: 0; padding-bottom: 0; }
+  .tx-list thead .pick { margin-block: 0; padding-block: 0; min-height: 36px; }
+  .tx-list tbody tr:hover { background: var(--row-hover); }
+  .tx-list tbody tr:hover td { background: transparent; }
+  .tx-head > div:first-child, .tx-head > div.tx-filters { width: 100%; }
+  .tx-acts { margin: 0; width: 100%; }
+  .tx-acts > * { flex: 1; justify-content: center; }
+  /* The menus stay behind Filters; picked rows put what you can do with them where the buttons were. */
+  .tx-head:not(.selecting) > .tx-filters:not(.shown), .tx-head.selecting .tx-acts { display: none; }
+  .tx-head.selecting > .tx-filters { flex-wrap: nowrap; gap: 8px; }
+  .tx-head.selecting > .tx-filters > .select { flex: 1 1 0; }
+  .tx-head.selecting > .tx-filters:has(.inline-form) { flex-wrap: wrap; }
+}
+/* The whole cell ticks the row, not just the small box. */
+.pick { display: flex; align-items: center; margin: -10px -12px; padding: 10px 12px; cursor: pointer; }
+.toast-undo { height: 28px; padding: 0 10px; border: 1px solid var(--control-line); border-radius: 6px; background: transparent; color: var(--text); font: inherit; font-size: 13px; font-weight: 600; flex: none; }
+.toast-undo:hover { background: var(--hover); }
+.app-toast:popover-open, .app-toast:not([popover]) { display: flex; align-items: center; gap: 12px; }
 @media (min-width: 1101px) {
   .tx-list { min-width: 0; }
   .tx-card:has(.tx-list) .tx-scroll { overflow: visible; }
@@ -572,9 +633,16 @@ html:has(dialog.panel[open]) { overflow: hidden; }
 @media (max-width: 900px) {
   /* Under 16px, Safari zooms the page when a field is tapped. */
   .input, select.select, .search input { font-size: 16px; }
+  .filter-menu > button { font-size: 16px; }
+  .filter-pop { right: 0; width: auto; max-width: none; }
+  .filter-pop label { min-height: 44px; font-size: 15px; }
 }
 @media (pointer: coarse) {
   .select, .input, .btn-outline, .btn-ghost, .btn-accent, .seg button, .seg a { min-height: 44px; }
+  .also-add, .toast-undo, .also-in .pill { min-height: 44px; }
+  .also-in .pill button { width: 44px; height: 44px; }
+  .panel-links > * { display: inline-flex; align-items: center; min-height: 44px; }
+  .tx .pick { min-height: 44px; }
   .seg a { display: flex; align-items: center; }
   .cat-page .seg { height: auto; }
   .icon-btn, .month-switch .icon-btn { width: 44px; height: 44px; }
@@ -646,7 +714,9 @@ html:has(dialog.panel[open]) { overflow: hidden; }
   .save-bar { position: sticky; bottom: calc(64px + env(safe-area-inset-bottom)); background: var(--page); padding: 10px 0; z-index: 4; }
   /* Transaction rows: date and category share the second line */
   .tx-list tbody tr { grid-template-columns: 36px auto minmax(0, 1fr) auto; grid-template-areas: "c m m a" "c d p a"; align-items: center; }
-  .tx-list td:nth-child(4) { justify-self: start; }
+  .tx-list td:nth-child(4) { justify-self: stretch; min-width: 0; }
+  .tx-list td:nth-child(1) { align-self: stretch; }
+  .tx-list td .pick { height: calc(100% + 4px); margin: -2px -4px -2px -12px; padding: 0 4px 0 12px; }
 }
 
 /* Recurring: the amount can read per charge, month or year */
@@ -842,12 +912,14 @@ tr.is-pending td.num { font-style: italic; opacity: 0.8; }
 .review-sum { font-weight: 600; white-space: nowrap; }
 .review-pick { display: flex; align-items: center; justify-content: flex-end; gap: 10px; flex: 0 0 510px; }
 .review-pick.ignored { flex: 0 0 auto; }
-.review-pick .check { display: flex; align-items: center; gap: 6px; font-size: 13px; white-space: nowrap; }
+.review-pick :is(.select, .btn-accent, .btn-outline) { height: 32px; }
+.review-pick .check input { margin: 0; }
+.review-list input { accent-color: var(--accent); }
+.review-pick .check { margin: 0; display: flex; align-items: center; gap: 6px; font-size: 13px; white-space: nowrap; }
 .review-list { margin: 8px 0 4px 26px; }
-.review-list label { display: flex; align-items: baseline; gap: 10px; padding: 5px 0; font-size: 13px; }
+.review-list label { display: flex; align-items: center; gap: 10px; padding: 5px 0; font-size: 13px; }
 .review-list .grow { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-.review-date { flex: 0 0 52px; }
-.date-range { display: inline-flex; align-items: center; gap: 6px; }
+.review-date { flex: 0 0 84px; white-space: nowrap; }
 /* A category's limit button sits on the line under the amount, so it adds no height. */
 .cat-row.has-limit { position: relative; }
 .cat-row.has-limit .cat-main { align-items: flex-start; }
@@ -866,7 +938,6 @@ tr.is-pending td.num { font-style: italic; opacity: 0.8; }
 .tx-mini { min-width: 0; }
 .tx-mini .merchant, .trip-card h2, .trip-card, .legend .grow { overflow-wrap: anywhere; min-width: 0; }
 .tx-sums { display: flex; flex-wrap: wrap; gap: 6px 20px; padding: 0 20px 12px; font-size: 13px; color: var(--muted); }
-.date-range.amounts .input { width: 92px; }
 .tx-sums b { color: var(--text); font-weight: 600; }
 .tx-mini td.muted { white-space: nowrap; }
 
@@ -877,11 +948,8 @@ tr.is-pending td.num { font-style: italic; opacity: 0.8; }
 @media (max-width: 640px) { html { scroll-padding-bottom: 96px; } }
 @media (max-width: 359px) { .kpi .value { font-size: 17px; } .kpi { padding: 12px 10px; min-width: 0; } }
 .app-toast.bad-toast { border-color: var(--bad); }
-@media (max-width: 640px) {
-  .date-range { flex-wrap: wrap; max-width: 100%; }
-  .date-range .input { flex: 1 1 120px; min-width: 0; }
-}
 /* The smallest phones (320px). */
+@media (max-width: 389px) { .tx-head .seg button { padding: 0 9px; white-space: nowrap; } }
 @media (max-width: 359px) {
   .stat3 { gap: 8px; }
   .stat3 .v { font-size: 14px; }

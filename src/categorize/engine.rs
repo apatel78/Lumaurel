@@ -51,6 +51,9 @@ pub struct Txn {
     pub category_locked: bool,
     pub transfer_group_id: Option<Uuid>,
     pub has_splits: bool,
+    /// Just arrived (or you asked for it to be sorted again), so merchant memory may file it. It never files the ones
+    /// already waiting for you.
+    pub fresh: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -79,8 +82,8 @@ pub struct Context {
     pub regexes: HashMap<i64, Option<Regex>>,
     pub memory: HashMap<String, i64>,
     pub income_sources: HashMap<String, i64>,
-    /// The category a rule that just changed used to give: transactions still in it are open to merchant memory.
-    pub released: Option<i64>,
+    /// A rule as it was before it was changed, turned off or deleted: what it filed is sorted again.
+    pub released: Option<Rule>,
     /// Your cards, savings and investment accounts: money sent to one before its own history starts has no other half to
     /// pair with, but it's still yours.
     pub own: Vec<OwnAccount>,
@@ -288,13 +291,18 @@ pub fn categorize(t: &Txn, ctx: &Context) -> Pick {
             return Pick { category_id: Some(r.set_category_id), via: "rule", rule_id: Some(r.id) };
         }
     }
-    // Merchant memory sorts what has no category yet. It never moves what's already sorted: changing one
-    // purchase's category says nothing about the others.
-    let sorted = t.category_id.filter(|&c| Some(c) != ctx.released && ctx.categories.get(&c).is_some_and(|c| !c.archived && c.kind != "transfer"));
+    // Merchant memory sorts new transactions. It never moves what's already sorted, or files what's waiting for you:
+    // changing one purchase's category says nothing about the others.
+    let let_go = ctx.released.as_ref().filter(|r| Some(r.set_category_id) == t.category_id && rule_matches(r, t, &HashMap::new())).map(|r| r.set_category_id);
+    let sorted = t.category_id.filter(|&c| let_go.is_none() && ctx.categories.get(&c).is_some_and(|c| !c.archived && c.kind != "transfer"));
     if let Some(&remembered) = ctx.memory.get(&t.payee_normalized)
         && ctx.usable(remembered) {
-            let remembered = sorted.unwrap_or(remembered);
-            return Pick { category_id: Some(remembered), via: "memory", rule_id: None };
+            if sorted.is_some() {
+                return Pick { category_id: sorted, via: "memory", rule_id: None };
+            }
+            if t.fresh || let_go.is_some_and(|c| c != remembered) {
+                return Pick { category_id: Some(remembered), via: "memory", rule_id: None };
+            }
         }
     if let Some(&source) = ctx.income_sources.get(&t.payee_normalized)
         && t.amount_cents > 0 && is_in(&CASH, &t.account_type) && ctx.usable(source) {
@@ -319,8 +327,13 @@ pub fn categorize(t: &Txn, ctx: &Context) -> Pick {
         key = Some("transfer");
     }
     // Card refunds keep the merchant's expense category.
+    let known = key.is_some();
     let key = key.or_else(|| defaults::keyword_category(&text));
     let key = key.or_else(|| sent_to_own(t, ctx).then_some("transfer"));
+    // What's already sorted stays where it is, unless it turns out to be your own money moving.
+    if sorted.is_some() && !known && key != Some("transfer") {
+        return Pick { category_id: sorted, via: "kept", rule_id: None };
+    }
     match key.and_then(|k| ctx.category_id_by_key.get(k)) {
         Some(&id) => Pick { category_id: Some(id), via: "default", rule_id: None },
         None => Pick { category_id: None, via: "none", rule_id: None },
@@ -435,6 +448,7 @@ mod tests {
             category_locked: false,
             transfer_group_id: None,
             has_splits: false,
+            fresh: true,
         }
     }
 

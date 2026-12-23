@@ -53,18 +53,26 @@ fn edit_failed(ctx: &Ctx, e: EditError) -> Res {
     }
 }
 
-fn saved_message(rule_created: bool) -> &'static str {
-    if rule_created { "Saved. Future transactions from this payee will use it too" } else { "Saved" }
+/// `others`: how many more a new rule moved.
+fn saved_message(others: Option<usize>) -> String {
+    match others {
+        None => "Saved".into(),
+        Some(0) => "Saved. New ones will use it too".into(),
+        Some(n) => format!("Saved. {} changed too, and new ones will follow", pluralize(n as i64, "other transaction")),
+    }
 }
 
 pub async fn set_category(State(st): State<AppState>, ctx: Ctx, Path(id): Path<Uuid>, Form(pairs): Form<Vec<(String, String)>>) -> Res {
     let Some(cat) = first_value(&pairs, "category_id").and_then(|c| c.parse::<i64>().ok()) else { return Ok(error_reply(&ctx, "Pick a category")) };
     let always = first_value(&pairs, "always").as_deref() == Some("1");
     let mut tx = st.db.begin().await?;
-    match edits::set_category(&mut tx, &[id], cat, if always { Reach::Always } else { Reach::Remember }).await {
-        Ok(rule_created) => {
+    edits::remember(&mut tx).await?;
+    edits::remember_rules(&mut tx, if always { std::slice::from_ref(&id) } else { &[] }).await?;
+    match edits::set_category(&mut tx, &[id], cat, if always { Reach::Always } else { Reach::Once }).await {
+        Ok(others) => {
+            edits::keep_changes(&mut tx, &[id]).await?;
             tx.commit().await?;
-            change_reply(&ctx, saved_message(rule_created))
+            change_reply(&ctx, &saved_message(others))
         }
         Err(e) => edit_failed(&ctx, e),
     }
@@ -90,10 +98,7 @@ pub async fn bulk_category(State(st): State<AppState>, ctx: Ctx, Form(pairs): Fo
     };
     let choice = first_value(&pairs, "category_id").unwrap_or_default();
     // "Also new ones": saves a rule per merchant too, without touching the ones you didn't pick.
-    // Reviewing by merchant always says which ("0" or "1"); other bulk changes don't, and are remembered as usual.
-    let asked = first_value(&pairs, "always");
-    let always = asked.as_deref() == Some("1") && choice != "clear";
-    let reach = if asked.is_some() { Reach::Once } else { Reach::Remember };
+    let always = first_value(&pairs, "always").as_deref() == Some("1") && choice != "clear";
     let mut tx = st.db.begin().await?;
     edits::remember(&mut tx).await?;
     edits::remember_rules(&mut tx, if always { &ids } else { &[] }).await?;
@@ -101,7 +106,7 @@ pub async fn bulk_category(State(st): State<AppState>, ctx: Ctx, Form(pairs): Fo
         edits::clear_category(&mut tx, &ids).await
     } else {
         match choice.parse::<i64>() {
-            Ok(cat) => match edits::set_category(&mut tx, &ids, cat, reach).await {
+            Ok(cat) => match edits::set_category(&mut tx, &ids, cat, Reach::Once).await {
                 Ok(_) if always => edits::save_rules(&mut tx, &ids, cat).await.map(|_| ()).map_err(Into::into),
                 other => other.map(|_| ()),
             },
@@ -118,7 +123,7 @@ pub async fn bulk_category(State(st): State<AppState>, ctx: Ctx, Form(pairs): Fo
     }
 }
 
-/// POST /transactions/bulk_undo: put the last bulk change back the way it was.
+/// POST /transactions/bulk_undo: put the last category change (one or many) back the way it was.
 pub async fn bulk_undo(State(st): State<AppState>, ctx: Ctx) -> Res {
     let mut tx = st.db.begin().await?;
     match edits::undo_bulk(&mut tx).await {

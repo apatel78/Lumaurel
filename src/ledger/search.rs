@@ -19,18 +19,25 @@ pub const IGNORED: &str = "(t.review_ignored OR EXISTS (SELECT 1 FROM review_ign
 
 #[derive(Clone, Debug, Default, serde::Deserialize)]
 pub struct Params {
+    /// Just this one, whatever else is asked for.
+    pub id: Option<Uuid>,
     pub q: Option<String>,
+    /// One id, or several with commas.
     pub account: Option<String>,
     pub from: Option<String>,
     pub to: Option<String>,
     pub min: Option<String>,
     pub max: Option<String>,
+    /// In any of these ranges: "0-24.99,500-".
+    pub amounts: Option<String>,
     pub status: Option<String>,
-    /// An id, "none" (uncategorized) or "review" (uncategorized, without the ones you ignored).
+    /// Ids and "none" (uncategorized), as many as you like ("3,12,none"), or "review" (uncategorized, without the ones you ignored).
     pub category: Option<String>,
     pub kind: Option<String>,
     /// "hide" leaves out buys, sells and money moved inside investment accounts.
     pub trades: Option<String>,
+    /// Kinds to leave out: "transfer,refund".
+    pub hide: Option<String>,
     /// "spending" or "income": only what those pages count, so a list opened from one adds up to its figure.
     pub counts: Option<String>,
     pub page: Option<String>,
@@ -38,16 +45,22 @@ pub struct Params {
 
 #[derive(Clone, Debug, Default)]
 pub struct Search {
+    pub id: Option<Uuid>,
     pub q: Option<String>,
-    pub account: Option<Uuid>,
+    pub accounts: Vec<Uuid>,
     pub from: Option<NaiveDate>,
     pub to: Option<NaiveDate>,
     pub min: Option<i64>,
     pub max: Option<i64>,
+    pub amounts: Vec<(Option<i64>, Option<i64>)>,
     pub status: Option<String>,
-    pub category: Option<String>,
+    /// In any of these, or without one if `uncategorized`.
+    pub categories: Vec<i64>,
+    pub uncategorized: bool,
+    pub review: bool,
     pub kind: Option<String>,
     pub hide_trades: bool,
+    pub hide: Vec<String>,
     pub counts: Option<String>,
     pub page: i64,
 }
@@ -65,6 +78,16 @@ fn dollars(s: Option<&str>) -> Option<i64> {
     s.filter(|v| !v.trim().is_empty()).and_then(|v| money::parse_dollars(v).ok()).map(i64::abs)
 }
 
+/// "25-100", "500-" or "-20": either end can be left open, and the wrong way round is put right.
+fn range(s: &str) -> Option<(Option<i64>, Option<i64>)> {
+    let (min, max) = s.split_once('-')?;
+    match (dollars(Some(min)), dollars(Some(max))) {
+        (None, None) => None,
+        (Some(a), Some(b)) if a > b => Some((Some(b), Some(a))),
+        r => Some(r),
+    }
+}
+
 /// The amounts a search like "1850" or "6.68" means: without cents, any cents count.
 fn amount_range(q: &str) -> Option<(i64, i64)> {
     let q = q.trim_start_matches(['-', '−', '+']);
@@ -78,29 +101,38 @@ fn amount_range(q: &str) -> Option<(i64, i64)> {
 impl Search {
     /// Filters are parsed leniently from the query string: bad values are ignored.
     pub fn new(p: &Params) -> Self {
-        let category = p.category.clone().filter(|c| {
-            c == "none" || c == "review" || (c.len() <= 9 && !c.is_empty() && c.chars().all(|ch| ch.is_ascii_digit()) && !c.starts_with('0'))
-        });
+        let category = p.category.as_deref().unwrap_or_default();
+        if p.id.is_some() {
+            return Search { id: p.id, page: 1, ..Default::default() };
+        }
         Search {
+            id: None,
             q: p.q.as_deref().map(|q| q.trim().chars().take(100).collect::<String>()).filter(|q| !q.is_empty()),
-            account: p.account.as_deref().and_then(|a| Uuid::parse_str(a).ok()),
+            accounts: p.account.as_deref().unwrap_or_default().split(',').filter_map(|a| Uuid::parse_str(a).ok()).take(200).collect(),
             status: p.status.clone().filter(|s| s == "pending" || s == "posted"),
             kind: p.kind.clone().filter(|k| KINDS.contains(&k.as_str())),
-            category,
+            review: category == "review",
+            uncategorized: category.split(',').any(|c| c == "none"),
+            categories: category.split(',').filter(|c| c.len() <= 9 && c.chars().all(|ch| ch.is_ascii_digit())).filter_map(|c| c.parse().ok()).filter(|&c| c > 0).take(200).collect(),
             counts: p.counts.clone().filter(|c| c == "spending" || c == "income"),
+            hide: p.hide.as_deref().map(|h| KINDS.iter().filter(|k| h.split(',').any(|v| v == **k)).map(|k| k.to_string()).collect()).unwrap_or_default(),
             hide_trades: p.trades.as_deref() == Some("hide"),
             page: p.page.as_deref().and_then(|v| v.parse::<i64>().ok()).unwrap_or(1).clamp(1, 10_000),
             from: p.from.as_deref().and_then(parse_iso_date),
             to: p.to.as_deref().and_then(parse_iso_date),
             min: dollars(p.min.as_deref()),
             max: dollars(p.max.as_deref()),
+            amounts: p.amounts.as_deref().unwrap_or_default().split(',').filter_map(range).take(20).collect(),
         }
     }
 
     fn where_clause<'a>(&'a self, b: &mut QueryBuilder<'a, Postgres>) {
         b.push(" WHERE NOT a.hidden");
-        if let Some(a) = self.account {
-            b.push(" AND t.account_id = ").push_bind(a);
+        if let Some(id) = self.id {
+            b.push(" AND t.id = ").push_bind(id);
+        }
+        if !self.accounts.is_empty() {
+            b.push(" AND t.account_id = ANY(").push_bind(&self.accounts).push(")");
         }
         if let Some(d) = self.from {
             b.push(" AND t.posted_date >= ").push_bind(d);
@@ -114,6 +146,13 @@ impl Search {
         if let Some(m) = self.max {
             b.push(" AND abs(t.amount_cents) <= ").push_bind(m);
         }
+        if !self.amounts.is_empty() {
+            b.push(" AND (false");
+            for &(min, max) in &self.amounts {
+                b.push(" OR abs(t.amount_cents) BETWEEN ").push_bind(min.unwrap_or(0)).push(" AND ").push_bind(max.unwrap_or(i64::MAX));
+            }
+            b.push(")");
+        }
         if let Some(s) = &self.status {
             b.push(" AND t.pending = ").push_bind(s == "pending");
         }
@@ -122,6 +161,9 @@ impl Search {
         }
         if self.hide_trades {
             b.push(" AND t.kind <> 'investment'");
+        }
+        if !self.hide.is_empty() {
+            b.push(" AND t.kind <> ALL(").push_bind(&self.hide).push(")");
         }
         match self.counts.as_deref() {
             Some("spending") => {
@@ -132,25 +174,24 @@ impl Search {
             }
             None => {}
         }
-        match self.category.as_deref() {
-            Some("none") if self.counts.is_some() => {
-                b.push(" AND t.category_id IS NULL AND NOT EXISTS (SELECT 1 FROM transaction_splits s WHERE s.transaction_id = t.id)");
+        if self.review {
+            b.push(UNCATEGORIZED).push(" AND NOT ").push(IGNORED);
+        } else if self.uncategorized || !self.categories.is_empty() {
+            // In any of the chosen categories. A split's own category_id is what it had before splitting; its lines decide.
+            b.push(" AND ((t.category_id = ANY(").push_bind(&self.categories);
+            b.push(") AND NOT EXISTS (SELECT 1 FROM transaction_splits s WHERE s.transaction_id = t.id))");
+            b.push(" OR EXISTS (SELECT 1 FROM transaction_splits s WHERE s.transaction_id = t.id AND s.category_id = ANY(").push_bind(&self.categories);
+            b.push(")) OR t.also_category_ids && ").push_bind(&self.categories);
+            if self.uncategorized {
+                b.push(" OR (true");
+                if self.counts.is_some() {
+                    b.push(" AND t.category_id IS NULL AND NOT EXISTS (SELECT 1 FROM transaction_splits s WHERE s.transaction_id = t.id)");
+                } else {
+                    b.push(UNCATEGORIZED);
+                }
+                b.push(")");
             }
-            Some("none") => {
-                b.push(UNCATEGORIZED);
-            }
-            Some("review") => {
-                b.push(UNCATEGORIZED).push(" AND NOT ").push(IGNORED);
-            }
-            Some(c) => {
-                let id: i64 = c.parse().unwrap_or(0);
-                // A split's own category_id is what it had before splitting; its lines decide.
-                b.push(" AND ((t.category_id = ").push_bind(id);
-                b.push(" AND NOT EXISTS (SELECT 1 FROM transaction_splits s WHERE s.transaction_id = t.id))");
-                b.push(" OR EXISTS (SELECT 1 FROM transaction_splits s WHERE s.transaction_id = t.id AND s.category_id = ").push_bind(id);
-                b.push(") OR ").push_bind(id).push(" = ANY(t.also_category_ids))");
-            }
-            None => {}
+            b.push(")");
         }
         if let Some(q) = &self.q {
             // Matches the trigram index expression in the migration.
@@ -183,16 +224,17 @@ impl Search {
     }
 
     pub async fn totals(&self, db: &mut PgConnection) -> sqlx::Result<Totals> {
-        // Looking at one category, a split counts only for its lines there, and a transaction whose main category is another not at all.
-        let split_in = self.category.as_deref().and_then(|c| c.parse::<i64>().ok());
+        // Looking at some categories, a split counts only for its lines there, and a transaction whose main category is another not at all.
         let mut b = QueryBuilder::new(
             "SELECT count(*), coalesce(sum(greatest(x.cents, 0)), 0)::bigint, coalesce(sum(least(x.cents, 0)), 0)::bigint, count(*) FILTER (WHERE x.cents = 0 AND t.amount_cents <> 0)
              FROM transactions t JOIN accounts a ON a.id = t.account_id
              LEFT JOIN payee_aliases al ON al.payee_normalized = t.payee_normalized LEFT JOIN trips tr ON tr.id = t.trip_id
              CROSS JOIN LATERAL (SELECT coalesce((SELECT sum(s.amount_cents) FROM transaction_splits s
-                                                  WHERE s.transaction_id = t.id AND s.category_id = ",
+                                                  WHERE s.transaction_id = t.id AND s.category_id = ANY(",
         );
-        b.push_bind(split_in).push("), CASE WHEN ").push_bind(split_in).push(" = ANY(t.also_category_ids) AND t.category_id IS DISTINCT FROM ").push_bind(split_in).push(" THEN 0 ELSE t.amount_cents END) AS cents) x");
+        b.push_bind(&self.categories).push(")), CASE WHEN t.also_category_ids && ").push_bind(&self.categories);
+        b.push(" AND NOT coalesce(t.category_id = ANY(").push_bind(&self.categories).push("), ").push_bind(self.uncategorized);
+        b.push(") THEN 0 ELSE t.amount_cents END) AS cents) x");
         self.where_clause(&mut b);
         let (count, inflow, outflow, elsewhere): (i64, i64, i64, i64) = b.build_query_as().fetch_one(db).await?;
         Ok(Totals { count, inflow, outflow, elsewhere })

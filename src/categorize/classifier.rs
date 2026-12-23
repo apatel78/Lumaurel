@@ -8,11 +8,8 @@ use uuid::Uuid;
 
 use super::engine::{self, CategoryInfo, Context, Rule, Txn};
 
-pub async fn load_context(db: &mut PgConnection) -> sqlx::Result<Context> {
-    let cats: Vec<(i64, Option<String>, String, bool)> =
-        sqlx::query_as("SELECT id, key, kind, archived FROM categories").fetch_all(&mut *db).await?;
-    let archived: HashMap<i64, bool> = cats.iter().map(|c| (c.0, c.3)).collect();
-    let categories = cats.into_iter().map(|(id, key, kind, archived)| (id, CategoryInfo { id, key, kind, archived })).collect();
+/// Every rule, or just one.
+async fn load_rules(db: &mut PgConnection, only: Option<i64>) -> sqlx::Result<Vec<Rule>> {
     #[derive(sqlx::FromRow)]
     struct RuleRow {
         id: i64,
@@ -27,14 +24,13 @@ pub async fn load_context(db: &mut PgConnection) -> sqlx::Result<Context> {
         enabled: bool,
     }
     let rules: Vec<RuleRow> = sqlx::query_as(
-        "SELECT id, priority, field, match, pattern, account_id, amount_min_cents, amount_max_cents, set_category_id, enabled FROM category_rules",
+        "SELECT id, priority, field, match, pattern, account_id, amount_min_cents, amount_max_cents, set_category_id, enabled FROM category_rules WHERE $1::bigint IS NULL OR id = $1",
     )
+    .bind(only)
     .fetch_all(&mut *db)
     .await?;
-    // A rule that points at an archived category stops applying.
-    let rules = rules
+    Ok(rules
         .into_iter()
-        .filter(|r| !archived.get(&r.set_category_id).copied().unwrap_or(false))
         .map(|r| Rule {
             id: r.id,
             priority: r.priority,
@@ -47,7 +43,21 @@ pub async fn load_context(db: &mut PgConnection) -> sqlx::Result<Context> {
             set_category_id: r.set_category_id,
             enabled: r.enabled,
         })
-        .collect();
+        .collect())
+}
+
+/// A rule as it is now. Ask before changing it, for classify_after_rule.
+pub async fn rule(db: &mut PgConnection, id: i64) -> sqlx::Result<Option<Rule>> {
+    Ok(load_rules(db, Some(id)).await?.pop())
+}
+
+pub async fn load_context(db: &mut PgConnection) -> sqlx::Result<Context> {
+    let cats: Vec<(i64, Option<String>, String, bool)> =
+        sqlx::query_as("SELECT id, key, kind, archived FROM categories").fetch_all(&mut *db).await?;
+    let archived: HashMap<i64, bool> = cats.iter().map(|c| (c.0, c.3)).collect();
+    let categories = cats.into_iter().map(|(id, key, kind, archived)| (id, CategoryInfo { id, key, kind, archived })).collect();
+    // A rule that points at an archived category stops applying.
+    let rules = load_rules(&mut *db, None).await?.into_iter().filter(|r| !archived.get(&r.set_category_id).copied().unwrap_or(false)).collect();
     let memory: Vec<(String, i64)> = sqlx::query_as(
         "SELECT DISTINCT ON (t.payee_normalized) t.payee_normalized, t.category_id
          FROM transactions t
@@ -93,8 +103,8 @@ pub async fn classify_edited(db: &mut PgConnection, ids: &[Uuid], from: NaiveDat
     classify(db, Some(from), Some(to), &ctx, Some(ids)).await
 }
 
-/// All of history after a rule that used to give `released` was changed, turned off or deleted.
-pub async fn classify_after_rule(db: &mut PgConnection, released: Option<i64>) -> sqlx::Result<Stats> {
+/// All of history after a rule was changed, turned off or deleted. `released`: how it was before.
+pub async fn classify_after_rule(db: &mut PgConnection, released: Option<Rule>) -> sqlx::Result<Stats> {
     let mut ctx = load_context(&mut *db).await?;
     ctx.released = released;
     classify(db, None, None, &ctx, None).await
@@ -118,16 +128,20 @@ async fn classify(db: &mut PgConnection, from: Option<NaiveDate>, to: Option<Nai
         transfer_group_id: Option<Uuid>,
         kind: String,
         has_splits: bool,
+        fresh: bool,
     }
     let rows: Vec<Row> = sqlx::query_as(
         "SELECT t.id, t.account_id, a.account_type, t.amount_cents, t.posted_date, t.description_raw, t.payee_normalized, t.memo,
                 t.category_id, t.category_locked, t.transfer_group_id, t.kind,
-                EXISTS (SELECT 1 FROM transaction_splits s WHERE s.transaction_id = t.id) AS has_splits
+                EXISTS (SELECT 1 FROM transaction_splits s WHERE s.transaction_id = t.id) AS has_splits,
+                -- Stored in this same database transaction: a sync or an import that is still running.
+                (t.created_at >= now() OR t.id = ANY($3)) AS fresh
          FROM transactions t JOIN accounts a ON a.id = t.account_id
          WHERE a.duplicate_of IS NULL AND ($1::date IS NULL OR t.posted_date >= $1) AND ($2::date IS NULL OR t.posted_date <= $2)",
     )
     .bind(f)
     .bind(t)
+    .bind(edited.unwrap_or_default())
     .fetch_all(&mut *db)
     .await?;
     let kinds: HashMap<Uuid, String> = rows.iter().map(|r| (r.id, r.kind.clone())).collect();
@@ -146,6 +160,7 @@ async fn classify(db: &mut PgConnection, from: Option<NaiveDate>, to: Option<Nai
             category_locked: r.category_locked,
             transfer_group_id: r.transfer_group_id,
             has_splits: r.has_splits,
+            fresh: r.fresh,
         })
         .collect();
     let result = engine::classify_batch(&txns, ctx, &mut Uuid::new_v4);

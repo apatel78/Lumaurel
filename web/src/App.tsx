@@ -1,14 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from "react"
-import { api, tabCache, type Overview } from "./api"
+import { api, tabCache, type Msg, type Overview } from "./api"
 import { InvestmentsCard, Kpis, MonthCard, NetWorthCard, GetStarted, UpcomingCard } from "./components/Cards"
 import { Failed } from "./components/Bits"
 import { INext, IPrev, ISearch } from "./components/Icons"
 import { Sidebar } from "./components/Sidebar"
+import { Toast, type ToastMessage } from "./components/Toast"
 import { Transactions } from "./components/Transactions"
 import { addMonths, isDemo, monthKey, setDemo } from "./format"
 import { mayLeaveDemo, mayStartDemo, syncLockedDemo } from "./demo"
 import { keepFocus } from "./focus"
-import { toastMs, useSync } from "./syncStatus"
+import { useSync } from "./syncStatus"
 import { RecurringPage } from "./pages/Recurring"
 import { RulesPage } from "./pages/Rules"
 import { TripPage, TripsPage } from "./pages/Trips"
@@ -39,8 +40,7 @@ export default function App() {
   const [version, setVersion] = useState(0)
   const [query, setQuery] = useState(() => searchOf() ?? "")
   const [debounced, setDebounced] = useState(query)
-  const [toast, setToast] = useState<string | null>(null)
-  const [toastBad, setToastBad] = useState(false)
+  const [toast, setToast] = useState<ToastMessage | null>(null)
   const [demo, setDemoState] = useState(isDemo)
   const search = useRef<HTMLInputElement>(null)
 
@@ -101,10 +101,7 @@ export default function App() {
   const toggleDemo = useCallback(async () => {
     // Turning it off puts real money on screen, maybe in front of whoever you're showing. If the
     // lock is on, that takes your passkey.
-    const failed = (m: string) => {
-      setToast(m)
-      setToastBad(true)
-    }
+    const failed = (text: string) => setToast({ text, bad: true })
     if (!(await (isDemo() ? mayLeaveDemo(failed) : mayStartDemo(failed)))) return
     refocus.current = !!document.activeElement?.closest(".demo-toggle")
     setDemo(!isDemo())
@@ -142,19 +139,7 @@ export default function App() {
     return () => window.removeEventListener("keydown", onKey)
   }, [toggleDemo])
 
-  useEffect(() => {
-    if (!toast) return
-    const t = setTimeout(() => setToast(null), toastMs(toast))
-    return () => clearTimeout(t)
-  }, [toast])
-
   useEffect(keepFocus, [])
-
-  // A toast is a popover, so it shows above the transaction panel.
-  const toastBox = useRef<HTMLDivElement>(null)
-  useEffect(() => {
-    if (toast) toastBox.current?.showPopover?.()
-  }, [toast])
 
   // Name the tab after the page, and don't carry a Rules filter into the transaction search.
   const section = route[0] ?? ""
@@ -166,27 +151,36 @@ export default function App() {
     last.current = section
   }, [section, demo])
 
-  const refresh = useCallback((message?: string, failed = false) => {
-    if (message) {
-      setToast(message)
-      setToastBad(failed)
-    }
+  const refresh = useCallback((message?: string, failed = false, undo?: Msg["undo"]) => {
+    if (message) setToast({ text: message, bad: failed, undo })
     setVersion((v) => v + 1)
   }, [])
 
   const run = useCallback(
-    async (p: Promise<{ message: string }>) => {
+    async (p: Promise<Msg>) => {
       try {
-        refresh((await p).message)
+        const r = await p
+        refresh(r.message, false, r.undo)
         return true
       } catch (e) {
-        setToast((e as Error).message)
-        setToastBad(true)
+        setToast({ text: (e as Error).message, bad: true })
         return false
       }
     },
     [refresh],
   )
+  const hideToast = useCallback(() => setToast(null), [])
+  const undo = useCallback(
+    (back: NonNullable<Msg["undo"]>) => {
+      setToast(null)
+      run(back())
+    },
+    [run],
+  )
+  const clearSearch = useCallback(() => {
+    setQuery("")
+    setDebounced("")
+  }, [])
 
   // Here, in another tab, or before a reload: when it's over, show what it found.
   const { syncing, sync } = useSync({ running: data?.sync_running, onDone: (message, failed) => refresh(message, failed) })
@@ -248,7 +242,7 @@ export default function App() {
           </div>
           <div className="head-right">{searchBox}</div>
         </header>
-        <Transactions full key={visit} today={data.today} accounts={data.accounts} categories={data.categories} uncategorized={data.uncategorized} query={debounced} version={version} onChanged={refresh} />
+        <Transactions full key={visit} today={data.today} accounts={data.accounts} categories={data.categories} uncategorized={data.uncategorized} query={debounced} onClearSearch={clearSearch} version={version} onChanged={refresh} />
       </>
     )
   } else if (page === "trips" && route[1]) {
@@ -346,7 +340,7 @@ export default function App() {
             </div>
           </>
         )}
-        {data.accounts.length > 0 && <Transactions accounts={data.accounts} categories={data.categories} uncategorized={data.uncategorized} query={debounced} version={version} onChanged={refresh} />}
+        {data.accounts.length > 0 && <Transactions accounts={data.accounts} categories={data.categories} uncategorized={data.uncategorized} query={debounced} onClearSearch={clearSearch} version={version} onChanged={refresh} />}
       </>
     )
   }
@@ -378,11 +372,7 @@ export default function App() {
         )}
         {body}
       </main>
-      {toast && (
-        <div className={toastBad ? "app-toast bad-toast" : "app-toast"} role="status" popover="manual" ref={toastBox}>
-          {toast}
-        </div>
-      )}
+      {toast && <Toast toast={toast} onDone={hideToast} onUndo={undo} />}
     </div>
   )
 }

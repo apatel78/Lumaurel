@@ -164,6 +164,7 @@ fn owner_routes() -> Router<AppState> {
         .route("/api/v1/review/ignore", post(review::ignore))
         .route("/api/v1/review/new_ones", post(review::new_ones))
         .route("/api/v1/review/restore", post(review::restore))
+        .route("/api/v1/review/undo", post(review::undo_ignore))
         .route("/api/v1/trips/dismiss", post(organize::dismiss_trip))
         .route("/api/v1/trips/remove", post(organize::remove_from_trip))
         .route("/api/v1/trips/{id}", get(organize::trip).post(organize::update_trip))

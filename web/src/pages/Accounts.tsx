@@ -5,7 +5,7 @@ import { changed, dollars, monthTitle, longDate, money, parseDate, signed, toInp
 import { AreaChart } from "../components/Charts"
 import { Chips, MonthSwitch, PageHead, PendingTag, Stat, useReturnFocus } from "../components/Bits"
 import { CategoryPill } from "../components/Transactions"
-import { RowPanel } from "../components/TxnPanel"
+import { RowPanel, useOpenRow } from "../components/TxnPanel"
 import { Holdings, payoffLine } from "./Investments"
 import { confirmDialog } from "../confirm"
 import { Grip, SortableList, type Handle } from "../components/Sortable"
@@ -50,7 +50,7 @@ function AddAccount({ types, today, run, onDone }: { types: Data["types"]; today
     <section className="card">
       <h2>Add an account by hand</h2>
       <p className="hint" style={{ marginTop: -8 }}>
-        For anything SimpleFIN and Plaid can't reach (a student loan, an HSA, a car). You update its balance yourself.
+        For anything Plaid and SimpleFIN can't reach (a student loan, an HSA, a car). You update its balance yourself.
       </p>
       <form
         className="form-grid"
@@ -857,7 +857,6 @@ function PastBalances({ d, run }: { d: One; run: PageProps["run"] }) {
 }
 
 export function AccountPage({ id, o, version, run }: PageProps & { id: string }) {
-  const [openId, setOpenId] = useState<string | null>(null)
   const { isShut, toggle } = useCollapsed()
   const [range, setRange] = useState<RangeKey>(() => (RANGES.some(([k]) => k === localStorage.getItem(RANGE_KEY)) ? (localStorage.getItem(RANGE_KEY) as RangeKey) : "1y"))
   const [custom, setDates] = useState(savedDates)
@@ -868,6 +867,7 @@ export function AccountPage({ id, o, version, run }: PageProps & { id: string })
   // The month the Change card, the Transactions card and the list at the bottom show; undefined is this month.
   const [month, setMonth] = useState<string | undefined>(undefined)
   const { d, trouble, waiting } = useLoad<One>(() => api.account(id, month), [id, version, month])
+  const [open, setOpenId] = useOpenRow(d?.recent)
   if (!d) return waiting
   const a = d.account
   // What the month moved the balance by (what's owed, for a card or loan).
@@ -986,7 +986,7 @@ export function AccountPage({ id, o, version, run }: PageProps & { id: string })
         </>
         )}
       </section>
-      {d.recent.some((t) => t.id === openId) && <RowPanel t={d.recent.find((t) => t.id === openId)!} categories={o.categories} run={run} onClose={() => setOpenId(null)} />}
+      {open && <RowPanel t={open} categories={o.categories} run={run} onClose={() => setOpenId(null)} />}
     </>
   )
 }

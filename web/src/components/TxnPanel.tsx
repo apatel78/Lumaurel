@@ -1,18 +1,41 @@
 import { useEffect, useRef, useState } from "react"
-import { api, type Category, type Trip, type Txn } from "../api"
+import { api, type Category, type Msg, type Trip, type Txn } from "../api"
 import { EditByHand } from "./AddTransaction"
 import { PendingTag } from "./Bits"
 import { txnDate, money, signed, looksLikeCardPayment } from "../format"
 import { SplitEditor } from "./SplitEditor"
 import { CategoryMark, categoryLabel } from "./CategoryMark"
+import { PANEL_CHANGE } from "./Toast"
 import { CategorySelect } from "./Transactions"
+
+/**
+ * The row whose panel is open. A change can take it out of the list you're on (filed, so no longer To review):
+ * it stays open until you close it.
+ */
+export function useOpenRow(rows: Txn[] | null | undefined): [Txn | null, (id: string | null) => void] {
+  const [id, setId] = useState<string | null>(null)
+  const [kept, setKept] = useState<Txn | null>(null)
+  const here = (id && rows?.find((r) => r.id === id)) || null
+  useEffect(() => {
+    if (!id || here) return setKept(here)
+    let live = true
+    api.transactions({ id }).then(
+      (p) => live && (p.rows[0] ? setKept(p.rows[0]) : setId(null)),
+      () => {},
+    )
+    return () => {
+      live = false
+    }
+  }, [id, here, rows])
+  return [here ?? (kept?.id === id ? kept : null), setId]
+}
 
 interface Props {
   t: Txn
   categories: Category[]
   trips: Trip[]
   onClose: () => void
-  run: (p: Promise<{ message: string }>) => Promise<boolean>
+  run: (p: Promise<Msg>) => Promise<boolean>
 }
 
 /** Everything you can change about one transaction: its name, category (once or for good) and trip. */
@@ -66,13 +89,20 @@ export function TxnPanel({ t, categories, trips, onClose, run }: Props) {
   useEffect(() => {
     const d = box.current!
     const opener = document.activeElement as HTMLElement | null
+    const row = opener?.closest("tr, li")
+    const [list, place] = [row?.parentElement, row ? [...row.parentElement!.children].indexOf(row) : 0]
     if (d.showModal) d.showModal()
     else d.setAttribute("open", "")
     d.focus()
+    window.dispatchEvent(new Event(PANEL_CHANGE))
     return () => {
       d.close?.()
-      // The dialog is already out of the page here, so hand focus back ourselves.
-      setTimeout(() => opener?.isConnected && opener.focus())
+      window.dispatchEvent(new Event(PANEL_CHANGE))
+      // The dialog is already out of the page here, so hand focus back ourselves: to its row, or the one that took its place.
+      setTimeout(() => {
+        const next = opener?.isConnected ? opener : list?.isConnected ? list.children[Math.min(place, list.children.length - 1)]?.querySelector<HTMLElement>("button") : null
+        next?.focus({ preventScroll: true })
+      })
     }
   }, [])
 

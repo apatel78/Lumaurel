@@ -2,7 +2,7 @@
 import { act } from "react"
 import { createRoot, type Root } from "react-dom/client"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { api, type Category, type Overview, type Series, type Txn } from "../api"
+import { api, type Account, type Category, type Overview, type Series, type Txn } from "../api"
 import { AreaChart } from "../components/Charts"
 import { Chips } from "../components/Bits"
 import { costGain } from "../components/Cards"
@@ -10,6 +10,8 @@ import { Sidebar } from "../components/Sidebar"
 import { keepFocus } from "../focus"
 import { Holdings } from "../pages/Investments"
 import { useLoad } from "../components/load"
+import { AddTransaction } from "../components/AddTransaction"
+import { Toast } from "../components/Toast"
 import { Transactions } from "../components/Transactions"
 import { TxnPanel } from "../components/TxnPanel"
 import { mayStartDemo } from "../demo"
@@ -142,20 +144,214 @@ describe("the transactions address", () => {
     serve(list)
     history.replaceState(null, "", "#/transactions?account=abc&from=2026-11-01&to=2026-11-30&min=100&max=500")
     await show()
-    for (const p of ["account=abc", "from=2026-11-01", "to=2026-11-30", "min=100", "max=500"]) expect(asked()).toContain(p)
-    expect(el.querySelector(".tx-sums")!.textContent).toBe("In $20Out $5Net +$15")
+    for (const p of ["account=abc", "from=2026-11-01", "to=2026-11-30", "amounts=100-500"]) expect(asked()).toContain(p)
+    expect(el.querySelector(".tx-sums")!.textContent).toBe("In $20Out $5Net +$15Clear filters")
     expect(location.hash).toBe("#/transactions?account=abc&from=2026-11-01&to=2026-11-30&min=100&max=500")
+  })
+  const tickIn = (name: string) => act(async () => [...el.querySelectorAll<HTMLLabelElement>(".filter-pop label")].find((l) => l.textContent === name)!.querySelector("input")!.click())
+  const param = (k: string) => new URLSearchParams(asked().split("?")[1]).get(k)
+  it("takes several amounts, and your own", async () => {
+    serve(list)
+    history.replaceState(null, "", "#/transactions?amount=25")
+    await show()
+    const button = () => el.querySelector("[aria-label^=Amounts]")!.textContent
+    expect([button(), param("amounts")]).toEqual(["Under $25", "-24.99"])
+    await click("Under $25")
+    await tickIn("$500 and up")
+    expect([button(), param("amounts"), location.hash]).toEqual(["2 amounts", "-24.99,500-", "#/transactions?amount=25.up"])
+    await tickIn("Custom")
+    const low = el.querySelector<HTMLInputElement>("[aria-label='Lowest amount']")!
+    await type(low, "abc")
+    expect([low.getAttribute("aria-invalid"), param("amounts")]).toEqual(["true", "-24.99,500-"])
+    await type(low, "$1,250")
+    expect([low.getAttribute("aria-invalid"), param("amounts")]).toEqual(["false", "-24.99,500-,1250-"])
+    await click("Show all")
+    expect([button(), param("amounts"), location.hash]).toEqual(["Any amount", null, "#/transactions"])
+  })
+  it("takes several accounts", async () => {
+    serve(list)
+    history.replaceState(null, "", "#/transactions")
+    const accounts = [["a1", "Checking", "cash", "Cash"], ["b2", "Card", "credit", "Credit cards"], ["c3", "Broker", "investments", "Investments"]].map(([id, name, group, group_label]) => ({ id, name, group, group_label })) as Account[]
+    await render(<Transactions full accounts={accounts} categories={[]} uncategorized={0} query="" version={0} onChanged={() => {}} />)
+    const button = () => el.querySelector("[aria-label^=Accounts]")!.textContent
+    await click("All accounts")
+    await tickIn("Checking")
+    expect([button(), param("account"), param("trades")]).toEqual(["Checking", "a1", "hide"])
+    // An investment account among them brings its trades.
+    await tickIn("Broker")
+    expect([button(), param("account"), param("trades"), location.hash]).toEqual(["2 accounts", "a1,c3", null, "#/transactions?account=a1.c3"])
   })
   it("follows the filters you pick", async () => {
     serve(list)
     history.replaceState(null, "", "#/transactions")
     await show()
-    expect(el.querySelector(".tx-sums")).toBeNull()
-    await type(document.querySelector<HTMLSelectElement>("[aria-label=Amount]")!, "up")
-    await type(document.querySelector<HTMLSelectElement>("[aria-label=Dates]")!, "last")
+    expect(el.querySelector(".tx-sums")!.textContent).toBe("In $20Out $5Net +$15")
+    await click("Any amount")
+    await tickIn("$100 to $500")
+    await tickIn("$500 and up")
+    // Neighbors read as one range.
+    expect(el.querySelector("[aria-label^=Amounts]")!.textContent).toBe("$100 and up")
+    await tickIn("$100 to $500")
+    await click("Any date")
+    await tickIn("Last month")
     await click("Pending")
-    expect(location.hash).toBe("#/transactions?show=pending&when=last&min=500")
+    expect(location.hash).toBe("#/transactions?show=pending&when=last&amount=up")
     expect(asked()).toContain("status=pending")
+  })
+  it("shows every category you tick", async () => {
+    serve(list)
+    history.replaceState(null, "", "#/transactions?category=3")
+    const cats = [["Dining", 3, "expense"], ["Travel", 4, "expense"], ["Paycheck", 9, "income"]].map(([name, id, kind]) => ({ id, name, kind, key: name, color: "#fff", icon: "", archived: false })) as Category[]
+    await render(<Transactions full accounts={[]} categories={cats} uncategorized={0} query="" version={0} onChanged={() => {}} />)
+    const button = () => el.querySelector<HTMLButtonElement>("[aria-label^=Categories]")!
+    const sent = () => new URLSearchParams(asked().split("?")[1]).get("category")
+    expect([button().textContent, sent()]).toEqual(["Dining", "3"])
+    await click("Dining")
+    const tick = (name: string) => act(async () => [...el.querySelectorAll<HTMLLabelElement>(".filter-pop label")].find((l) => l.textContent === name)!.querySelector("input")!.click())
+    await tick("Travel")
+    // Focus landing on the page around the menu (a click on a label's text) leaves it open.
+    await act(async () => void el.dispatchEvent(new FocusEvent("focusin", { bubbles: true })))
+    await tick("Uncategorized")
+    expect([button().textContent, sent(), location.hash]).toEqual(["3 categories", "3,4,none", "#/transactions?category=3.4.none"])
+    await tick("Dining")
+    await tick("Travel")
+    // Uncategorized alone is still the list, not To review.
+    expect([button().textContent, sent(), location.hash]).toEqual(["Uncategorized", "none", "#/transactions?category=none&show=all"])
+    await click("Show all")
+    expect([button().textContent, sent(), location.hash]).toEqual(["All categories", null, "#/transactions"])
+  })
+  it("clears every filter, and the search, at once", async () => {
+    serve(list)
+    history.replaceState(null, "", "#/transactions?category=3&when=last&amount=up&hide=transfer&account=abc&counts=spending")
+    const cleared = vi.fn()
+    await render(<Transactions full accounts={[]} categories={[]} uncategorized={0} query="cafe" onClearSearch={cleared} version={0} onChanged={() => {}} />)
+    await click("Clear filters")
+    expect(cleared).toHaveBeenCalled()
+    expect(location.hash).toBe("#/transactions?q=cafe")
+    for (const k of ["category", "from", "amounts", "hide", "account", "counts"]) expect(param(k)).toBeNull()
+  })
+  it("keeps how you review in the address", async () => {
+    serve({ ...list, "/api/v1/review": { groups: [] } })
+    history.replaceState(null, "", "#/transactions?category=none")
+    await show()
+    await click("One by one")
+    expect(location.hash).toBe("#/transactions?category=none&review=one")
+    await render(null)
+    await show()
+    expect(button("One by one").getAttribute("aria-pressed")).toBe("true")
+  })
+  it("says how many are picked where the count was, and offers Undo after", async () => {
+    serve(list)
+    history.replaceState(null, "", "#/transactions")
+    const changed = vi.fn()
+    const cats = [{ id: 3, name: "Dining", kind: "expense", key: "dining", color: "#fff", icon: "", archived: false }] as unknown as Category[]
+    await render(<Transactions full accounts={[]} categories={cats} uncategorized={0} query="" version={0} onChanged={changed} />)
+    await act(async () => el.querySelector<HTMLInputElement>("[aria-label='Select Corner Cafe']")!.click())
+    expect(el.querySelector("h2")!.textContent).toBe("1 selected")
+    await type(el.querySelector<HTMLSelectElement>("[aria-label='Set category for selected']")!, "3")
+    const undo = changed.mock.calls[0][2]
+    await act(async () => void (await undo()))
+    expect(sent.map((s) => s.url)).toEqual(["/transactions/bulk_category", "/transactions/bulk_undo"])
+  })
+  it("keeps the panel open when its row leaves the list, until you close it", async () => {
+    const pages: Record<string, unknown> = { ...list }
+    serve(pages)
+    const one = (await (await fetch("/api/v1/transactions")).json()) as object
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => new Response(JSON.stringify(url.includes("trips") ? { trips: [] } : url.includes("id=t") ? { ...one, rows: [txn({ note: "Filed" })] } : gone ? { ...one, rows: [], count: 0 } : one))))
+    let gone = false
+    history.replaceState(null, "", "#/transactions")
+    const view = (version: number) => render(<Transactions full accounts={[]} categories={[]} uncategorized={0} query="" version={version} onChanged={() => {}} />)
+    await view(0)
+    await click("Corner Cafe")
+    gone = true
+    await view(1)
+    expect(el.querySelector(".tx tbody")!.children.length).toBe(0)
+    expect(el.querySelector<HTMLTextAreaElement>("dialog textarea")!.value).toBe("Filed")
+    await act(async () => el.querySelector<HTMLButtonElement>("dialog [aria-label=Close]")!.click())
+    expect(el.querySelector("dialog")).toBeNull()
+  })
+  it("leaves out the types you untick", async () => {
+    serve(list)
+    history.replaceState(null, "", "#/transactions?hide=transfer")
+    await show()
+    expect(new URLSearchParams(asked().split("?")[1]).get("hide")).toBe("transfer")
+    const button = () => el.querySelector<HTMLButtonElement>("[aria-label^=Types]")!
+    expect(button().textContent).toBe("Transfers hidden")
+    await click("Transfers hidden")
+    const boxes = [...el.querySelectorAll<HTMLLabelElement>(".filter-pop label")]
+    // Trades have their own tab, so they're only offered where they'd be listed.
+    expect(boxes.map((b) => b.textContent)).toEqual(["Spending", "Income", "Transfers", "Refunds", "Interest", "Fees"])
+    await act(async () => boxes[3].querySelector("input")!.click())
+    expect(button().textContent).toBe("2 types hidden")
+    expect(location.hash).toBe("#/transactions?hide=transfer.refund")
+    expect(new URLSearchParams(asked().split("?")[1]).get("hide")).toBe("transfer,refund")
+    for (const i of [0, 1, 4]) await act(async () => boxes[i].querySelector("input")!.click())
+    expect(button().textContent).toBe("Only fees")
+    await click("Show all")
+    expect(button().textContent).toBe("All types")
+    expect(location.hash).toBe("#/transactions")
+    expect(asked()).not.toContain("hide=transfer")
+  })
+})
+
+describe("the message after a change", () => {
+  const show = async (undo?: () => Promise<{ message: string }>) => {
+    const [done, back] = [vi.fn(), vi.fn()]
+    await render(<Toast toast={{ text: "Updated 2 transactions", undo }} onDone={done} onUndo={back} />)
+    return { done, back }
+  }
+  it("has Undo by button and by keyboard, but not while typing", async () => {
+    const undo = async () => ({ message: "Put back" })
+    const { back } = await show(undo)
+    await click("Undo")
+    const box = document.createElement("input")
+    document.body.append(box)
+    const z = (on: HTMLElement) => on.dispatchEvent(new KeyboardEvent("keydown", { key: "z", metaKey: true, bubbles: true }))
+    z(box)
+    expect(back).toHaveBeenCalledTimes(1)
+    z(document.body)
+    expect(back.mock.calls).toEqual([[undo], [undo]])
+  })
+  it("moves into an open panel, where it can be pressed", async () => {
+    serve({})
+    await show(async () => ({ message: "" }))
+    const toast = () => document.querySelector(".app-toast")!
+    expect(toast().parentElement).toBe(document.body)
+    const both = (open: boolean) => render(<>{open && <TxnPanel t={txn({})} categories={[]} trips={[]} onClose={() => {}} run={run} />}<Toast toast={{ text: "Saved" }} onDone={() => {}} onUndo={() => {}} /></>)
+    await both(true)
+    expect(toast().closest("dialog")).not.toBeNull()
+    await both(false)
+    expect(toast().parentElement).toBe(document.body)
+  })
+  it("waits while you point at it", async () => {
+    vi.useFakeTimers()
+    try {
+      const { done } = await show()
+      await act(async () => void document.querySelector(".app-toast")!.dispatchEvent(new MouseEvent("mouseover", { bubbles: true })))
+      await act(async () => void vi.advanceTimersByTime(60_000))
+      expect(done).not.toHaveBeenCalled()
+      await act(async () => void document.querySelector(".app-toast")!.dispatchEvent(new MouseEvent("mouseout", { bubbles: true })))
+      await act(async () => void vi.advanceTimersByTime(60_000))
+      expect(done).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})
+
+describe("adding a transaction", () => {
+  it("points at an amount that isn't one instead of sending it", async () => {
+    serve({})
+    await render(<AddTransaction accounts={[]} categories={[]} today="2026-12-22" run={run} onDone={() => {}} />)
+    await type(el.querySelector<HTMLInputElement>("[placeholder='Farmers market']")!, "Market")
+    const amount = el.querySelector<HTMLInputElement>("[placeholder='12.50']")!
+    await type(amount, "abc")
+    await act(async () => el.querySelector("form")!.requestSubmit())
+    expect([sent.length, document.activeElement === amount, amount.getAttribute("aria-invalid")]).toEqual([0, true, "true"])
+    await type(amount, "$8")
+    expect(amount.getAttribute("aria-invalid")).toBe("false")
+    await act(async () => el.querySelector("form")!.requestSubmit())
+    expect(sent.length).toBe(1)
   })
 })
 
