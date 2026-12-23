@@ -23,7 +23,8 @@ const LEFT_OUT: [&str; 10] = [
 const OWN_SETTINGS: &str = "(key IN ('setup_tokens_used', 'webauthn_user_uuid', 'demo_requires_passkey') OR key LIKE 'backfill:%' OR key LIKE 'sync_claim:%')";
 /// The largest file taken, and what it may unpack to.
 pub const MAX_BYTES: usize = 20 * 1024 * 1024;
-const MAX_UNPACKED: u64 = 400 * 1024 * 1024;
+/// A restore reads the whole file into memory at once, so this also caps how much RAM one can use.
+const MAX_UNPACKED: u64 = 64 * 1024 * 1024;
 
 #[derive(Debug, thiserror::Error)]
 pub enum BackupError {

@@ -22,6 +22,10 @@ pub struct Config {
     /// Local development only: DEV_AUTH_BYPASS=1 opens every page without a passkey.
     /// `check` refuses it in production or on any address other than localhost.
     pub dev_auth_bypass: bool,
+    /// TRUST_PROXY=1: take the client IP from the `X-Forwarded-For` header. Only turn it on when a proxy you
+    /// control sits in front and overwrites that header, otherwise a client could spoof it to dodge the
+    /// per-IP sign-in rate limit. Off by default; on Lambda the IP comes from the socket instead (see lambda.rs).
+    pub trust_proxy: bool,
 }
 
 /// Prints settings without their secret values, so a stray `{:?}` can't leak them.
@@ -40,6 +44,7 @@ impl std::fmt::Debug for Config {
             .field("plaid_env", &self.plaid_env)
             .field("plaid_redirect_uri", &self.plaid_redirect_uri)
             .field("dev_auth_bypass", &self.dev_auth_bypass)
+            .field("trust_proxy", &self.trust_proxy)
             .finish()
     }
 }
@@ -65,6 +70,7 @@ impl Config {
             plaid_env: env("PLAID_ENV").unwrap_or_else(|| "sandbox".into()),
             plaid_redirect_uri: env("PLAID_REDIRECT_URI"),
             dev_auth_bypass: env("DEV_AUTH_BYPASS").is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true")),
+            trust_proxy: env("TRUST_PROXY").is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true")),
         };
         Ok(cfg)
     }
@@ -116,6 +122,7 @@ impl Config {
             plaid_env: "sandbox".into(),
             plaid_redirect_uri: None,
             dev_auth_bypass: false,
+            trust_proxy: false,
         }
     }
 

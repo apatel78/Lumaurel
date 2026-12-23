@@ -152,7 +152,7 @@ pub async fn detect(conn: &mut PgConnection, today: NaiveDate) -> sqlx::Result<V
             name,
             amount_cents: amounts[amounts.len() / 2],
             cadence,
-            next_date: next_on_or_after(cadence, step(cadence, last.0), today),
+            next_date: next_on_or_after(cadence, last.0, today),
             last_date: last.0,
             count: list.len(),
             category_id: last.2,
@@ -584,6 +584,14 @@ mod tests {
     fn projection_starts_today_or_later() {
         let got = project("monthly", d("2026-10-08"), d("2026-12-15"), d("2027-01-14"));
         assert_eq!(got, vec![d("2027-01-08")]);
+    }
+
+    #[test]
+    fn a_detected_month_end_bill_projects_to_the_month_end() {
+        // detect() anchors on the last date it was actually seen, so the day of month survives short months
+        // (Jan 31 seen → next is Mar 31, not Mar 28). Passing the stepped date instead would drift to the 28th.
+        assert_eq!(next_on_or_after("monthly", d("2026-01-31"), d("2026-03-05")), d("2026-03-31"));
+        assert_eq!(next_on_or_after("monthly", d("2026-01-31"), d("2026-02-05")), d("2026-02-28"));
     }
 
     #[test]

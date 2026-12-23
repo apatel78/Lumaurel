@@ -239,10 +239,12 @@ pub fn with_flash_kind(mut r: Response, message: &str, alert: bool, secure: bool
     r
 }
 
-/// The client address. On Lambda it's the one AWS saw (src/lambda.rs removes
-/// X-Forwarded-For); behind another proxy, the last entry is the one that proxy added.
-pub fn client_ip(headers: &HeaderMap, peer: Option<SocketAddr>) -> String {
-    if let Some(xff) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok())
+/// The client address, for the per-IP sign-in rate limit. The socket peer by default; the last
+/// `X-Forwarded-For` entry only when `trust_proxy` is set, since a client can forge that header
+/// otherwise. On Lambda the peer is already the address AWS saw (src/lambda.rs rewrites it).
+pub fn client_ip(headers: &HeaderMap, peer: Option<SocketAddr>, trust_proxy: bool) -> String {
+    if trust_proxy
+        && let Some(xff) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok())
         && let Some(last) = xff.split(',').map(str::trim).rfind(|s| !s.is_empty()) {
             return last.chars().take(64).collect();
         }
@@ -278,7 +280,7 @@ impl FromRequestParts<AppState> for Ctx {
             demo: jar.get(DEMO_COOKIE).is_some_and(|c| c.value() == "1"),
             rounded: jar.get(ROUND_COOKIE).is_some_and(|c| c.value() == "1"),
             wants_json: accept.contains("application/json"),
-            ip: client_ip(&parts.headers, peer),
+            ip: client_ip(&parts.headers, peer, st.cfg.trust_proxy),
             user_agent: header_str(&parts.headers, header::USER_AGENT),
             referer: header_str(&parts.headers, header::REFERER),
             session,

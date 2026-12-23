@@ -55,7 +55,7 @@ export function SettingsPage({ version }: PageProps) {
         )}
       </div>
       <form method="post" action="/logout" onSubmit={() => tabCache.clear()}>
-        <button className="btn-ghost bad">Sign out</button>
+        <button className="btn-ghost">Sign out</button>
       </form>
     </>
   )

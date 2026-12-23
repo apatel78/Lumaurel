@@ -156,10 +156,17 @@ export function MonthCard({ o }: { o: Overview }) {
 export function InvestmentsCard({ o }: { o: Overview }) {
   const inv = o.investments
   if (!inv) return null
-  const total = inv.allocation.reduce((s, a) => s + a.value_cents, 0) || 1
   const gain = costGain(o)
-  const shown = percents(inv.allocation.map((a) => a.value_cents / total))
-  const parts = inv.allocation.map((a, i) => ({ ...a, share: a.value_cents / total, percent: shown[i], color: typeColor(a.type) }))
+  // The headline is the total invested balance, but the breakdown comes only from holdings. Accounts with a
+  // balance and no holdings detail (HSA cash, some 401(k)s) are the difference; show it so the mix adds up.
+  const itemized = inv.allocation.reduce((s, a) => s + a.value_cents, 0)
+  const rest = o.totals.invested_cents - itemized
+  const slices = rest > o.totals.invested_cents * 0.005 ? [...inv.allocation, { type: "__rest", value_cents: rest }] : inv.allocation
+  const total = slices.reduce((s, a) => s + a.value_cents, 0) || 1
+  const label = (t: string) => (t === "__rest" ? "Not itemized" : securityTypeLabel(t))
+  const color = (t: string) => (t === "__rest" ? "var(--dash)" : typeColor(t))
+  const shown = percents(slices.map((a) => a.value_cents / total))
+  const parts = slices.map((a, i) => ({ ...a, share: a.value_cents / total, percent: shown[i], color: color(a.type) }))
   return (
     <Card title="Investments" style={{ flex: "1 1 320px" }} head={<><a href="#/investments" style={{ fontSize: 13 }}>
           Holdings
@@ -174,7 +181,7 @@ export function InvestmentsCard({ o }: { o: Overview }) {
           </span>
         )}
       </div>
-      <div className="alloc" role="img" aria-label={`Allocation: ${parts.map((p) => `${securityTypeLabel(p.type)} ${p.percent}%`).join(", ")}`}>
+      <div className="alloc" role="img" aria-label={`Allocation: ${parts.map((p) => `${label(p.type)} ${p.percent}%`).join(", ")}`}>
         {parts.map((p) => (
           <div key={p.type} style={{ flex: `${p.share} 1 0`, background: p.color }}>
             {p.share >= 0.08 ? `${p.percent}%` : ""}
@@ -183,9 +190,9 @@ export function InvestmentsCard({ o }: { o: Overview }) {
       </div>
       <ul className="legend">
         {parts.map((p) => (
-          <li key={p.type}>
+          <li key={p.type} title={p.type === "__rest" ? "Cash and balances with no holdings breakdown, such as HSA cash or some 401(k)s" : undefined}>
             <span className="sw" style={{ background: p.color }} />
-            <span className="grow">{securityTypeLabel(p.type)}</span>
+            <span className="grow">{label(p.type)}</span>
             <span className="num">{dollars(p.value_cents)}</span>
           </li>
         ))}
