@@ -428,7 +428,7 @@ export function Transactions({ accounts, categories, uncategorized, query, versi
             </>
           )}
           {full && selected.size === 0 && (
-            <a href="#/rules" title="Rules that categorize new transactions for you" style={{ fontSize: 13, padding: "0 4px" }}>
+            <a href="#/rules" className="btn-outline" title="Rules that categorize new transactions for you">
               Autocategorize
             </a>
           )}

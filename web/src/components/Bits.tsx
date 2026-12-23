@@ -44,7 +44,7 @@ export function MonthBars({ points, selected, onPick, color = "var(--accent)", l
             <span className="col-box">
               <span className="col" style={{ height: `${Math.max(0, (p[1] / max) * 100)}%`, background: solid || on || i === hover ? color : undefined }} />
             </span>
-            <span className="lbl">{parseDate(p[0]).toLocaleDateString("en-US", { month: "short" })[0]}</span>
+            <span className="lbl">{parseDate(p[0]).toLocaleDateString("en-US", { month: "short" })}</span>
           </button>
         )
       })}

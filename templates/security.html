@@ -13,7 +13,7 @@
 
 <section class="card">
   <div class="card-head"><h2>Passkeys</h2>
-    {% if passkeys.len() < 2 %}<span class="badge warn">Add a spare</span>{% else %}<span class="badge">{{ passkeys.len() }} saved</span>{% endif %}
+    {% if passkeys.len() < 2 %}<span class="badge">Add a spare</span>{% else %}<span class="badge">{{ passkeys.len() }} saved</span>{% endif %}
   </div>
   <p class="muted">A passkey is how you sign in: your fingerprint, face or device PIN instead of a password. Save one on each device you use, plus a spare, so you can't get locked out</p>
   <ul class="list pk-list">

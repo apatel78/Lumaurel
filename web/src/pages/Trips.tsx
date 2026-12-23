@@ -155,7 +155,7 @@ export function TripsPage({ o, version, run }: PageProps) {
                 </div>
                 <div className="btn-row">
                   <button
-                    className="btn-outline"
+                    className="btn-accent"
                     onClick={() => {
                       setFrom(s)
                       setAdding(true)

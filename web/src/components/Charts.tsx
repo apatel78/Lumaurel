@@ -36,7 +36,12 @@ export function AreaChart({ points, label }: { points: Point[]; label: string })
   const g = useMemo(() => {
     if (points.length < 2) return null
     const vals = points.map((p) => p[1])
-    const ticks = niceTicks(Math.min(...vals), Math.max(...vals))
+    // A near-flat series shouldn't be zoomed until a tiny drift looks like a cliff: keep the axis at least ~2% of the value tall.
+    const lo0 = Math.min(...vals)
+    const hi0 = Math.max(...vals)
+    const mid = (lo0 + hi0) / 2
+    const half = Math.max((hi0 - lo0) / 2, Math.abs(mid) * 0.01)
+    const ticks = niceTicks(mid - half, mid + half)
     const lo = ticks[0]
     const hi = ticks[ticks.length - 1]
     const from = dayOf(points[0][0])
