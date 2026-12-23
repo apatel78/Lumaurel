@@ -4,7 +4,7 @@ import { StrictMode, useEffect, useState } from "react"
 import { createRoot } from "react-dom/client"
 import { api, tabCache, type SidebarData } from "./api"
 import { Sidebar } from "./components/Sidebar"
-import { mayLeaveDemo, mayStartDemo } from "./demo"
+import { SAMPLE_HELP, SAMPLE_TEXT, mayLeaveDemo, mayStartDemo } from "./demo"
 import { isDemo, setDemo } from "./format"
 import css from "./sidebar.css?inline"
 import confirmCss from "./confirm.css?inline"
@@ -66,6 +66,19 @@ function Shell({ page }: { page: string }) {
     const f = takeFlash()
     if (f) showToast(f.message, f.failed)
   }, [])
+  // The page itself comes from the server; the note about sample data goes on top of it.
+  const sample = !!data?.sample && !isDemo()
+  useEffect(() => {
+    if (!sample) return
+    const note = document.createElement("p")
+    note.className = "demo-note"
+    const link = document.createElement("a")
+    link.href = SAMPLE_HELP
+    link.textContent = "Start with your own"
+    note.append(`${SAMPLE_TEXT} `, link)
+    document.getElementById("main")?.prepend(note)
+    return () => note.remove()
+  }, [sample])
   // The page shows what the sync changed (Connections lists the runs), so it reloads, and says
   // what happened once it has. Not while you're in the middle of something, though: then only the
   // sidebar updates. A sync this tab just watched matters to Connections alone.

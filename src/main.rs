@@ -139,6 +139,7 @@ async fn run() -> anyhow::Result<()> {
             cfg.check(false).map_err(anyhow::Error::msg)?;
             let db = pool().await?;
             migrate(&db).await?;
+            demo::mark_sample(&db).await?;
             let fake = Arc::new(FakeSimpleFin::new(cfg.today(), 420, cfg.tz));
             let cfg = Arc::new(cfg);
             sync::connections::connect_simplefin(&db, &cfg, fake.as_ref(), &fake_simplefin::setup_token()).await.map_err(anyhow::Error::msg)?;

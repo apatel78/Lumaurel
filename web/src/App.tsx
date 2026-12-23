@@ -7,7 +7,7 @@ import { Sidebar } from "./components/Sidebar"
 import { Toast, type ToastMessage } from "./components/Toast"
 import { Transactions } from "./components/Transactions"
 import { addMonths, isDemo, monthKey, setDemo } from "./format"
-import { mayLeaveDemo, mayStartDemo, syncLockedDemo } from "./demo"
+import { SAMPLE_HELP, SAMPLE_TEXT, mayLeaveDemo, mayStartDemo, syncLockedDemo } from "./demo"
 import { keepFocus } from "./focus"
 import { useSync } from "./syncStatus"
 import { RecurringPage } from "./pages/Recurring"
@@ -67,7 +67,7 @@ export default function App() {
         setData(d)
         if (!month) {
           tabCache.set("overview", d)
-          tabCache.set("sidebar", { accounts: d.accounts, uncategorized: d.uncategorized, last_sync_label: d.last_sync_label })
+          tabCache.set("sidebar", { accounts: d.accounts, uncategorized: d.uncategorized, last_sync_label: d.last_sync_label, sample: d.sample })
         }
         setError(null)
       })
@@ -358,6 +358,11 @@ export default function App() {
             <button className="link-btn" onClick={toggleDemo}>
               Show real numbers
             </button>
+          </div>
+        )}
+        {!demo && data.sample && (
+          <div className="demo-banner" role="status">
+            {SAMPLE_TEXT} <a href={SAMPLE_HELP}>Start with your own</a>
           </div>
         )}
         {page === "" && !!data.attention?.length && (

@@ -22,6 +22,7 @@ use tower::ServiceExt;
 
 use crate::auth::sessions::Session;
 use crate::fake_simplefin::{self, FakeSimpleFin};
+use crate::models::settings;
 use crate::providers::ProviderError;
 use crate::providers::http::{Http, Response as BankResponse};
 use crate::state::AppState;
@@ -278,6 +279,17 @@ pub async fn switch(State((demo, app)): State<(Arc<Demo>, Router)>, req: Request
         }
     }
     reply
+}
+
+const SAMPLE: &str = "sample_data";
+
+/// `lumaurel demo-data` was loaded into this database, so every page says so. Restoring a backup of your own clears it.
+pub async fn mark_sample(db: &PgPool) -> sqlx::Result<()> {
+    settings::set(&mut *db.acquire().await?, SAMPLE, &serde_json::json!(true)).await
+}
+
+pub async fn is_sample(db: &mut sqlx::PgConnection) -> sqlx::Result<bool> {
+    Ok(settings::get(db, SAMPLE).await?.is_some_and(|v| v == true))
 }
 
 /// Sample trips, recurring bills, renamed merchants and rules, so every screen

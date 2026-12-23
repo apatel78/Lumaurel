@@ -149,8 +149,12 @@ Save the recovery codes it shows you: they're shown only once, and get you back 
 > [!TIP]
 > **Port 5432 already in use?** Run `DB_PORT=5433 docker compose up -d --wait` instead, each time, and change `5432` to
 > `5433` on the `DATABASE_URL` line of `.env` (`open -e .env` on a Mac, `nano .env` elsewhere).
-> **Want to start empty?** Stop the app with Ctrl+C, then `docker compose down -v` deletes the local
-> database, sample data and passkey included. Then repeat step 2 without `demo-data`.
+
+### Start with your own data
+
+The app says so on every page while it holds the sample data. To start empty, stop the app with Ctrl+C, then
+`docker compose down -v` deletes the local database, sample data and passkey included. Then repeat step 2
+without the `demo-data` line, and step 3.
 
 ## Deploy to AWS
 

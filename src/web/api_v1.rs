@@ -192,6 +192,7 @@ pub async fn overview(State(st): State<AppState>, ctx: Ctx, Query(q): Query<Over
         "last_sync_label": ui::time_label(last_sync, ctx.tz),
         "sync_running": sync_running(&mut conn).await?,
         "attention": attention(&mut conn).await?,
+        "sample": crate::demo::is_sample(&mut conn).await?,
     }))
     .into_response())
 }
@@ -225,6 +226,7 @@ pub async fn sidebar(State(st): State<AppState>, ctx: Ctx) -> Res {
         "last_sync_label": ui::time_label(last_sync, ctx.tz),
         "sync_running": sync_running(&mut conn).await?,
         "attention": attention(&mut conn).await?,
+        "sample": crate::demo::is_sample(&mut conn).await?,
     }))
     .into_response())
 }

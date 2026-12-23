@@ -4,6 +4,10 @@ import { api } from "./api"
 import { confirmDialog } from "./confirm"
 import { isDemo, setDemo } from "./format"
 
+/** Shown on every page when the database was filled by `lumaurel demo-data`. */
+export const SAMPLE_TEXT = "Sample data: these accounts and transactions are made up."
+export const SAMPLE_HELP = "https://github.com/apatel78/Lumaurel#start-with-your-own-data"
+
 const fromB64 = (s: string) => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/").padEnd(Math.ceil(s.length / 4) * 4, "=")), (c) => c.charCodeAt(0)).buffer
 const toB64 = (buf: ArrayBuffer) => {
   let s = ""

@@ -241,6 +241,15 @@ describe("demo mode", () => {
     expect(document.querySelector(".confirm-dialog")?.textContent).toContain("real numbers")
     await act(async () => button("Cancel").click())
     expect(el.querySelector(".demo-banner")).not.toBeNull()
+    setDemo(false)
+  })
+  it("says when the accounts are sample data", async () => {
+    const overview = { accounts: [], categories: [], uncategorized: 0, last_sync_label: "never", today: "2026-12-19", month: { start: "2026-12-01", label: "December 2026" }, sample: true }
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => new Response(JSON.stringify(url.includes("overview") ? overview : { rows: [], trips: [], count: 0 }))))
+    setDemo(false)
+    await render(<App />)
+    await act(async () => new Promise((r) => setTimeout(r, 20)))
+    expect(el.querySelector(".demo-banner")!.textContent).toBe("Sample data: these accounts and transactions are made up. Start with your own")
   })
 })
 

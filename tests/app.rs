@@ -3790,6 +3790,18 @@ async fn import_without_a_preview_still_stops_for_a_warning_once(db: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn sample_data_says_so_until_your_own_replaces_it(db: PgPool) {
+    let mut a = app(db.clone());
+    a.sign_in().await;
+    for (loaded, page) in [(false, "/api/v1/overview"), (false, "/api/v1/sidebar"), (true, "/api/v1/overview"), (true, "/api/v1/sidebar")] {
+        if loaded {
+            lumaurel::demo::mark_sample(&db).await.unwrap();
+        }
+        assert_eq!(a.get_api(page).await["sample"], loaded, "{page}");
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn a_demo_screen_cant_start_a_real_sync(db: PgPool) {
     let mut a = signed_in_with_bank(db).await;
     let runs: i64 = a.scalar("SELECT count(*) FROM sync_runs").await;
