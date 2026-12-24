@@ -158,18 +158,6 @@ pub async fn bulk_undo(State(st): State<AppState>, ctx: Ctx, Form(p): Form<Vec<(
     }
 }
 
-/// Let rules decide again (also removes a split).
-pub async fn clear_category(State(st): State<AppState>, ctx: Ctx, Path(id): Path<Uuid>) -> Res {
-    let mut tx = st.db.begin().await?;
-    match edits::clear_category(&mut tx, &[id]).await {
-        Ok(()) => {
-            tx.commit().await?;
-            change_reply(&ctx, "Category reset; rules decide again")
-        }
-        Err(e) => edit_failed(&ctx, e),
-    }
-}
-
 /// POST /transactions/{id}/splits/remove: one category again, the one it had before.
 pub async fn remove_split(State(st): State<AppState>, ctx: Ctx, Path(id): Path<Uuid>) -> Res {
     let mut tx = st.db.begin().await?;

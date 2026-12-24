@@ -2,7 +2,7 @@ import { useState } from "react"
 import { useLoad } from "../components/load"
 import { CategoryMark } from "../components/CategoryMark"
 import { api, type Category, type HysaRow, type RecurringItem, type RecurringPage as Data, type Suggestion } from "../api"
-import { CADENCE_LABEL, changed, dollars, longDate, money, signed, toInput, within } from "../format"
+import { CADENCE_LABEL, changed, money, shortDate, signed, toInput, within } from "../format"
 import { Chips, useReturnFocus } from "../components/Bits"
 import { confirmDialog } from "../confirm"
 import { FoldCard } from "../components/Fold"
@@ -403,12 +403,12 @@ export function RecurringPage({ o, version, run }: PageProps) {
           <div className="t">{i.name}</div>
           <div className="s">
             {i.interest ? `Monthly · ${i.interest.apy ? `${i.interest.apy.percent.toFixed(2)}% APY${i.interest.apy.source === "estimated" ? " (est.)" : ""}` : "No APY"}` : `${CADENCE_LABEL[i.cadence] ?? i.cadence} · ${cat(i.category_id)?.name ?? "No category"}`}
-            {i.active ? ` · Next ${within(longDate(i.next_date))}` : " · Paused"}
+            {i.active ? ` · Next ${within(shortDate(i.next_date))}` : " · Paused"}
           </div>
         </div>
         <div className={`num amt ${i.amount_cents > 0 ? "good" : ""}`}>
           {i.interest && "≈ "}
-          {signed(shownCents(i), money)}
+          {signed(shownCents(i))}
           {view !== "charge" && <span className="unit">{UNIT[view]}</span>}
         </div>
         <div className="btn-row">
@@ -474,20 +474,20 @@ export function RecurringPage({ o, version, run }: PageProps) {
       <div className="kpis">
         <div className="kpi">
           <span className="label">Due in the next 30 days</span>
-          <span className="value num">{dollars(sum.due_out_cents)}</span>
-          <span className="sub">{sum.due_in_cents ? `${dollars(sum.due_in_cents)} coming in` : "bills due soon"}</span>
+          <span className="value num">{money(sum.due_out_cents)}</span>
+          <span className="sub">{sum.due_in_cents ? `${money(sum.due_in_cents)} coming in` : "bills due soon"}</span>
         </div>
         <div className="kpi">
           <span className="label">Next up</span>
-          <span className="value num">{sum.next ? dollars(sum.next.amount_cents) : "—"}</span>
-          <span className="sub">{sum.next ? `${sum.next.name} · ${longDate(sum.next.date)}` : data.suggestions.length ? `${data.suggestions.length} to confirm below` : "No bills yet"}</span>
+          <span className="value num">{sum.next ? money(sum.next.amount_cents) : "—"}</span>
+          <span className="sub">{sum.next ? `${sum.next.name} · ${shortDate(sum.next.date)}` : data.suggestions.length ? `${data.suggestions.length} to confirm below` : "No bills yet"}</span>
         </div>
         <div className="kpi">
           <span className="label">{view === "month" ? "Net per month" : "Net per year"}</span>
-          <span className={`value num ${totals.in - totals.out > 0 ? "good" : ""}`}>{signed(totals.in - totals.out, money)}</span>
+          <span className={`value num ${totals.in - totals.out > 0 ? "good" : ""}`}>{signed(totals.in - totals.out)}</span>
           <span className="sub">
-            {totals.in ? `${dollars(totals.in)} in · ` : ""}
-            {dollars(totals.out)} out
+            {totals.in ? `${money(totals.in)} in · ` : ""}
+            {money(totals.out)} out
           </span>
         </div>
       </div>
@@ -546,10 +546,10 @@ export function RecurringPage({ o, version, run }: PageProps) {
                   <div className="grow">
                     <div className="t">{s.name}</div>
                     <div className="s">
-                      {CADENCE_LABEL[s.cadence]} · Seen {s.count} times · Next around {within(longDate(s.next_date))}
+                      {CADENCE_LABEL[s.cadence]} · Seen {s.count} times · Next around {within(shortDate(s.next_date))}
                     </div>
                   </div>
-                  <div className={`num amt ${s.amount_cents > 0 ? "good" : ""}`}>{signed(s.amount_cents, money)}</div>
+                  <div className={`num amt ${s.amount_cents > 0 ? "good" : ""}`}>{signed(s.amount_cents)}</div>
                   <div className="btn-row">
                     <button className="btn-accent" onClick={() => setTracking(s)}>
                       Track

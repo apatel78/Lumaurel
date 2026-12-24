@@ -640,7 +640,7 @@ impl Runner {
                 Err(e) => tracing::error!("Duplicate account check failed: {e}"),
             }
             // Recurring amounts follow what really posted, and interest follows each savings account's balance and APY.
-            if let Err(e) = crate::recurring::refresh_amounts(&mut conn, self.cfg.local_date(now)).await {
+            if let Err(e) = crate::recurring::refresh_amounts(&mut conn, self.cfg.local_date(now), self.cfg.tz).await {
                 tracing::error!("Interest refresh failed: {e}");
             }
             if let Err(e) = income::sources::refresh(&mut conn, self.cfg.local_date(now)).await {

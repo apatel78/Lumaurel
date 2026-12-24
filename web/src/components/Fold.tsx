@@ -24,7 +24,7 @@ export function useCollapsed() {
 }
 
 /** The bordered chevron that folds a card: down is open, right is shut. */
-export function FoldChev({ title, shut, onToggle }: { title: string; shut: boolean; onToggle: () => void }) {
+function FoldChev({ title, shut, onToggle }: { title: string; shut: boolean; onToggle: () => void }) {
   return (
     <button type="button" className={`fold-chev${shut ? " shut" : ""}`} aria-label={`${shut ? "Expand" : "Collapse"} ${title}`} aria-expanded={!shut} onClick={onToggle}>
       <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">

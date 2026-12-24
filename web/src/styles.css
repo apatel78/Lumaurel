@@ -121,14 +121,14 @@ button:disabled { cursor: not-allowed; opacity: 0.6; }
 .badge { font-size: 12px; font-weight: 600; background: var(--warn-bg); color: var(--warn); border-radius: 999px; padding: 1px 8px; }
 .dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
 /* Buttons: one size, one type scale. Accent = the one main action, outline = secondary, ghost = tertiary, `.bad` = destructive.
-   38px by default (same as fields), 32px on a list row (.rec, .btn-sm). */
+   38px by default (same as fields), 32px on a list row (.rec). */
 .btn-accent, .btn-outline, .btn-ghost {
   height: 38px; padding: 0 14px; border: 1px solid transparent; border-radius: 8px; font-size: 13px; font-weight: 600; line-height: 1.2;
   display: inline-flex; align-items: center; justify-content: center; gap: 8px; white-space: nowrap; text-decoration: none;
 }
 .btn-outline { border-color: var(--control); background: transparent; color: var(--text); }
 .btn-outline:hover:not(:disabled) { background: var(--hover); }
-.rec .btn-accent, .rec .btn-outline, .rec .btn-ghost, .btn-sm { height: 32px; padding: 0 12px; }
+.rec .btn-accent, .rec .btn-outline, .rec .btn-ghost { height: 32px; padding: 0 12px; }
 .btn-accent:disabled, .btn-outline:disabled, .btn-ghost:disabled { opacity: 0.5; cursor: not-allowed; }
 .btn-accent:focus-visible, .btn-outline:focus-visible, .btn-ghost:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
@@ -556,11 +556,6 @@ a.btn-outline:hover, a.btn-ghost:hover { color: var(--text); }
 .acct-scroll { flex: 1; min-height: 260px; position: relative; }
 .acct-scroll > ul { position: absolute; inset: 0; overflow-y: auto; }
 @media (max-width: 900px) { .acct-scroll { min-height: 0; } .acct-scroll > ul { position: static; } }
-/* Accounts: cards of different heights pack into columns without gaps. */
-.acct-columns { columns: 460px; column-gap: 16px; }
-.acct-columns[hidden] { display: none; }
-.acct-columns > * { break-inside: avoid; margin-bottom: 16px; }
-
 /* ---- Phone and Mac polish ---- */
 .main { margin-inline: auto; width: 100%; }
 .panel:focus { outline: none; }
@@ -774,7 +769,6 @@ html:has(dialog.panel[open]) { overflow: hidden; }
 .fold-card .fold-title .sub, .card-head .sub { display: block; }
 /* Beside a taller card, a folded one keeps to its own height. */
 .row > .fold-card.folded { align-self: flex-start; }
-.month-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; font-size: 13px; margin-bottom: -8px; }
 .range-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .range-dates { display: inline-flex; align-items: center; gap: 6px; }
 .range-dates .input { height: 34px; width: 150px; }

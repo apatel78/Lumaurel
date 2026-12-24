@@ -41,12 +41,11 @@ export const money = (cents: number) => {
   const c = rounded ? Math.sign(cents) * Math.round(Math.abs(cents) / 100) * 100 || 0 : cents || 0
   return (c % 100 === 0 ? whole : exact).format(c / 100)
 }
-export const dollars = money
 /** +$1,234.56 / −$1,234.56 (true minus sign) */
-export const signed = (cents: number, fmt = money) => (cents < 0 ? "−" : "+") + fmt(Math.abs(cents))
-/** $117.9K */
+export const signed = (cents: number) => (cents < 0 ? "−" : "+") + money(Math.abs(cents))
 /** "last seen" -> "Last seen": text after a dot starts with a capital. */
 export const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1)
+/** $117.9K */
 export const compact = (cents: number) => {
   const v = cents / 100
   if (Math.abs(v) >= 1_000_000) return `$${(v / 1_000_000).toFixed(2)}M`
@@ -66,7 +65,6 @@ export const pct = (r: number) => {
   const n = Math.abs(r * 100).toFixed(1)
   return n === "0.0" ? "0.0%" : `${r > 0 ? "+" : "−"}${n}%`
 }
-export const price = money
 export const shares = (n: number) => n.toLocaleString("en-US", { maximumFractionDigits: 4 })
 /** Dollars for an <input>: 1234.5 → "1234.50". */
 export const toInput = (cents: number | null | undefined) => (cents == null ? "" : (Math.abs(cents) / 100).toFixed(2))
@@ -137,7 +135,6 @@ const TYPE_ONE: Record<string, string> = {
   option: "Option",
 }
 export const securityTypeOne = (t: string) => TYPE_ONE[t] ?? t.replace(/_/g, " ").replace(/^./, (c) => c.toUpperCase())
-export const ALLOCATION_COLORS = ["#00a888", "#d28e05", "#e24d8b", "#0aac23", "#9887ef", "#338ced", "#e76624"]
 // One colour per holding type, the same everywhere in the app.
 const TYPE_COLOR: Record<string, string> = { equity: "#338ced", stock: "#338ced", etf: "#00a888", mutual_fund: "#9887ef", fixed_income: "#d28e05", bond: "#d28e05", cash: "#0aac23", cryptocurrency: "#e76624", crypto: "#e76624", option: "#e24d8b", derivative: "#e24d8b" }
 export const typeColor = (t: string) => TYPE_COLOR[t] ?? "#8a8f98"
@@ -150,7 +147,6 @@ export const CADENCE_LABEL: Record<string, string> = {
   quarterly: "Every 3 months",
   yearly: "Yearly",
 }
-export const longDate = shortDate
 export const dateRange = (a: string | null, b: string | null) => {
   if (!a) return "No dates"
   if (!b || a === b) return parseDate(a).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })

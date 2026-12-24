@@ -334,30 +334,31 @@ impl Plaid {
         post(&self.cfg, self.http.as_ref(), path, body).await
     }
 
+    /// Every page of `list` between the range's dates. What arrived before an error stays in `out`.
+    async fn paged(&self, path: &str, list: &str, range: Range, out: &mut Vec<Value>, securities: &mut Vec<Value>) -> Result<(), PostError> {
+        let start = self.cfg.local_date(range.start).to_string();
+        let finish = self.cfg.local_date(range.finish - chrono::Duration::milliseconds(1)).to_string();
+        let mut offset = 0usize;
+        while offset < 50_000 {
+            let page = self.call(path, json!({ "start_date": start, "end_date": finish, "options": { "count": 500, "offset": offset } })).await?;
+            let rows = page[list].as_array().cloned().unwrap_or_default();
+            let n = rows.len();
+            out.extend(rows);
+            securities.extend(page["securities"].as_array().cloned().unwrap_or_default());
+            offset += n;
+            if n == 0 || offset as u64 >= page[format!("total_{list}")].as_u64().unwrap_or(0) {
+                break;
+            }
+        }
+        Ok(())
+    }
+
     async fn fetch(&self, range: Range) -> Result<Snapshot, PostError> {
         let mut messages = vec![];
         let accounts = self.call("/accounts/get", json!({})).await?["accounts"].as_array().cloned().unwrap_or_default();
-        let mut txns: Vec<Value> = vec![];
+        let (mut txns, mut holdings, mut securities): (Vec<Value>, Vec<Value>, Vec<Value>) = (vec![], vec![], vec![]);
         if range.include_transactions {
-            let start = self.cfg.local_date(range.start).to_string();
-            let finish = self.cfg.local_date(range.finish - chrono::Duration::milliseconds(1)).to_string();
-            let mut offset = 0usize;
-            let r: Result<(), PostError> = async {
-                while offset < 50_000 {
-                    let page = self
-                        .call("/transactions/get", json!({ "start_date": start, "end_date": finish, "options": { "count": 500, "offset": offset } }))
-                        .await?;
-                    let list = page["transactions"].as_array().cloned().unwrap_or_default();
-                    let n = list.len();
-                    txns.extend(list);
-                    offset += n;
-                    if n == 0 || offset as u64 >= page["total_transactions"].as_u64().unwrap_or(0) {
-                        break;
-                    }
-                }
-                Ok(())
-            }
-            .await;
+            let r = self.paged("/transactions/get", "transactions", range, &mut txns, &mut securities).await;
             match r {
                 Ok(()) => {}
                 Err(PostError::Api(e)) if e.code == "PRODUCT_NOT_READY" => messages.push(self.not_ready("history")),
@@ -371,30 +372,10 @@ impl Plaid {
                 Err(e) => return Err(e),
             }
         }
-        let (mut holdings, mut securities) = (vec![], vec![]);
         let investing = accounts.iter().any(|a| a["type"] == "investment" || a["subtype"] == "hsa");
         let mut investment_txns: Vec<Value> = vec![];
         if range.include_transactions && investing {
-            let start = self.cfg.local_date(range.start).to_string();
-            let finish = self.cfg.local_date(range.finish - chrono::Duration::milliseconds(1)).to_string();
-            let mut offset = 0usize;
-            let r: Result<(), PostError> = async {
-                while offset < 50_000 {
-                    let page = self
-                        .call("/investments/transactions/get", json!({ "start_date": start, "end_date": finish, "options": { "count": 500, "offset": offset } }))
-                        .await?;
-                    let list = page["investment_transactions"].as_array().cloned().unwrap_or_default();
-                    let n = list.len();
-                    investment_txns.extend(list);
-                    securities.extend(page["securities"].as_array().cloned().unwrap_or_default());
-                    offset += n;
-                    if n == 0 || offset as u64 >= page["total_investment_transactions"].as_u64().unwrap_or(0) {
-                        break;
-                    }
-                }
-                Ok(())
-            }
-            .await;
+            let r = self.paged("/investments/transactions/get", "investment_transactions", range, &mut investment_txns, &mut securities).await;
             match r {
                 Ok(()) => {}
                 Err(PostError::Api(e)) if e.code == "PRODUCT_NOT_READY" => messages.push(self.not_ready("investment activity")),

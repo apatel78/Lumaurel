@@ -10,7 +10,7 @@ use crate::income::sources;
 use crate::models::Category;
 use crate::spending;
 use crate::state::AppState;
-use crate::util::{month_key, month_start, parse_month, pluralize};
+use crate::util::{month_key, month_start, parse_month};
 use crate::{money, ui};
 
 #[derive(Deserialize)]
@@ -103,15 +103,6 @@ pub async fn confirm(State(st): State<AppState>, ctx: Ctx, Path(id): Path<i64>, 
     }
 }
 
-pub async fn dismiss(State(st): State<AppState>, ctx: Ctx, Path(id): Path<i64>) -> Res {
-    let mut tx = st.db.begin().await?;
-    let (name, payee): (String, String) = sqlx::query_as("SELECT name, payee_normalized FROM income_sources WHERE id = $1").bind(id).fetch_optional(&mut *tx).await?.or_404()?;
-    let name = crate::categorize::payees::recase(name, &payee);
-    sources::dismiss(&mut tx, id).await?;
-    tx.commit().await?;
-    Ok(ctx.redirect_notice("/income", &format!("Dismissed {name}")))
-}
-
 pub async fn remove_payer(State(st): State<AppState>, ctx: Ctx, Path(id): Path<i64>) -> Res {
     let mut tx = st.db.begin().await?;
     let (name, payee): (String, String) = sqlx::query_as("SELECT name, payee_normalized FROM income_sources WHERE id = $1").bind(id).fetch_optional(&mut *tx).await?.or_404()?;
@@ -138,10 +129,4 @@ pub async fn add_payer(State(st): State<AppState>, ctx: Ctx, Form(f): Form<Payer
         }
         Err(e) => Ok(ctx.redirect_alert("/income", &e)),
     }
-}
-
-pub async fn detect_income(State(st): State<AppState>, ctx: Ctx) -> Res {
-    let mut conn = st.db.acquire().await?;
-    let found = sources::refresh(&mut conn, ctx.today).await?;
-    Ok(ctx.redirect_notice("/income", &format!("Checked your deposits: {} found", pluralize(found, "regular payer"))))
 }

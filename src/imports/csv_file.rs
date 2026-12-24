@@ -108,10 +108,6 @@ pub fn parse_lines(text: &str) -> Vec<(usize, Vec<String>)> {
 /// The header is the first row with 2+ non-empty cells followed by data, so bank preamble lines
 /// are skipped. A row followed by one with a date in it wins, so a summary block above the
 /// transactions (Bank of America) isn't taken for the header.
-pub fn split_header(rows: Vec<Vec<String>>) -> Table {
-    split_numbered(rows.into_iter().enumerate().map(|(i, r)| (i + 1, r)).collect())
-}
-
 pub fn split_numbered(numbered: Vec<(usize, Vec<String>)>) -> Table {
     let (lines, rows): (Vec<usize>, Vec<Vec<String>>) = numbered.into_iter().unzip();
     let fits = |i: usize| {
@@ -316,8 +312,8 @@ mod tests {
 
     #[test]
     fn parses_quoted_fields_and_skips_preamble() {
-        let rows = parse("\u{feff}Account report\nDate;Description;Amount\n2026-11-01;\"Coffee; large\";-4,50\n");
-        let t = split_header(rows);
+        let rows = parse_lines("\u{feff}Account report\nDate;Description;Amount\n2026-11-01;\"Coffee; large\";-4,50\n");
+        let t = split_numbered(rows);
         assert_eq!(t.header, vec!["Date", "Description", "Amount"]);
         assert_eq!(t.data[0][1], "Coffee; large");
         assert_eq!(parse_money(&t.data[0][2]), Ok(Some(-450)), "a European amount");
@@ -333,11 +329,11 @@ mod tests {
     #[test]
     fn a_summary_block_above_the_transactions_is_not_the_header() {
         // Bank of America's checking export.
-        let rows = parse(
+        let rows = parse_lines(
             "Description,,Summary Amt.\nBeginning balance as of 11/01/2026,,\"1,000.00\"\nEnding balance as of 11/30/2026,,\"2,300.00\"\n\n\
              Date,Description,Amount,Running Bal.\n11/02/2026,PAYROLL,\"2,500.00\",\"3,500.00\"\n11/20/2026,Zelle,\"-1,200.00\",\"2,300.00\"\n",
         );
-        let t = split_header(rows);
+        let t = split_numbered(rows);
         assert_eq!(t.header, vec!["Date", "Description", "Amount", "Running Bal."]);
         assert_eq!(t.data.len(), 2);
         assert_eq!(crate::imports::mappings::guess_txn(&t.header).balance.as_deref(), Some("Running Bal."));
@@ -346,12 +342,12 @@ mod tests {
     #[test]
     fn the_balance_comes_from_the_newest_days_last_row() {
         use crate::imports::{mappings::guess_txn, rows::to_txns};
-        let oldest_first = split_header(parse(
+        let oldest_first = split_numbered(parse_lines(
             "Date,Description,Amount,Balance\n12/01/2026,Opening,100.00,100.00\n12/10/2026,Coffee,-5.00,95.00\n12/10/2026,Pay,1000.00,1095.00\n",
         ));
         let p = to_txns(&oldest_first.header, &oldest_first.data, &guess_txn(&oldest_first.header)).unwrap();
         assert_eq!(p.latest_balance.map(|b| b.1), Some(109_500));
-        let newest_first = split_header(parse(
+        let newest_first = split_numbered(parse_lines(
             "Date,Description,Amount,Balance\n12/10/2026,Pay,1000.00,1095.00\n12/10/2026,Coffee,-5.00,95.00\n12/01/2026,Opening,100.00,100.00\n",
         ));
         let p = to_txns(&newest_first.header, &newest_first.data, &guess_txn(&newest_first.header)).unwrap();

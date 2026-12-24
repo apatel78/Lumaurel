@@ -2,7 +2,7 @@ import { RowPanel, useOpenRow } from "../components/TxnPanel"
 import { useMemo, useState } from "react"
 import { useLoad } from "../components/load"
 import { api, type Category, type TripDetail, type TripInput, type TripSuggestion, type Txn } from "../api"
-import { categoryColor, changed, dateRange, dollars, inCurrency, money, signed, toInput, txnDate } from "../format"
+import { categoryColor, changed, dateRange, money, inCurrency, signed, toInput, txnDate } from "../format"
 import { CategoryPill } from "../components/Transactions"
 import { confirmDialog } from "../confirm"
 import { PendingTag, useReturnFocus } from "../components/Bits"
@@ -150,7 +150,7 @@ export function TripsPage({ o, version, run }: PageProps) {
                 <div className="grow">
                   <div className="t">{s.places.slice(0, 3).join(", ")}</div>
                   <div className="s">
-                    {dateRange(s.start_date, s.end_date)} · {s.ids.length} charge{s.ids.length === 1 ? "" : "s"} · {dollars(s.total_cents)}
+                    {dateRange(s.start_date, s.end_date)} · {s.ids.length} charge{s.ids.length === 1 ? "" : "s"} · {money(s.total_cents)}
                   </div>
                 </div>
                 <div className="btn-row">
@@ -179,7 +179,7 @@ export function TripsPage({ o, version, run }: PageProps) {
               {dateRange(t.start_date ?? t.first_date, t.end_date ?? t.last_date)}
             </div>
             <h2>{t.name}</h2>
-            <div className="num trip-total">{dollars(t.total_cents)}</div>
+            <div className="num trip-total">{money(t.total_cents)}</div>
             <CategoryBar parts={t.by_category} cats={o.categories} />
             <div className="muted" style={{ fontSize: 12 }}>
               {t.count} transaction{t.count === 1 ? "" : "s"}
@@ -228,7 +228,7 @@ function TxnTable({ rows, cats, inTrip, action, selectable, selected, onToggle, 
               <CategoryPill t={t} cats={cats} />
             </td>
             <td className={`r num ${t.amount_cents > 0 ? "good" : ""}`} style={{ width: 120 }}>
-              {signed(t.amount_cents, money)}
+              {signed(t.amount_cents)}
             </td>
             {action && (
               <td className="r" style={{ width: 90 }}>
@@ -310,7 +310,7 @@ export function TripPage({ id, o, version, run }: PageProps & { id: number }) {
       <div className="kpis">
         <div className="kpi">
           <span className="label">Total</span>
-          <span className="value num">{dollars(t.total_cents)}</span>
+          <span className="value num">{money(t.total_cents)}</span>
           <span className="sub">
             {dateRange(t.start_date, t.end_date)}
             {t.currency && t.fx_rate && ` · About ${inCurrency(t.total_cents, t.currency, t.fx_rate)}`}
@@ -318,14 +318,14 @@ export function TripPage({ id, o, version, run }: PageProps & { id: number }) {
         </div>
         <div className="kpi">
           <span className="label">Per day</span>
-          <span className="value num">{days ? dollars(t.total_cents / days) : "—"}</span>
+          <span className="value num">{days ? money(t.total_cents / days) : "—"}</span>
           <span className="sub">{days ? `${days} day${days === 1 ? "" : "s"}` : "Add dates to see this"}</span>
         </div>
         {t.budget_cents != null && (
           <div className="kpi">
             <span className="label">{t.total_cents > t.budget_cents ? "Over budget" : "Budget left"}</span>
-            <span className={`value num ${t.total_cents > t.budget_cents ? "bad" : ""}`}>{dollars(Math.abs(t.budget_cents - t.total_cents))}</span>
-            <span className="sub">of {dollars(t.budget_cents)}</span>
+            <span className={`value num ${t.total_cents > t.budget_cents ? "bad" : ""}`}>{money(Math.abs(t.budget_cents - t.total_cents))}</span>
+            <span className="sub">of {money(t.budget_cents)}</span>
           </div>
         )}
         <div className="kpi" style={{ gridColumn: "span 2" }}>
@@ -337,7 +337,7 @@ export function TripPage({ id, o, version, run }: PageProps & { id: number }) {
               return (
                 <li key={String(p.category_id)}>
                   <span className="sw" style={{ background: categoryColor(c) }} />
-                  {c?.name ?? "Uncategorized"} <span className="num muted">{p.spent_cents < 0 ? signed(p.spent_cents, dollars) : dollars(p.spent_cents)}</span>
+                  {c?.name ?? "Uncategorized"} <span className="num muted">{p.spent_cents < 0 ? signed(p.spent_cents) : money(p.spent_cents)}</span>
                 </li>
               )
             })}

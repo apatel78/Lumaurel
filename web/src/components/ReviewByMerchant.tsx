@@ -1,7 +1,7 @@
 import { useState } from "react"
 import { useLoad } from "./load"
 import { api, type Category, type ReviewGroup } from "../api"
-import { dateRange, money, signed, txnDate } from "../format"
+import { dateRange, signed, txnDate } from "../format"
 import { CategorySelect } from "./Transactions"
 
 interface Actions {
@@ -47,7 +47,7 @@ function Group({ g, cats, onSave, onIgnore, onRestore, onNewOnes }: { g: ReviewG
             </span>
           </span>
         </button>
-        <span className={`num review-sum ${total > 0 ? "good" : ""}`}>{signed(total, money)}</span>
+        <span className={`num review-sum ${total > 0 ? "good" : ""}`}>{signed(total)}</span>
         {onRestore ? (
           <div className="review-pick ignored">
             {g.payee && onNewOnes && (
@@ -101,7 +101,7 @@ function Group({ g, cats, onSave, onIgnore, onRestore, onNewOnes }: { g: ReviewG
                 <span className="grow">
                   {r.text} <span className="muted">· {r.account}</span>
                 </span>
-                <span className={`num ${r.amount_cents > 0 ? "good" : ""}`}>{signed(r.amount_cents, money)}</span>
+                <span className={`num ${r.amount_cents > 0 ? "good" : ""}`}>{signed(r.amount_cents)}</span>
               </label>
             </li>
           ))}

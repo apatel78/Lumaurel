@@ -144,13 +144,6 @@ pub async fn total_between(db: &mut PgConnection, from: NaiveDate, to: NaiveDate
     sqlx::query_scalar(&format!("SELECT coalesce(sum(coalesce(s.amount_cents, t.amount_cents)), 0)::bigint {INCOME_LINES}")).bind(from).bind(to).fetch_one(db).await
 }
 
-/// Dismisses a suggestion, or stops tagging a confirmed source. Call inside a transaction.
-pub async fn dismiss(db: &mut PgConnection, source_id: i64) -> sqlx::Result<()> {
-    sqlx::query("UPDATE income_sources SET status = 'dismissed', decided_at = now() WHERE id = $1").bind(source_id).execute(&mut *db).await?;
-    classifier::classify_range(db, None, None).await?;
-    Ok(())
-}
-
 #[derive(Clone, Debug, Default)]
 pub struct MonthIncome {
     pub month: NaiveDate,

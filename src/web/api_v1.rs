@@ -125,8 +125,6 @@ pub async fn overview(State(st): State<AppState>, ctx: Ctx, Query(q): Query<Over
         .iter()
         .map(|s| json!({ "category_id": s.category_id, "spent_cents": s.spent_cents, "count": s.count, "limit_cents": s.category_id.and_then(|id| limits.get(&id)) }))
         .collect();
-    let prev = spending::by_category(&mut conn, crate::util::add_months(month, -1)).await?;
-    let prev_spent: i64 = prev.iter().map(|s| s.spent_cents).sum();
     let budget = spending::monthly_budget(&mut conn, month).await?;
 
     // Investments.
@@ -151,7 +149,6 @@ pub async fn overview(State(st): State<AppState>, ctx: Ctx, Query(q): Query<Over
             "period": period.key,
             "value_cents": group.perf.end_value,
             "gain_cents": group.perf.gain,
-            "contributions_cents": group.perf.contributions,
             "return_rate": group.perf.return_rate,
             "allocation": alloc.iter().map(|(k, v)| json!({ "type": k, "value_cents": v })).collect::<Vec<_>>(),
             "holdings": holdings.iter().map(|h| json!({
@@ -166,7 +163,7 @@ pub async fn overview(State(st): State<AppState>, ctx: Ctx, Query(q): Query<Over
     };
 
     let (net_worth, net_worth_since) = net_worth_series(&mut conn, &accounts, &closed, &invest_ids, today).await?;
-    let upcoming = crate::recurring::upcoming(&mut conn, today).await?;
+    let upcoming = crate::recurring::upcoming(&mut conn, today, ctx.tz).await?;
     let (recent, _) = Search::new(&Params::default()).rows(&mut conn).await?;
     let uncategorized = classifier::uncategorized_count(&mut conn).await?;
     let last_sync = last_sync_success(&mut conn).await?;
@@ -175,7 +172,7 @@ pub async fn overview(State(st): State<AppState>, ctx: Ctx, Query(q): Query<Over
         "today": today,
         "month": { "start": month, "label": ui::month_label(month), "current": month == this_month, "as_of": as_of,
                    "days_in_month": month_end(month).day(), "day": if month == this_month { today.day() } else { month_end(month).day() },
-                   "income_cents": earned, "spent_cents": spent, "prev_spent_cents": prev_spent, "budget_cents": budget, "by_category": by_category },
+                   "income_cents": earned, "spent_cents": spent, "budget_cents": budget, "by_category": by_category },
         // Every visible account, "other" ones (a house, a car) included, the same as the net worth chart.
         "totals": { "net_worth_cents": accounts.iter().filter_map(|a| a.balance_cents).sum::<i64>(), "cash_cents": cash, "invested_cents": invested, "debt_cents": debt },
         "accounts": accounts.iter().map(|a| AccountJson {
@@ -191,27 +188,18 @@ pub async fn overview(State(st): State<AppState>, ctx: Ctx, Query(q): Query<Over
         "upcoming": upcoming,
         "recent": recent.iter().take(50).map(txn_json).collect::<Vec<_>>(),
         "uncategorized": uncategorized,
-        "last_sync": last_sync,
         "last_sync_label": ui::time_label(last_sync, ctx.tz),
-        "sync_running": sync_running(&mut conn).await?,
+        "sync_running": crate::sync::runner::sync_running(&mut conn).await?,
         "attention": attention(&mut conn).await?,
         "sample": crate::demo::is_sample(&mut conn).await?,
     }))
     .into_response())
 }
 
-/// Whether a sync or history download is going right now (started from any tab, device or the
-/// daily job), so a page opened or reloaded mid-sync can say so. A run that never finished
-/// stops counting once the runner would treat it as abandoned.
 /// Banks that need you (sign in again, a new setup token), for the sidebar and Overview.
 async fn attention(conn: &mut sqlx::PgConnection) -> sqlx::Result<Vec<String>> {
     let links = super::settings::banks::links(conn).await?;
     Ok(super::settings::banks::attention(&links, chrono::Utc::now()))
-}
-
-async fn sync_running(conn: &mut sqlx::PgConnection) -> sqlx::Result<bool> {
-    // Based on the per-connection claims the runner holds (and refreshes) while it works.
-    crate::sync::runner::sync_running(conn).await
 }
 
 /// GET /api/v1/sidebar — just what the sidebar shows (for the server-rendered settings pages).
@@ -228,7 +216,7 @@ pub async fn sidebar(State(st): State<AppState>, ctx: Ctx) -> Res {
         }).collect::<Vec<_>>(),
         "uncategorized": uncategorized,
         "last_sync_label": ui::time_label(last_sync, ctx.tz),
-        "sync_running": sync_running(&mut conn).await?,
+        "sync_running": crate::sync::runner::sync_running(&mut conn).await?,
         "attention": attention(&mut conn).await?,
         "sample": crate::demo::is_sample(&mut conn).await?,
     }))

@@ -87,18 +87,22 @@ pub struct CredentialBody {
     pub remember: bool,
 }
 
-pub async fn login(State(st): State<AppState>, ctx: Ctx, headers: axum::http::HeaderMap, Json(body): Json<CredentialBody>) -> Res {
+/// Checks a passkey's answer, counting it against the sign-in limit. The inner `Err` is the reply when it isn't accepted.
+async fn check_passkey(st: &AppState, ctx: &Ctx, headers: &axum::http::HeaderMap, credential: Value, refused: &str) -> Result<Result<uuid::Uuid, Response>, AppError> {
     let mut conn = st.db.acquire().await?;
     if rate_limit::blocked(&mut conn, &ctx.ip, "login").await? {
-        return Ok(too_many());
+        return Ok(Err(too_many()));
     }
-    let ok = passkeys::complete_authentication(&mut conn, &st.webauthn, body.credential, &ceremony_id(&headers)).await?;
+    let ok = passkeys::complete_authentication(&mut conn, &st.webauthn, credential, &ceremony_id(headers)).await?;
     rate_limit::record(&mut conn, &ctx.ip, "login", ok.is_some()).await?;
-    let Some(passkey) = ok else {
-        return Ok(json_error(StatusCode::UNAUTHORIZED, "That passkey was not accepted. If it was removed, use another one or a recovery code"));
-    };
-    drop(conn);
-    signed_in_reply(&st, &ctx, passkey, body.remember, "/").await
+    Ok(ok.ok_or_else(|| json_error(StatusCode::UNAUTHORIZED, refused)))
+}
+
+pub async fn login(State(st): State<AppState>, ctx: Ctx, headers: axum::http::HeaderMap, Json(body): Json<CredentialBody>) -> Res {
+    match check_passkey(&st, &ctx, &headers, body.credential, "That passkey was not accepted. If it was removed, use another one or a recovery code").await? {
+        Ok(passkey) => signed_in_reply(&st, &ctx, passkey, body.remember, "/").await,
+        Err(refused) => Ok(refused),
+    }
 }
 
 pub async fn logout(State(st): State<AppState>, ctx: Ctx) -> Res {
@@ -326,7 +330,12 @@ pub async fn recover(State(st): State<AppState>, ctx: Ctx, Form(f): Form<CodeFor
             RecoverPage { l: ctx.layout("Recovery code"), error: Some("That recovery code is not valid or was already used".into()) },
         );
     }
-    let token = sessions::start(&mut conn, &st.keys.sessions, ctx.user_agent.as_deref(), true, false, None).await?;
+    start_recovery(&mut conn, &st, &ctx).await
+}
+
+/// A limited session that can only add a passkey, and the page that does it.
+async fn start_recovery(conn: &mut sqlx::PgConnection, st: &AppState, ctx: &Ctx) -> Res {
+    let token = sessions::start(conn, &st.keys.sessions, ctx.user_agent.as_deref(), true, false, None).await?;
     let mut r = redirect("/recover/passkey");
     add_cookie(&mut r, &session_cookie(&token, ctx.secure, false));
     Ok(r)
@@ -381,10 +390,7 @@ pub async fn enroll(State(st): State<AppState>, ctx: Ctx, Form(f): Form<EnrollFo
             page("That link has expired or was already used. Make a new one on your signed-in device, under Settings → Security"),
         );
     }
-    let token = sessions::start(&mut conn, &st.keys.sessions, ctx.user_agent.as_deref(), true, false, None).await?;
-    let mut r = redirect("/recover/passkey");
-    add_cookie(&mut r, &session_cookie(&token, ctx.secure, false));
-    Ok(r)
+    start_recovery(&mut conn, &st, &ctx).await
 }
 
 // ---- Adding a passkey (signed in, or with a recovery session) ----------------------------
@@ -503,29 +509,12 @@ pub async fn demo_lock_start(State(st): State<AppState>, ctx: Ctx) -> Res {
     Ok(Json(json!({ "locked": required && session_id(&ctx).is_some() })).into_response())
 }
 
-/// POST: a passkey challenge for leaving a locked demo.
-pub async fn demo_leave_options(State(st): State<AppState>, ctx: Ctx) -> Res {
-    let mut conn = st.db.acquire().await?;
-    if rate_limit::blocked(&mut conn, &ctx.ip, "login").await? {
-        return Ok(too_many());
-    }
-    match passkeys::authentication_options(&mut conn, &st.webauthn).await {
-        Ok((options, id)) => Ok(options_reply(options, &id, ctx.secure)),
-        Err(e) => Ok(json_error(StatusCode::UNPROCESSABLE_ENTITY, &e.to_string())),
-    }
-}
-
 /// POST: the passkey's answer. If it checks out, this session leaves demo mode for good.
 pub async fn demo_leave(State(st): State<AppState>, ctx: Ctx, headers: axum::http::HeaderMap, Json(body): Json<CredentialBody>) -> Res {
+    if let Err(refused) = check_passkey(&st, &ctx, &headers, body.credential, "That passkey was not accepted").await? {
+        return Ok(refused);
+    }
     let mut conn = st.db.acquire().await?;
-    if rate_limit::blocked(&mut conn, &ctx.ip, "login").await? {
-        return Ok(too_many());
-    }
-    let ok = passkeys::complete_authentication(&mut conn, &st.webauthn, body.credential, &ceremony_id(&headers)).await?;
-    rate_limit::record(&mut conn, &ctx.ip, "login", ok.is_some()).await?;
-    if ok.is_none() {
-        return Ok(json_error(StatusCode::UNAUTHORIZED, "That passkey was not accepted"));
-    }
     if let Some(id) = session_id(&ctx) {
         sqlx::query("UPDATE owner_sessions SET demo_locked = false, demo_left_at = now() WHERE id = $1").bind(id).execute(&mut *conn).await?;
     }

@@ -1,7 +1,7 @@
 import { useState } from "react"
 import { useLoad } from "../components/load"
 import { api, type IncomePage as Data, type IncomeSource } from "../api"
-import { dollars, growth, longDate, money, monthTitle, signed, txnDate, within } from "../format"
+import { money, growth, shortDate, monthTitle, signed, txnDate, within } from "../format"
 import { CategoryMark } from "../components/CategoryMark"
 import { MonthBars, MonthSwitch, PageHead, Stat, useReturnFocus } from "../components/Bits"
 import { useHashMonth } from "./Spending"
@@ -29,7 +29,7 @@ function Source({ s, o, run }: { s: IncomeSource; o: PageProps["o"]; run: PagePr
       <div className="grow">
         <div className="t">{s.name}</div>
         <div className="s">
-          {s.cadence === "irregular" && s.deposit_count < 3 ? "Timing not clear yet" : s.cadence_label} · About {money(s.typical_cents)} · {s.deposit_count} deposit{s.deposit_count === 1 ? "" : "s"} · Last {within(longDate(s.last_seen))}
+          {s.cadence === "irregular" && s.deposit_count < 3 ? "Timing not clear yet" : s.cadence_label} · About {money(s.typical_cents)} · {s.deposit_count} deposit{s.deposit_count === 1 ? "" : "s"} · Last {within(shortDate(s.last_seen))}
           {s.status === "confirmed" && catName && ` · Tagged ${catName}`}
           {lost && " · Needs a category"}
         </div>
@@ -154,11 +154,11 @@ export function IncomePage({ o, version, run }: PageProps) {
       </PageHead>
       {trouble}
       <div className="kpis">
-        <Stat label="Income" value={dollars(total)} tone="good" sub={d.month.current ? `Since ${txnDate(d.month.start)}` : `Over ${monthName}`} />
+        <Stat label="Income" value={money(total)} tone="good" sub={d.month.current ? `Since ${txnDate(d.month.start)}` : `Over ${monthName}`} />
         <Stat
           label="Change"
           rate={growth(total, d.previous_cents)}
-          value={change == null ? "—" : signed(change, dollars)}
+          value={change == null ? "—" : signed(change)}
           tone={!change ? undefined : change > 0 ? "good" : "bad"}
           sub={change == null ? "Not enough history yet" : d.month.current ? <span title={`Compared with ${lastMonth} 1–${Number(d.previous_until.slice(8))}`}>Since last month</span> : `Since ${lastMonth}`}
         />
@@ -166,10 +166,10 @@ export function IncomePage({ o, version, run }: PageProps) {
           label="Average"
           rate={averageRate}
           rateTone={(averageRate ?? 0) >= 0 ? "good" : "bad"}
-          value={dollars(d.average_cents)}
+          value={money(d.average_cents)}
           sub={d.average_months ? `Over the last ${d.average_months === 1 ? "month" : `${d.average_months} months`}` : "Not enough history yet"}
         />
-        <Stat label="Last 12 months" value={dollars(year)} sub="" />
+        <Stat label="Last 12 months" value={money(year)} sub="" />
       </div>
       <div className="row">
         <Card title="Last 12 months" style={{ flex: "2 1 480px" }}>
@@ -184,7 +184,7 @@ export function IncomePage({ o, version, run }: PageProps) {
               <li key={b.key}>
                 <span className="sw" style={{ background: BUCKET_COLORS[b.key] }} />
                 <span className="grow">{b.label}</span>
-                <span className="num">{dollars(sel?.[b.key] ?? 0)}</span>
+                <span className="num">{money(sel?.[b.key] ?? 0)}</span>
               </li>
             ))}
           </ul>

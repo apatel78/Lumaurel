@@ -1,12 +1,11 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it } from "vitest"
-import { addMonths, categoryColor, compact, dateRange, dollars, money, pct, setDemo, setRounded, signed, toInput } from "../format"
+import { addMonths, categoryColor, compact, dateRange, money, pct, setDemo, setRounded, signed, toInput } from "../format"
 
 afterEach(() => setDemo(false))
 
 describe("money formatting", () => {
   it("shows cents only when there are some", () => {
-    expect(dollars(123456)).toBe("$1,234.56")
     expect(money(123456)).toBe("$1,234.56")
     expect(money(-5)).toBe("-$0.05")
   })
@@ -14,7 +13,7 @@ describe("money formatting", () => {
     expect(signed(-2500)).toBe("−$25")
     expect(signed(2500)).toBe("+$25")
     expect(signed(0)).toBe("+$0")
-    expect(signed(-250000, dollars)).toBe("−$2,500")
+    expect(signed(-250000)).toBe("−$2,500")
   })
   it("abbreviates big numbers", () => {
     expect(compact(11786700)).toBe("$117.9K")
@@ -43,7 +42,7 @@ describe("demo mode", () => {
     expect(localStorage.getItem("lumaurel-demo")).toBeNull()
     expect(document.cookie).not.toContain("lumaurel_demo=1")
     expect(document.documentElement.classList.contains("demo-mode")).toBe(false)
-    expect(dollars(123456)).toBe("$1,234.56")
+    expect(money(123456)).toBe("$1,234.56")
   })
 })
 

@@ -5,7 +5,7 @@ import { CategoryMark } from "../components/CategoryMark"
 import { Card, FoldCard } from "../components/Fold"
 import { INext, IPrev } from "../components/Icons"
 import { useLoad } from "../components/load"
-import { dollars, longDate, money, signed } from "../format"
+import { money, shortDate, signed } from "../format"
 import type { PageProps } from "./types"
 
 /** What differs between the two pages. */
@@ -88,10 +88,10 @@ export function YearPage({ kind, o, version }: PageProps & { kind: keyof typeof 
       {trouble}
       <div className="kpis">
         <Stat label={k.amount} value={money(d.total_cents)} tone={kind === "income" ? "good" : undefined} sub={sub} />
-        <Stat label="Monthly average" value={dollars(counted.reduce((s, m) => s + m[1], 0) / Math.max(1, months))} sub={`Over ${months} ${whole.length ? "full " : ""}month${months === 1 ? "" : "s"}`} />
+        <Stat label="Monthly average" value={money(counted.reduce((s, m) => s + m[1], 0) / Math.max(1, months))} sub={`Over ${months} ${whole.length ? "full " : ""}month${months === 1 ? "" : "s"}`} />
         <Stat label={k.who} value={payers.toLocaleString()} sub={`In ${d.year}`} />
       </div>
-      {from && <p className="hint">{k.missing(longDate(from))}</p>}
+      {from && <p className="hint">{k.missing(shortDate(from))}</p>}
       <Card title="By month">
         <MonthBars solid points={d.months} onPick={(m) => m <= o.today.slice(0, 7) && (location.hash = `#/${kind}?month=${m}`)} color={k.color} label={`${k.title} by month in ${d.year}`} />
       </Card>
@@ -108,7 +108,7 @@ export function YearPage({ kind, o, version }: PageProps & { kind: keyof typeof 
                     {c.count} {c.total < 0 ? "refund" : k.one}{c.count === 1 ? "" : "s"}
                   </span>
                 </span>
-                <span className="num amt">{c.total < 0 ? signed(c.total, money) : money(c.total)}</span>
+                <span className="num amt">{c.total < 0 ? signed(c.total) : money(c.total)}</span>
               </a>
             </li>
           ))}
@@ -125,7 +125,7 @@ export function YearPage({ kind, o, version }: PageProps & { kind: keyof typeof 
                   {cat(l.category_id)?.name ?? "Uncategorized"} · {l.count} {l.total_cents < 0 ? "refund" : k.one}{l.count === 1 ? "" : "s"}
                 </div>
               </div>
-              <div className="num amt">{l.total_cents < 0 ? signed(l.total_cents, money) : money(l.total_cents)}</div>
+              <div className="num amt">{l.total_cents < 0 ? signed(l.total_cents) : money(l.total_cents)}</div>
             </li>
           ))}
         </ul>

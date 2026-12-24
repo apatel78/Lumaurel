@@ -202,7 +202,7 @@ pub fn monthly_interest(balance_cents: i64, apy_percent: f64) -> i64 {
 /// A bill or deposit tied to a merchant is whatever it last actually charged: the posted amount replaces the
 /// typed one (a utility that came to $84.12 isn't $80 any more), so lists, totals and Upcoming use the real figure.
 /// Interest items are skipped; they're worked out from the balance until the deposit posts.
-pub async fn refresh_actuals(conn: &mut PgConnection) -> sqlx::Result<()> {
+pub async fn refresh_actuals(conn: &mut PgConnection, tz: chrono_tz::Tz) -> sqlx::Result<()> {
     sqlx::query(
         "UPDATE recurring r SET amount_cents = t.amount_cents
          FROM (SELECT DISTINCT ON (payee_normalized, sign(amount_cents)) payee_normalized, amount_cents, posted_date, created_at FROM transactions
@@ -213,9 +213,10 @@ pub async fn refresh_actuals(conn: &mut PgConnection) -> sqlx::Result<()> {
          WHERE r.payee_normalized = t.payee_normalized AND r.interest_account_id IS NULL AND r.amount_cents <> t.amount_cents
            AND sign(r.amount_cents) = sign(t.amount_cents)
            -- One you typed stands until a charge that came after it.
-           AND (r.amount_set_at IS NULL OR (t.created_at > r.amount_set_at AND t.posted_date >= r.amount_set_at::date))",
+           AND (r.amount_set_at IS NULL OR (t.created_at > r.amount_set_at AND t.posted_date >= (r.amount_set_at AT TIME ZONE $2)::date))",
     )
     .bind(crate::categorize::defaults::LOAN_SERVICERS.replace(r"\b", r"\y"))
+    .bind(tz.name())
     .execute(&mut *conn)
     .await?;
     // A loan payment is the latest payment actually made on the loan.
@@ -224,8 +225,9 @@ pub async fn refresh_actuals(conn: &mut PgConnection) -> sqlx::Result<()> {
          FROM (SELECT DISTINCT ON (account_id) account_id, amount_cents, posted_date, created_at FROM transactions
                WHERE amount_cents > 0 AND NOT pending ORDER BY account_id, posted_date DESC, created_at DESC) t
          WHERE r.loan_account_id = t.account_id AND r.amount_cents <> -t.amount_cents
-           AND (r.amount_set_at IS NULL OR (t.created_at > r.amount_set_at AND t.posted_date >= r.amount_set_at::date))",
+           AND (r.amount_set_at IS NULL OR (t.created_at > r.amount_set_at AND t.posted_date >= (r.amount_set_at AT TIME ZONE $1)::date))",
     )
+    .bind(tz.name())
     .execute(conn)
     .await?;
     Ok(())
@@ -233,8 +235,8 @@ pub async fn refresh_actuals(conn: &mut PgConnection) -> sqlx::Result<()> {
 
 /// Everything that follows what really happened: posted amounts, savings accounts whose rate is known,
 /// then interest from balances and rates.
-pub async fn refresh_amounts(conn: &mut PgConnection, today: NaiveDate) -> sqlx::Result<()> {
-    refresh_actuals(&mut *conn).await?;
+pub async fn refresh_amounts(conn: &mut PgConnection, today: NaiveDate, tz: chrono_tz::Tz) -> sqlx::Result<()> {
+    refresh_actuals(&mut *conn, tz).await?;
     track_known_rates(&mut *conn, today).await?;
     track_loan_payments(&mut *conn, today).await?;
     track_servicer_payments(&mut *conn, today).await?;
@@ -521,9 +523,9 @@ pub struct Upcoming {
 
 /// What's due in the next 30 days: everything you've confirmed, plus guesses
 /// for payees you haven't confirmed or dismissed.
-pub async fn upcoming(conn: &mut PgConnection, today: NaiveDate) -> sqlx::Result<Vec<Upcoming>> {
+pub async fn upcoming(conn: &mut PgConnection, today: NaiveDate, tz: chrono_tz::Tz) -> sqlx::Result<Vec<Upcoming>> {
     let horizon = today + Duration::days(30);
-    refresh_amounts(&mut *conn, today).await?;
+    refresh_amounts(&mut *conn, today, tz).await?;
     let mine = items(&mut *conn).await?;
     let known: HashSet<&str> = mine.iter().map(|i| i.payee_normalized.as_str()).filter(|p| !p.is_empty()).collect();
     let seen = last_seen(&mut *conn, &mine).await?;

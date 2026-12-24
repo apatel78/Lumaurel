@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react"
 import type { Series } from "../api"
-import { addMonths, dollars, money, parseDate, pct } from "../format"
+import { addMonths, money, parseDate, pct } from "../format"
 import { INext, IPrev } from "./Icons"
 
 /** ‹ December 2026 › — never past the current month. */
@@ -24,7 +24,7 @@ export function MonthBars({ points, selected, onPick, color = "var(--accent)", l
   const max = Math.max(1, ...points.map((p) => p[1]))
   const shown = hover ?? points.findIndex((p) => p[0].slice(0, 7) === selected)
   return (
-    <div className="mbars" role="img" aria-label={`${label}: ${points.map((p) => `${parseDate(p[0]).toLocaleDateString("en-US", { month: "short" })} ${dollars(p[1])}`).join(", ")}`}>
+    <div className="mbars" role="img" aria-label={`${label}: ${points.map((p) => `${parseDate(p[0]).toLocaleDateString("en-US", { month: "short" })} ${money(p[1])}`).join(", ")}`}>
       {points.map((p, i) => {
         const key = p[0].slice(0, 7)
         const on = key === selected

@@ -80,7 +80,6 @@ export interface Investments {
   period: string
   value_cents: Cents
   gain_cents: Cents
-  contributions_cents: Cents
   return_rate: number | null
   allocation: { type: string; value_cents: Cents }[]
   holdings: Holding[]
@@ -107,7 +106,6 @@ export interface Overview {
     day: number
     income_cents: Cents
     spent_cents: Cents
-    prev_spent_cents: Cents
     budget_cents?: Cents | null
     by_category: CategorySpend[]
   }
@@ -121,7 +119,6 @@ export interface Overview {
   upcoming: Upcoming[]
   recent: Txn[]
   uncategorized: number
-  last_sync: string | null
   last_sync_label: string
   /** A sync or history download is going right now (from any tab, device or the daily job). */
   sync_running?: boolean
@@ -200,7 +197,7 @@ export interface TxnPage {
 
 /** POST a JSON body (the passkey and settings endpoints speak JSON, not forms). */
 async function json<T>(path: string, body: unknown): Promise<T> {
-  const res = await fetch(path, {
+  const res = await ask(path, {
     method: "POST",
     headers: { Accept: "application/json", "Content-Type": "application/json" },
     credentials: "same-origin",
@@ -314,8 +311,6 @@ export interface RecurringItem {
   loan?: boolean
   /** A loan payment that could be split between your loans. */
   splittable?: boolean
-  /** What an interest item last really paid. */
-  last_paid_cents?: Cents | null
 }
 
 export interface HysaRow {
@@ -512,8 +507,6 @@ export interface AccountFull extends Account {
   is_manual: boolean
   hidden: boolean
   include_in_spending: boolean
-  last_new_data_at: string | null
-  sparkline?: Cents[]
   apy?: Apy | null
   /** The rate you typed (APY for a HYSA, interest rate for a loan), when there is one. */
   typed_rate?: number | null
@@ -563,7 +556,6 @@ export interface AccountPage {
   /** The balances on record for an account kept by hand, newest first. */
   balances?: Series
   txn_count: number
-  oldest: string | null
   recent: Txn[]
   types: { key: string; label: string; group: string; group_label: string }[]
   today: string
@@ -627,7 +619,6 @@ export const api = {
   /** One category again: the one it had before it was split. */
   removeSplit: (id: string) => post<Msg>(`/transactions/${id}/splits/remove`, []),
   /** Let rules decide again; also removes a split. */
-  clearCategory: (id: string) => post<Msg>(`/transactions/${id}/category/clear`, []),
   splits: (id: string) => get<Splits>(`/api/v1/transactions/${id}/splits`),
   /** Lines are positive dollars ("12.50"); they must add up to the transaction exactly. */
   saveSplits: (id: string, lines: { category_id: number; amount: string }[]) =>
@@ -705,17 +696,7 @@ export const api = {
   showAccount: (id: string) => post<Done>(`/accounts/${id}/show`, []),
   notADuplicate: (id: string) => post<Done>(`/accounts/${id}/duplicate/separate`, []),
   /** The order of every listed account, with the names, types and hiding that changed (nothing else is touched). */
-  arrangeAccounts: async (accounts: { id: string; name?: string; account_type?: string; hidden?: boolean }[]): Promise<Done> => {
-    const res = await ask("/api/v1/accounts/arrange", {
-      method: "POST",
-      headers: { Accept: "application/json", "Content-Type": "application/json" },
-      credentials: "same-origin",
-      body: JSON.stringify({ accounts }),
-    })
-    const body = await res.json().catch(() => ({}))
-    if (!res.ok) throw new Error(body.error ?? `${res.status} ${res.statusText}`)
-    return body as Done
-  },
+  arrangeAccounts: (accounts: { id: string; name?: string; account_type?: string; hidden?: boolean }[]) => json<Done>("/api/v1/accounts/arrange", { accounts }),
 
   /** Is "require a passkey to turn off demo mode" on, and is this device locked into demo mode right now? */
   demoLock: () => get<{ required: boolean; locked: boolean }>("/api/v1/demo/lock"),
@@ -727,17 +708,7 @@ export const api = {
 
   categories: () => get<{ categories: CategoryFull[] }>("/api/v1/categories"),
   /** One kind's category ids, in their new order. */
-  arrangeCategories: async (ids: number[]): Promise<Done> => {
-    const res = await fetch("/settings/categories/arrange", {
-      method: "POST",
-      headers: { Accept: "application/json", "Content-Type": "application/json" },
-      credentials: "same-origin",
-      body: JSON.stringify({ ids }),
-    })
-    const body = await res.json().catch(() => ({}))
-    if (!res.ok) throw new Error(body.error ?? `${res.status} ${res.statusText}`)
-    return body as Done
-  },
+  arrangeCategories: (ids: number[]) => json<Done>("/settings/categories/arrange", { ids }),
   createCategory: (f: { name: string; kind: string; color: string; icon: string }) => post<Done>("/settings/categories", pairs(f)),
   updateCategory: (id: number, f: { name: string; color: string; icon: string }) => post<Done>(`/settings/categories/${id}`, pairs(f)),
   deleteCategory: (id: number) => post<Done>(`/settings/categories/${id}/delete`, []),

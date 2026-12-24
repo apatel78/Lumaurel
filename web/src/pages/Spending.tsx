@@ -2,9 +2,9 @@ import { useEffect, useState } from "react"
 import { useLoad } from "../components/load"
 import { CategoryMark, categoryLabel } from "../components/CategoryMark"
 import { api, type Category, type SpendingCategoryPage, type SpendingPage as Data, type Txn } from "../api"
-import { addMonths, categoryColor, dollars, growth, money, monthTitle, signed, toInput, txnDate } from "../format"
-import { MonthBars, PendingTag, MonthSwitch, PageHead, Stat, useReturnFocus } from "../components/Bits"
-import { CategoryPill } from "../components/Transactions"
+import { addMonths, categoryColor, money, growth, monthTitle, signed, toInput, txnDate } from "../format"
+import { MonthBars, MonthSwitch, PageHead, Stat, useReturnFocus } from "../components/Bits"
+import { TxnTable } from "../components/TxnTable"
 import { RowPanel, useOpenRow } from "../components/TxnPanel"
 import { Card, FoldCard } from "../components/Fold"
 import type { PageProps } from "./types"
@@ -88,16 +88,16 @@ export function SpendingPage({ o, version, run }: PageProps) {
       </PageHead>
       {trouble}
       <div className="kpis">
-        <Stat label="Spent" value={dollars(d.total_cents)} sub={d.month.current ? `Since ${txnDate(d.month.start)}` : `Over ${monthName}`} />
+        <Stat label="Spent" value={money(d.total_cents)} sub={d.month.current ? `Since ${txnDate(d.month.start)}` : `Over ${monthName}`} />
         <Stat
           label="Change"
           rate={change == null ? null : growth(d.total_cents, before)}
-          value={change == null ? "—" : signed(change, dollars)}
+          value={change == null ? "—" : signed(change)}
           tone={!change ? undefined : change > 0 ? "bad" : "good"}
           sub={change == null ? "Not enough history yet" : d.month.current ? <span title={`Compared with the same days of ${lastMonth}`}>Since last month</span> : `Since ${lastMonth}`}
         />
-        <Stat label="Average" rate={average.rate} rateTone={(average.rate ?? 0) > 0 ? "bad" : "good"} value={dollars(average.cents)} sub={average.months ? `Over the last ${average.months === 1 ? "month" : `${average.months} months`}` : "Not enough history yet"} />
-        <Stat label="Last 12 months" value={dollars(d.trend.reduce((s, p) => s + p[1], 0))} sub="" />
+        <Stat label="Average" rate={average.rate} rateTone={(average.rate ?? 0) > 0 ? "bad" : "good"} value={money(average.cents)} sub={average.months ? `Over the last ${average.months === 1 ? "month" : `${average.months} months`}` : "Not enough history yet"} />
+        <Stat label="Last 12 months" value={money(d.trend.reduce((s, p) => s + p[1], 0))} sub="" />
       </div>
       <MonthlyBudget d={d} run={run} />
       <Card title="Last 12 months" head={<><span className="muted" style={{ fontSize: 12 }}>
@@ -106,7 +106,7 @@ export function SpendingPage({ o, version, run }: PageProps) {
         <MonthBars points={d.trend} selected={d.month.key} onPick={(k) => setMonth(k >= o.today.slice(0, 7) ? undefined : k)} label="Spending by month" />
       </Card>
       <FoldCard id="sp-categories" title="By category" head={<><span className="muted" style={{ fontSize: 12 }}>
-            {d.budgeted_cents ? `Limits: ${[left > 0 && `${dollars(left)} left`, past > 0 && `${dollars(past)} over`].filter(Boolean).join(", ") || "all used"} · ` : ""}<a href="#/rules">Autocategorize</a>
+            {d.budgeted_cents ? `Limits: ${[left > 0 && `${money(left)} left`, past > 0 && `${money(past)} over`].filter(Boolean).join(", ") || "all used"} · ` : ""}<a href="#/rules">Autocategorize</a>
           </span></>}>
         {rows.length === 0 && <div className="empty">Nothing spent this month yet</div>}
         <ul className="cat-list">
@@ -122,10 +122,10 @@ export function SpendingPage({ o, version, run }: PageProps) {
                     <span className="t">{c?.name ?? "Uncategorized"}</span>
                     <span className="s">
                       {r.count} {r.spent_cents < 0 ? "refund" : "purchase"}{r.count === 1 ? "" : "s"}
-                      {r.limit_cents != null && (over ? ` · ${dollars(r.spent_cents - r.limit_cents)} over` : ` · ${dollars(r.limit_cents - r.spent_cents)} left of ${dollars(r.limit_cents)}`)}
+                      {r.limit_cents != null && (over ? ` · ${money(r.spent_cents - r.limit_cents)} over` : ` · ${money(r.limit_cents - r.spent_cents)} left of ${money(r.limit_cents)}`)}
                     </span>
                   </span>
-                  <span className={`num amt ${over ? "bad" : ""}`}>{r.spent_cents < 0 ? signed(r.spent_cents, money) : money(r.spent_cents)}</span>
+                  <span className={`num amt ${over ? "bad" : ""}`}>{r.spent_cents < 0 ? signed(r.spent_cents) : money(r.spent_cents)}</span>
                 </a>
                 <div className="bar wide-bar">
                   <div style={{ width: `${Math.min(100, Math.max(0, (r.spent_cents / (r.limit_cents || max)) * 100))}%`, background: over ? "var(--bad)" : categoryColor(c) }} />
@@ -199,9 +199,9 @@ function MonthlyBudget({ d, run }: { d: Data; run: PageProps["run"] }) {
       ) : (
         <>
           <span style={{ fontSize: 14 }}>
-            <b className={`num ${left < 0 ? "bad" : "good"}`}>{dollars(Math.abs(left))}</b> {left < 0 ? "over your" : "left of"} {dollars(budget)}{left < 0 ? " budget" : ""}
-            {d.month.current && left > 0 && due > 0 && ` · ${dollars(due)} of bills still due`}
-            {d.month.current && left - due > 0 && ` · Safe to spend ${dollars((left - due) / Math.max(1, days))} a day`}
+            <b className={`num ${left < 0 ? "bad" : "good"}`}>{money(Math.abs(left))}</b> {left < 0 ? "over your" : "left of"} {money(budget)}{left < 0 ? " budget" : ""}
+            {d.month.current && left > 0 && due > 0 && ` · ${money(due)} of bills still due`}
+            {d.month.current && left - due > 0 && ` · Safe to spend ${money((left - due) / Math.max(1, days))} a day`}
           </span>
           <div className="bar">
             <div style={{ width: `${Math.min(100, Math.max(1.5, (d.total_cents / budget) * 100))}%`, background: left < 0 ? "var(--bad)" : "var(--chart-line)" }} />
@@ -262,10 +262,10 @@ export function CategoryDetail({ id, o, version, run, kind }: PageProps & { id: 
       </PageHead>
       {trouble}
       <div className="kpis">
-        <Stat label={income ? "Received" : "Spent"} value={dollars(d.spent_cents)} sub={d.month.current ? `Since ${txnDate(d.month.start)}` : `Over ${monthTitle(d.month.key, o.today)}`} />
-        <Stat label="Average" value={dollars(average.cents)} sub={average.months ? `Over the last ${average.months === 1 ? "month" : `${average.months} months`}` : "Not enough history yet"} />
+        <Stat label={income ? "Received" : "Spent"} value={money(d.spent_cents)} sub={d.month.current ? `Since ${txnDate(d.month.start)}` : `Over ${monthTitle(d.month.key, o.today)}`} />
+        <Stat label="Average" value={money(average.cents)} sub={average.months ? `Over the last ${average.months === 1 ? "month" : `${average.months} months`}` : "Not enough history yet"} />
         {income ? (
-          <Stat label="Last 12 months" value={dollars(d.trend.reduce((sum, p) => sum + p[1], 0))} />
+          <Stat label="Last 12 months" value={money(d.trend.reduce((sum, p) => sum + p[1], 0))} />
         ) : (
           <div className="kpi">
             <span className="label">Soft limit</span>
@@ -273,7 +273,7 @@ export function CategoryDetail({ id, o, version, run, kind }: PageProps & { id: 
               <LimitEditor category={c} month={d.month.key} limit={d.limit_cents} run={run} onDone={() => setEditing(false)} />
             ) : (
               <>
-                <span className="value num">{d.limit_cents != null ? dollars(d.limit_cents) : "None"}</span>
+                <span className="value num">{d.limit_cents != null ? money(d.limit_cents) : "None"}</span>
                 <button className="link-btn small" onClick={() => setEditing(true)}>
                   {d.limit_cents != null ? "Change" : "Set a limit"}
                 </button>
@@ -301,35 +301,17 @@ export function CategoryDetail({ id, o, version, run, kind }: PageProps & { id: 
         </FoldCard>
       </div>
       <FoldCard id="cat-transactions" className="tx-card" title={d.rows.length === 1 ? "1 transaction" : `${d.rows.length} transactions`}>
-        <table className="tx tx-mini">
-          <tbody>
-            {d.rows.map((t) => (
-              <tr key={t.id} className={t.pending ? "is-pending" : undefined} onClick={() => setOpenId(t.id)}>
-                <td className="muted" style={{ width: 80 }}>
-                  {txnDate(t.date)}
-                </td>
-                <td>
-                  <div className="merchant">
-                    <button className="link-btn">{t.title}</button>
-                    <PendingTag pending={t.pending} />
-                  </div>
-                  <div className="raw">{t.account}</div>
-                </td>
-                <td style={{ width: 200 }}>
-                  <CategoryPill t={t} cats={o.categories} />
-                </td>
-                <td className={`r num ${elsewhere(t, id) ? "muted" : shown(t) > 0 ? "good" : ""}`} style={{ width: 130 }}>
-                  {signed(elsewhere(t, id) ? t.amount_cents : shown(t), money)}
-                  {elsewhere(t, id) ? (
-                    <div className="raw">Counted in {o.categories.find((x) => x.id === t.category_id)?.name ?? "another category"}</div>
-                  ) : (
-                    shown(t) !== t.amount_cents && <div className="raw">of {money(Math.abs(t.amount_cents))} (split)</div>
-                  )}
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+        <TxnTable
+          rows={d.rows}
+          cats={o.categories}
+          onOpen={setOpenId}
+          under={(t) => <div className="raw">{t.account}</div>}
+          amount={(t) =>
+            elsewhere(t, id)
+              ? { tone: "muted", text: <>{signed(t.amount_cents)}<div className="raw">Counted in {o.categories.find((x) => x.id === t.category_id)?.name ?? "another category"}</div></> }
+              : { tone: shown(t) > 0 ? "good" : "", text: <>{signed(shown(t))}{shown(t) !== t.amount_cents && <div className="raw">of {money(Math.abs(t.amount_cents))} (split)</div>}</> }
+          }
+        />
         {d.rows.length === 0 && <div className="empty">No {c.name.toLowerCase()} {income ? "income" : "spending"} in {d.month.label}</div>}
       </FoldCard>
       {open && <RowPanel t={open} categories={o.categories} run={run} onClose={() => setOpenId(null)} />}
@@ -343,7 +325,7 @@ const shown = (t: SpendingCategoryPage["rows"][number]) => t.in_category_cents ?
 const elsewhere = (t: Txn, id: number) => t.category_id !== id && !!t.also_category_ids?.includes(id)
 
 /** Whether your history covers a month from its start, so it can be compared with another. */
-export const fullFrom = (month: string, from?: string | null) => !from || from.slice(0, 10) <= `${month}-07`
+const fullFrom = (month: string, from?: string | null) => !from || from.slice(0, 10) <= `${month}-07`
 
 /**
  * The usual full month, and what it was before the latest one, to show where it's heading (Income's cards do the same).

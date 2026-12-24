@@ -381,7 +381,7 @@ pub async fn rename(State(st): State<AppState>, Path(id): Path<Uuid>, Form(p): P
 pub async fn recurring_list(State(st): State<AppState>, ctx: Ctx) -> Res {
     let mut conn = st.db.acquire().await?;
     let today = ctx.today;
-    recurring::refresh_amounts(&mut conn, today).await?;
+    recurring::refresh_amounts(&mut conn, today, ctx.tz).await?;
     let items = recurring::items(&mut conn).await?;
     let detected = recurring::detect(&mut conn, today).await?;
     let known: std::collections::HashSet<&str> = items.iter().map(|i| i.payee_normalized.as_str()).collect();
@@ -451,19 +451,6 @@ pub async fn recurring_list(State(st): State<AppState>, ctx: Ctx) -> Res {
         let tracked = items.iter().any(|i| i.interest_account_id == Some(*id) && !i.hidden);
         hysa_json.push(json!({ "id": id, "name": name, "institution": institution, "balance_cents": balance, "apy": apy, "tracked": tracked }));
     }
-    // What each interest item last really paid.
-    let mut paid: std::collections::HashMap<Uuid, i64> = std::collections::HashMap::new();
-    for (account, cents) in sqlx::query_as::<_, (Uuid, i64)>(
-        "SELECT DISTINCT ON (account_id) account_id, amount_cents FROM transactions
-         WHERE account_id = ANY($1) AND amount_cents > 0 AND NOT pending AND (kind = 'interest' OR description_raw ~* 'interest')
-         ORDER BY account_id, posted_date DESC, created_at DESC",
-    )
-    .bind(items.iter().filter_map(|i| i.interest_account_id).collect::<Vec<_>>())
-    .fetch_all(&mut *conn)
-    .await?
-    {
-        paid.insert(account, cents);
-    }
     let items: Vec<Value> = items
         .iter()
         .filter(|i| !i.hidden)
@@ -476,8 +463,7 @@ pub async fn recurring_list(State(st): State<AppState>, ctx: Ctx) -> Res {
                     "next_date": next, "category_id": i.category_id, "active": i.active, "monthly_cents": monthly,
                     "last_seen": seen, "interest": interest, "loan": i.loan_account_id.is_some(),
                     "splittable": i.interest_account_id.is_none() && i.amount_cents < 0 && loans_json.len() > 1
-                        && (servicer_payees.contains(&i.payee_normalized) || i.name.to_lowercase().contains("loan")),
-                    "last_paid_cents": i.interest_account_id.and_then(|a| paid.get(&a).copied()) })
+                        && (servicer_payees.contains(&i.payee_normalized) || i.name.to_lowercase().contains("loan")) })
         })
         .collect();
     let suggestions: Vec<&recurring::Detected> = detected.iter().filter(|d| !known.contains(d.payee.as_str())).collect();
@@ -602,7 +588,7 @@ pub async fn create_interest(State(st): State<AppState>, ctx: Ctx, Form(p): Pair
     if !recurring::track_interest(&mut conn, account, &name, next_date, ctx.today).await? {
         return invalid("That account's interest is already tracked");
     }
-    recurring::refresh_amounts(&mut conn, ctx.today).await?;
+    recurring::refresh_amounts(&mut conn, ctx.today, ctx.tz).await?;
     ok(format!("Tracking {name} interest"))
 }
 

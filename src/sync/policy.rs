@@ -16,8 +16,6 @@ pub const OVERLAP_DAYS: i64 = 10;
 pub const MAX_WINDOW_DAYS: i64 = 90;
 /// A new link loads this much history, however many requests that takes.
 pub const BACKFILL_DAYS: i64 = 365;
-/// The most you can ask for.
-pub const BACKFILL_MAX_YEARS: i64 = 10;
 /// At most this many connections are fetched at once within one run.
 pub const PARALLEL_CONNECTIONS: usize = 3;
 

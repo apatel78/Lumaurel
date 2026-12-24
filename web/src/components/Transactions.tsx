@@ -435,7 +435,7 @@ export function Transactions({ accounts, categories, uncategorized, query, onCle
             Out <b>{money(Math.abs(meta.outflow_cents))}</b>
           </span>
           <span>
-            Net <b>{signed(meta.inflow_cents + meta.outflow_cents, money)}</b>
+            Net <b>{signed(meta.inflow_cents + meta.outflow_cents)}</b>
           </span>
           {counts && (
             <span>
@@ -506,7 +506,7 @@ export function Transactions({ accounts, categories, uncategorized, query, onCle
                   {t.institution && <div className="raw">{t.institution}</div>}
                 </td>
                 <td className={`r num ${t.amount_cents > 0 ? "good" : ""}`} style={t.amount_cents > 0 ? { fontWeight: 600 } : undefined}>
-                  {signed(t.amount_cents, money)}
+                  {signed(t.amount_cents)}
                 </td>
               </tr>
             ))}

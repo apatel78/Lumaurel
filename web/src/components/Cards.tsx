@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react"
 import { CategoryMark } from "./CategoryMark"
 import type { Category, Overview } from "../api"
-import { categoryColor, costBasis, dollars, money, parseDate, pct, percents, securityTypeLabel, shortDate, signed, typeColor, within } from "../format"
+import { categoryColor, costBasis, money, parseDate, pct, percents, securityTypeLabel, shortDate, signed, typeColor, within } from "../format"
 import { AreaChart } from "./Charts"
 import { Card } from "./Fold"
 
@@ -13,7 +13,7 @@ export function costGain(o: Pick<Overview, "investments">) {
   return c && { gain: c.gain_cents, cost: c.cost_cents, rate: c.cost_cents ? c.gain_cents / c.cost_cents : 0 }
 }
 
-const gainText = (g: { gain: number; rate: number }) => `${signed(g.gain, dollars)} gain · ${pct(g.rate).replace("+", "")}`
+const gainText = (g: { gain: number; rate: number }) => `${signed(g.gain)} gain · ${pct(g.rate).replace("+", "")}`
 
 /** "3 cards · 1 loan": the debts with something owed. */
 export function owedAcross(o: Pick<Overview, "accounts">) {
@@ -38,7 +38,7 @@ export function Kpis({ o }: { o: Overview }) {
   const gain = costGain(o)
   // Just the figures; the rest shows on hover.
   const cards = [
-    { label: "Net worth", href: "#/accounts", cents: o.totals.net_worth_cents, more: `${signed(change, dollars)} ${overWhat(known, o.today)}` },
+    { label: "Net worth", href: "#/accounts", cents: o.totals.net_worth_cents, more: `${signed(change)} ${overWhat(known, o.today)}` },
     { label: "Cash", href: "#/accounts", cents: o.totals.cash_cents, more: accountCount(count(["cash"])) },
     { label: "Investments", href: "#/investments", cents: o.totals.invested_cents, more: gain ? gainText(gain) : accountCount(count(["investments", "hsa"])) },
     { label: "Owed", href: "#/spending", cents: o.totals.debt_cents, more: owedAcross(o) },
@@ -48,7 +48,7 @@ export function Kpis({ o }: { o: Overview }) {
       {cards.map((c) => (
         <a key={c.label} className="kpi" href={c.href} title={c.more}>
           <span className="label">{o.month.current ? c.label : `${c.label} today`}</span>
-          <span className="value num">{dollars(c.cents)}</span>
+          <span className="value num">{money(c.cents)}</span>
         </a>
       ))}
     </div>
@@ -104,20 +104,20 @@ export function MonthCard({ o }: { o: Overview }) {
       <div className="stat3">
         <div>
           <div className="k">Income</div>
-          <div className="v num">{dollars(m.income_cents)}</div>
+          <div className="v num">{money(m.income_cents)}</div>
         </div>
         <div>
           <div className="k">Spent</div>
-          <div className="v num">{dollars(m.spent_cents)}</div>
+          <div className="v num">{money(m.spent_cents)}</div>
         </div>
         <div>
           <div className="k">Left over</div>
-          <div className={`v num ${left >= 0 ? "good" : "bad"}`}>{left < 0 ? "−" : ""}{dollars(Math.abs(left))}</div>
+          <div className={`v num ${left >= 0 ? "good" : "bad"}`}>{left < 0 ? "−" : ""}{money(Math.abs(left))}</div>
         </div>
       </div>
       {m.budget_cents != null && (
         <a className={m.spent_cents > m.budget_cents ? "bad" : undefined} href={`#/spending?month=${monthParam}`} style={{ fontSize: 13 }}>
-          {m.spent_cents > m.budget_cents ? `${dollars(m.spent_cents - m.budget_cents)} over` : `${dollars(m.budget_cents - m.spent_cents)} left of`} {m.spent_cents > m.budget_cents ? `your ${dollars(m.budget_cents)} budget` : `${dollars(m.budget_cents)} budget`}
+          {m.spent_cents > m.budget_cents ? `${money(m.spent_cents - m.budget_cents)} over` : `${money(m.budget_cents - m.spent_cents)} left of`} {m.spent_cents > m.budget_cents ? `your ${money(m.budget_cents)} budget` : `${money(m.budget_cents)} budget`}
         </a>
       )}
       <div className="meter-list">
@@ -137,9 +137,9 @@ export function MonthCard({ o }: { o: Overview }) {
                   {cat?.name ?? "Uncategorized"}
                 </span>
                 <span className="muted num">
-                  <b>{dollars(c.spent_cents)}</b>
-                  {limit ? ` of ${dollars(limit)}` : ` · ${c.count} ${c.count === 1 ? "purchase" : "purchases"}`}
-                  {over ? ` · ${dollars(c.spent_cents - limit!)} over` : ""}
+                  <b>{money(c.spent_cents)}</b>
+                  {limit ? ` of ${money(limit)}` : ` · ${c.count} ${c.count === 1 ? "purchase" : "purchases"}`}
+                  {over ? ` · ${money(c.spent_cents - limit!)} over` : ""}
                 </span>
               </div>
               <div className="bar">
@@ -173,10 +173,10 @@ export function InvestmentsCard({ o }: { o: Overview }) {
         </a></>}>
       <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
         <span className="num" style={{ fontSize: 30, fontWeight: 600, letterSpacing: "-0.02em" }}>
-          {dollars(o.totals.invested_cents)}
+          {money(o.totals.invested_cents)}
         </span>
         {gain && (
-          <span className={gain.gain >= 0 ? "good" : "bad"} style={{ fontSize: 13 }} title={`On ${dollars(gain.cost)} with a known cost`}>
+          <span className={gain.gain >= 0 ? "good" : "bad"} style={{ fontSize: 13 }} title={`On ${money(gain.cost)} with a known cost`}>
             {gainText(gain)}
           </span>
         )}
@@ -193,7 +193,7 @@ export function InvestmentsCard({ o }: { o: Overview }) {
           <li key={p.type} title={p.type === "__rest" ? "Cash and balances with no holdings breakdown, such as HSA cash or some 401(k)s" : undefined}>
             <span className="sw" style={{ background: p.color }} />
             <span className="grow">{label(p.type)}</span>
-            <span className="num">{dollars(p.value_cents)}</span>
+            <span className="num">{money(p.value_cents)}</span>
           </li>
         ))}
       </ul>
@@ -224,7 +224,7 @@ export function UpcomingCard({ o }: { o: Overview }) {
                   {cat?.name ?? "Uncategorized"} · {u.confirmed ? "Scheduled" : <a href="#/recurring">Not confirmed</a>}
                 </div>
               </div>
-              <div className={`amt num ${u.amount_cents > 0 ? "good" : ""}`}>{signed(u.amount_cents, money)}</div>
+              <div className={`amt num ${u.amount_cents > 0 ? "good" : ""}`}>{signed(u.amount_cents)}</div>
             </li>
           )
         })}

@@ -19,6 +19,10 @@ fn with_balance(c: Candidate, cents: i64) -> Candidate {
     Candidate { balance: Some(cents), ..c }
 }
 
+fn base_name(institution: &str, name: &str) -> String {
+    name_words(institution, name).join(" ")
+}
+
 #[test]
 fn reads_last_four_digits_and_base_names() {
     assert_eq!(last4("Checking (6105)", None).as_deref(), Some("6105"));

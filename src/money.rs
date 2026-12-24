@@ -5,6 +5,8 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
+use crate::util::delimit;
+
 static DOLLARS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\A([+-])?(\d+)?(?:\.(\d{0,2}))?\z").unwrap());
 static DECIMAL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\A\s*([+-])?(\d*)(?:\.(\d*))?\s*\z").unwrap());
 
@@ -63,24 +65,12 @@ pub fn format_f64(v: f64) -> String {
     }
 }
 
-fn group(whole: u64) -> String {
-    let digits = whole.to_string();
-    let mut out = String::new();
-    for (i, ch) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(ch);
-    }
-    out
-}
-
 /// 123456 -> "$1,234.56", -5 -> "-$0.05", and no cents when there are none: "$1,850".
 pub fn format(cents: i64) -> String {
     let neg = cents < 0;
     let abs = cents.unsigned_abs();
     let cents = if abs.is_multiple_of(100) { String::new() } else { format!(".{:02}", abs % 100) };
-    format!("{}${}{cents}", if neg { "-" } else { "" }, group(abs / 100))
+    format!("{}${}{cents}", if neg { "-" } else { "" }, delimit((abs / 100) as i64))
 }
 
 /// Like `format`, rounded to the nearest dollar when you've asked for rounded figures.

@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState, type ReactNode } from "react"
 import { useLoad } from "../components/load"
 import { api, type AccountFull, type AccountPage as One, type AccountsPage as Data, type LoanTerms, type Apy } from "../api"
-import { changed, dollars, monthTitle, longDate, money, parseDate, signed, toInput, txnDate, within } from "../format"
+import { changed, money, monthTitle, shortDate, parseDate, signed, toInput, txnDate, within } from "../format"
 import { AreaChart } from "../components/Charts"
-import { Chips, MonthSwitch, PageHead, PendingTag, Stat, useReturnFocus } from "../components/Bits"
-import { CategoryPill } from "../components/Transactions"
+import { Chips, MonthSwitch, PageHead, Stat, useReturnFocus } from "../components/Bits"
+import { TxnTable } from "../components/TxnTable"
 import { RowPanel, useOpenRow } from "../components/TxnPanel"
 import { Holdings, payoffLine } from "./Investments"
 import { confirmDialog } from "../confirm"
@@ -340,7 +340,7 @@ function Row({ a, action, grip }: { a: AccountFull; action?: ReactNode; grip?: H
         <div className="s">
           {a.institution || "—"} · {a.type_label}
           {a.apy && ` · ${a.apy.percent.toFixed(2)}% ${a.account_type === "loan" ? "interest" : "APY"}${a.apy.source === "estimated" ? " (est.)" : ""}`}
-          {a.closed_on ? ` · Closed ${within(longDate(a.closed_on))}` : a.updated_on && (!a.stale || a.source === "Disconnected") && ` · Updated ${within(longDate(a.updated_on))}`}
+          {a.closed_on ? ` · Closed ${within(shortDate(a.closed_on))}` : a.updated_on && (!a.stale || a.source === "Disconnected") && ` · Updated ${within(shortDate(a.updated_on))}`}
         </div>
       </a>
       <div className="num amt">{a.balance_cents == null ? "—" : money(a.balance_cents)}</div>
@@ -394,9 +394,9 @@ export function AccountsPage({ version, run }: PageProps) {
       {trouble}
       {adding && <AddAccount types={d.types} today={d.today} run={run} onDone={() => setAdding(false)} />}
       <div className="kpis">
-        <Stat label="Net worth" value={dollars(assets - owed)} />
-        <Stat label="Assets" value={dollars(assets)} tone="good" />
-        <Stat label="Owed" value={dollars(owed)} sub="Cards and loans" />
+        <Stat label="Net worth" value={money(assets - owed)} />
+        <Stat label="Assets" value={money(assets)} tone="good" />
+        <Stat label="Owed" value={money(owed)} sub="Cards and loans" />
         <Stat label="Accounts" value={String(d.groups.reduce((s, g) => s + g.accounts.length, 0))} sub={d.hidden.length ? `${d.hidden.length} hidden` : "none hidden"} />
       </div>
       {!editing && !!d.same_maybe?.length && <SameMaybe pairs={d.same_maybe} run={run} />}
@@ -410,7 +410,7 @@ export function AccountsPage({ version, run }: PageProps) {
               <section className="card">
                 <FoldHead title={g.label} shut={isShut(g.key)} onToggle={() => toggle(g.key)}>
                   <span className="num" style={{ fontWeight: 600 }}>
-                    {dollars(g.total_cents)}
+                    {money(g.total_cents)}
                     {g.key === "credit" || g.key === "loans" ? " owed" : ""}
                   </span>
                 </FoldHead>
@@ -829,16 +829,16 @@ function PastBalances({ d, run }: { d: One; run: PageProps["run"] }) {
             </li>
           ) : (
             <li key={day} className="rec">
-              <div className="grow">{longDate(day)}</div>
+              <div className="grow">{shortDate(day)}</div>
               <div className="num amt">{money(cents)}</div>
               <div className="btn-row">
-                <button className="btn-outline" aria-label={`Edit the balance on ${longDate(day)}`} onClick={() => setEdit({ was: day, date: day, balance: (cents / 100).toFixed(2) })}>
+                <button className="btn-outline" aria-label={`Edit the balance on ${shortDate(day)}`} onClick={() => setEdit({ was: day, date: day, balance: (cents / 100).toFixed(2) })}>
                   Edit
                 </button>
                 <button
                   className="btn-ghost bad"
-                  aria-label={`Delete the balance on ${longDate(day)}`}
-                  onClick={async () => (await confirmDialog(`Delete the ${money(cents)} balance from ${within(longDate(day))}?`, { confirm: "Delete" })) && run(api.deleteBalance(id, day))}
+                  aria-label={`Delete the balance on ${shortDate(day)}`}
+                  onClick={async () => (await confirmDialog(`Delete the ${money(cents)} balance from ${within(shortDate(day))}?`, { confirm: "Delete" })) && run(api.deleteBalance(id, day))}
                 >
                   Delete
                 </button>
@@ -880,7 +880,7 @@ export function AccountPage({ id, o, version, run }: PageProps & { id: string })
   const shown = inRange(d.history, range, custom, d.today)
   return (
     <>
-      <PageHead title={a.name} sub={`${a.institution || "Manual"} · ${a.type_label}${a.closed_on ? ` · Closed ${within(longDate(a.closed_on))}` : ""}`} back={{ href: "#/accounts", label: "Accounts" }}>
+      <PageHead title={a.name} sub={`${a.institution || "Manual"} · ${a.type_label}${a.closed_on ? ` · Closed ${within(shortDate(a.closed_on))}` : ""}`} back={{ href: "#/accounts", label: "Accounts" }}>
         {a.is_manual && (
           <a className="btn-accent" href={`/settings/import?account=${a.id}`}>
             Import CSV
@@ -890,8 +890,8 @@ export function AccountPage({ id, o, version, run }: PageProps & { id: string })
       </PageHead>
       {trouble}
       <div className="kpis">
-        <Stat label={a.group === "credit" || a.group === "loans" ? "Owed" : "Balance"} value={shownBalance == null ? "—" : money(shownBalance)} sub={d.month.current ? (a.stale && a.balance_date ? `As of ${within(longDate(a.balance_date))}` : a.updated_on ? `Updated ${within(longDate(a.updated_on))}` : "No balance yet") : shownBalance == null ? `No balance for ${monthName}` : `End of ${monthName}`} />
-        <Stat label="Change" value={change == null ? "—" : signed(change, dollars)} tone={change == null || change === 0 ? undefined : change > 0 !== owed ? "good" : "bad"} sub={change == null ? "Not enough balances to tell" : d.month.current ? `So far in ${monthName}` : `In ${monthName}`} />
+        <Stat label={a.group === "credit" || a.group === "loans" ? "Owed" : "Balance"} value={shownBalance == null ? "—" : money(shownBalance)} sub={d.month.current ? (a.stale && a.balance_date ? `As of ${within(shortDate(a.balance_date))}` : a.updated_on ? `Updated ${within(shortDate(a.updated_on))}` : "No balance yet") : shownBalance == null ? `No balance for ${monthName}` : `End of ${monthName}`} />
+        <Stat label="Change" value={change == null ? "—" : signed(change)} tone={change == null || change === 0 ? undefined : change > 0 !== owed ? "good" : "bad"} sub={change == null ? "Not enough balances to tell" : d.month.current ? `So far in ${monthName}` : `In ${monthName}`} />
         <Stat label="Transactions" value={d.month_count.toLocaleString()} sub={d.month.current ? `So far in ${monthName}` : `In ${monthName}`} />
         <Stat label="Source" value={a.is_manual ? "Manual" : a.sources?.length ? a.sources.join(" + ") : "Disconnected"} sub={a.is_manual ? "You enter balances" : !a.sources?.length ? "Connect its bank again to update it" : a.stale ? staleNote(a) : d.last_sync_label} />
       </div>
@@ -949,30 +949,13 @@ export function AccountPage({ id, o, version, run }: PageProps & { id: string })
         </div>
         {!isShut("account-recent") && (
         <>
-        <table className="tx tx-mini">
-          <tbody>
-            {d.recent.map((t) => (
-              <tr key={t.id} className={t.pending ? "is-pending" : undefined} onClick={() => setOpenId(t.id)}>
-                <td className="muted" style={{ width: 80 }}>
-                  {txnDate(t.date)}
-                </td>
-                <td>
-                  <div className="merchant">
-                    <button className="link-btn">{t.title}</button>
-                    <PendingTag pending={t.pending} />
-                  </div>
-                  {t.text !== t.title && <div className="raw">{t.text}</div>}
-                </td>
-                <td style={{ width: 200 }}>
-                  <CategoryPill t={t} cats={o.categories} />
-                </td>
-                <td className={`r num ${t.amount_cents > 0 ? "good" : ""}`} style={{ width: 130 }}>
-                  {signed(t.amount_cents, money)}
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+        <TxnTable
+          rows={d.recent}
+          cats={o.categories}
+          onOpen={setOpenId}
+          under={(t) => t.text !== t.title && <div className="raw">{t.text}</div>}
+          amount={(t) => ({ tone: t.amount_cents > 0 ? "good" : "", text: signed(t.amount_cents) })}
+        />
         {d.more && (
           <div className="empty">
             Showing the latest {d.recent.length}. <a href={`#/transactions?account=${a.id}&from=${d.month.start}&to=${monthLast(d.month.key)}`}>See them all</a>

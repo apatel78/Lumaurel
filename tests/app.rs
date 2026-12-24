@@ -145,6 +145,12 @@ impl App {
         sqlx::query_scalar(sql).fetch_one(&self.state.db).await.unwrap()
     }
 
+    /// What every sync does with the deposits it brought.
+    async fn find_payers(&self) {
+        let mut conn = self.state.db.acquire().await.unwrap();
+        lumaurel::income::sources::refresh(&mut conn, self.state.cfg.today()).await.unwrap();
+    }
+
     async fn category_id(&self, name: &str) -> i64 {
         sqlx::query_scalar("SELECT id FROM categories WHERE name = $1").bind(name).fetch_one(&self.state.db).await.unwrap()
     }
@@ -401,7 +407,7 @@ async fn changing_a_category_is_one_tap_and_can_be_reset(db: PgPool) {
     assert_eq!((cat, locked), (Some(utilities), true));
     assert_eq!(r.json()["message"], "Saved");
     // Reset hands it back to the rules, which file it where it was.
-    let r = a.post_api(&format!("/transactions/{id}/category/clear"), &[]).await;
+    let r = a.post_api("/transactions/bulk_category", &[("ids", id.to_string()), ("category_id", "clear".into())]).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
     let after: (Option<i64>, bool) =
         sqlx::query_as("SELECT category_id, category_locked FROM transactions WHERE id = $1").bind(id).fetch_one(&a.state.db).await.unwrap();
@@ -644,11 +650,11 @@ async fn soft_limits_from_the_app(db: PgPool) {
 #[sqlx::test(migrations = "./migrations")]
 async fn a_removed_payer_stays_gone_until_you_add_it_back(db: PgPool) {
     let a = signed_in_with_bank(db).await;
-    a.post_api("/income/detect", &[]).await;
+    a.find_payers().await;
     let payroll = a.get_api("/api/v1/income").await["sources"].as_array().unwrap().iter().find(|s| s["name"].as_str().unwrap().to_uppercase().contains("ACME")).unwrap().clone();
     let r = a.post_api(&format!("/income/sources/{}/remove", payroll["id"]), &[]).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
-    a.post_api("/income/detect", &[]).await; // what every sync does too
+    a.find_payers().await;
     let v = a.get_api("/api/v1/income").await;
     assert!(v["sources"].as_array().unwrap().iter().all(|s| s["id"] != payroll["id"]), "not suggested again");
     let payee = v["payers"].as_array().unwrap().iter().find(|p| p["name"] == payroll["name"]).expect("offered when adding by hand")["payee"].as_str().unwrap().to_string();
@@ -664,10 +670,9 @@ async fn a_removed_payer_stays_gone_until_you_add_it_back(db: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn income_payers_can_be_found_confirmed_and_dismissed_from_the_app(db: PgPool) {
+async fn income_payers_can_be_found_confirmed_and_removed_from_the_app(db: PgPool) {
     let a = signed_in_with_bank(db).await;
-    let r = a.post_api("/income/detect", &[]).await;
-    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    a.find_payers().await;
     let v = a.get_api("/api/v1/income").await;
     assert_eq!(v["months"].as_array().unwrap().len(), 12);
     let sources = v["sources"].as_array().unwrap().clone();
@@ -679,9 +684,9 @@ async fn income_payers_can_be_found_confirmed_and_dismissed_from_the_app(db: PgP
     let now = v["sources"].as_array().unwrap().iter().find(|s| s["id"] == payroll["id"]).unwrap().clone();
     assert_eq!((now["status"].as_str(), now["category_id"].as_i64()), (Some("confirmed"), Some(paycheck)));
     if let Some(other) = sources.iter().find(|s| s["id"] != payroll["id"]) {
-        a.post_api(&format!("/income/sources/{}/dismiss", other["id"]), &[]).await;
+        a.post_api(&format!("/income/sources/{}/remove", other["id"]), &[]).await;
         let v = a.get_api("/api/v1/income").await;
-        assert_eq!(v["sources"].as_array().unwrap().iter().find(|s| s["id"] == other["id"]).unwrap()["status"], "dismissed");
+        assert!(v["sources"].as_array().unwrap().iter().all(|s| s["id"] != other["id"]));
     }
     let month = &v["months"][11];
     let parts: i64 = ["paychecks", "interest", "dividends", "other"].iter().map(|k| month[*k].as_i64().unwrap()).sum();
@@ -3831,7 +3836,7 @@ async fn tracked_bills_follow_payments_not_refunds(db: PgPool) {
     put(&a, bank, "g1", 9, -4_500, "Corner Gym", "expense").await;
     put(&a, bank, "g2", 2, 1_000, "Corner Gym", "refund").await;
     let mut conn = a.state.db.acquire().await.unwrap();
-    lumaurel::recurring::refresh_actuals(&mut conn).await.unwrap();
+    lumaurel::recurring::refresh_actuals(&mut conn, a.state.cfg.tz).await.unwrap();
     assert_eq!(a.scalar::<i64>("SELECT amount_cents FROM recurring WHERE name = 'Corner Gym'").await, -4_500);
 }
 
@@ -4152,7 +4157,7 @@ async fn a_refund_is_not_the_bill_and_a_typed_amount_stands_until_the_next_charg
     a.get_api("/api/v1/recurring").await;
     let refresh = async || {
         let mut conn = a.state.db.acquire().await.unwrap();
-        lumaurel::recurring::refresh_actuals(&mut conn).await.unwrap();
+        lumaurel::recurring::refresh_actuals(&mut conn, a.state.cfg.tz).await.unwrap();
     };
     refresh().await;
     assert_eq!(a.scalar::<i64>("SELECT amount_cents FROM recurring").await, -190_000, "what you typed stands");
@@ -4164,6 +4169,12 @@ async fn a_refund_is_not_the_bill_and_a_typed_amount_stands_until_the_next_charg
     plain_txn(&a, card, 0, -191_000, "OAK RENTALS", "expense").await;
     refresh().await;
     assert_eq!(a.scalar::<i64>("SELECT amount_cents FROM recurring").await, -191_000, "until a newer charge posts");
+    // Typed at 9 PM in New York, already the next day in UTC: a charge posted that evening is still newer.
+    sqlx::query("UPDATE recurring SET amount_cents = -190000, amount_set_at = '2026-03-02T02:00:00Z'").execute(&a.state.db).await.unwrap();
+    sqlx::query("UPDATE transactions SET posted_date = '2026-03-01' WHERE amount_cents = -191000").execute(&a.state.db).await.unwrap();
+    sqlx::query("DELETE FROM transactions WHERE amount_cents <> -191000").execute(&a.state.db).await.unwrap();
+    refresh().await;
+    assert_eq!(a.scalar::<i64>("SELECT amount_cents FROM recurring").await, -191_000, "days are yours, not UTC's");
 }
 
 #[sqlx::test(migrations = "./migrations")]

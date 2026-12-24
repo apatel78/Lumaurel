@@ -161,7 +161,7 @@ export function TxnPanel({ t, categories, trips, onClose, run }: Props) {
             ✕
           </button>
         </div>
-        <div className={`panel-amount num ${t.amount_cents > 0 ? "good" : ""}`}>{signed(t.amount_cents, money)}</div>
+        <div className={`panel-amount num ${t.amount_cents > 0 ? "good" : ""}`}>{signed(t.amount_cents)}</div>
         <div className="raw" style={{ marginBottom: 16 }}>
           {t.by_hand ? "Added by you" : `Bank text: ${t.description}`}
         </div>

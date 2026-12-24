@@ -130,12 +130,6 @@ fn name_words(institution: &str, name: &str) -> Vec<String> {
         .collect()
 }
 
-/// The name with the institution's words, numbers and punctuation taken out:
-/// "Robinhood Credit Card **6109 (6109)" at Robinhood -> "credit card".
-pub fn base_name(institution: &str, name: &str) -> String {
-    name_words(institution, name).join(" ")
-}
-
 /// Words that say what kind of company it is rather than which one.
 const INSTITUTION_FILLER: [&str; 47] = [
     "the", "of", "by", "and", "from", "at", "bank", "banks", "banking", "investments", "investment", "invest", "investing", "financial", "finance",
