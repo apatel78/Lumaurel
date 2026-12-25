@@ -470,10 +470,23 @@ export interface InvestHolding {
   as_of: string
 }
 
+/** The shares of your portfolio you want things to be, saved for the accounts shown. */
+export interface RebalancePlan {
+  /** `key`: the symbol, or "id:7" for something without one. symbol and price_cents: typed by you, for something you don't own yet. */
+  targets: { key: string; percent: number | null; symbol?: string | null; price_cents?: Cents | null }[]
+  /** What pays for the buys. */
+  pay: "deposit" | "cash" | "sell"
+  /** What may be sold to pay; null is everything without a target. */
+  from: string[] | null
+  whole: boolean
+}
+
 export interface InvestPage {
   empty: boolean
   period: { key: string; from: string | null; to: string | null }
-  selected?: string | null
+  /** The accounts this covers; null is all of them. */
+  selected?: string[] | null
+  rebalance?: RebalancePlan | null
   perf?: Perf
   chart: Series
   accounts: { id: string; name: string; institution: string; type_label: string; value_cents: Cents | null; gain_cents: Cents | null; return_rate: number | null; /** Cash and money market positions. */ cash_cents?: Cents | null }[]
@@ -678,7 +691,9 @@ export const api = {
   removePayer: (id: number) => post<Done>(`/income/sources/${id}/remove`, []),
   addPayer: (f: { payee: string; name: string; category_id: number | null }) => post<Done>("/income/sources/add", pairs(f)),
 
-  investments: (p?: string, account?: string) => get<InvestPage>(`/api/v1/investments?${new URLSearchParams(Object.entries({ p, account }).filter((e): e is [string, string] => !!e[1]))}`),
+  investments: (p?: string, accounts: string[] = []) => get<InvestPage>(`/api/v1/investments?${new URLSearchParams(Object.entries({ p, account: accounts.join(",") }).filter((e): e is [string, string] => !!e[1]))}`),
+  /** No accounts: the plan for all of them together. */
+  saveRebalance: (accounts: string[], plan: RebalancePlan) => json<Done>("/api/v1/rebalance", { accounts, plan }),
   hsa: (p?: string) => get<InvestPage>(`/api/v1/hsa${p ? `?p=${p}` : ""}`),
   loans: () => get<LoansPage>("/api/v1/loans"),
 

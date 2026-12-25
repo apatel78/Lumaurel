@@ -158,6 +158,14 @@ export const dateRange = (a: string | null, b: string | null) => {
   return `${left} – ${right}`
 }
 
+/** Part of a whole as "7.93%". Something too small to show is "<0.01%", never zero; the same just short of all of it. */
+export function shareOf(part: number, whole: number) {
+  const p = whole > 0 ? (part / whole) * 100 : 0
+  if (p > 0 && p < 0.01) return "<0.01%"
+  if (p > 99.99 && p < 100) return ">99.99%"
+  return `${p.toFixed(2)}%`
+}
+
 /** Percentages to one decimal that add up to exactly 100: the leftover tenths go to the largest remainders. */
 export function percents(shares: number[]) {
   const tenths = shares.map((s) => Math.floor(s * 1000))

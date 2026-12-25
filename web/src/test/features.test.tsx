@@ -137,7 +137,7 @@ describe("screens", () => {
     // $1,000 paid for 10 shares is $100 each; $500 on $1,000 is +50%.
     expect(el.textContent).toContain("$100")
     expect(el.textContent).toContain("+50.00%")
-    expect(el.textContent).toContain("100.0%")
+    expect(el.textContent).toContain("100.00%")
     // On the account's own page the account name isn't repeated under the holding.
     expect(el.textContent).not.toContain("My IRA")
   })

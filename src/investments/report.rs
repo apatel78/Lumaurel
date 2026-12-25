@@ -273,7 +273,7 @@ pub async fn holdings(db: &mut PgConnection, ids: &[Uuid], start: NaiveDate) -> 
         SELECT s.id, s.symbol, s.name, s.security_type, sum(cur.quantity), max(cur.price_cents),
           sum(cur.market_value_cents)::bigint, sum(coalesce(cur.cost_basis_cents, w.cost))::bigint, bool_and(coalesce(cur.cost_basis_cents, w.cost) IS NOT NULL),
           -- No change to report if any account holding it now wasn't recorded at the start.
-          CASE WHEN bool_and(cur.shown IN (SELECT shown FROM start_day)) THEN st.v END, array_agg(DISTINCT coalesce(a.display_name, a.source_name)), max(cur.as_of_date),
+          CASE WHEN bool_and(cur.shown IN (SELECT shown FROM start_day)) THEN st.v END, array_agg(DISTINCT coalesce(a.display_name, a.source_name)), min(cur.as_of_date),
           bool_or(w.cost IS NOT NULL), bool_or(coalesce(w.deposits, false)), bool_or(coalesce(w.typed, false))
         FROM cur JOIN securities s ON s.id = cur.security_id JOIN accounts a ON a.id = cur.shown
         LEFT JOIN st ON st.security_id = s.id

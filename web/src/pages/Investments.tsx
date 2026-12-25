@@ -1,10 +1,11 @@
 import { useLoad } from "../components/load"
 import { Fragment, useState, type ReactNode } from "react"
 import { api, type InvestPage, type LoanTerms, type LoansPage } from "../api"
-import { typeColor, cap, costBasis, payoff, money, shortDate, pct, percents, securityTypeLabel, securityTypeOne, signed, shares, parseDate, toInput, txnDate, within } from "../format"
+import { typeColor, cap, costBasis, payoff, money, shortDate, pct, percents, securityTypeLabel, securityTypeOne, shareOf, signed, shares, parseDate, toInput, txnDate, within } from "../format"
 import { AreaChart } from "../components/Charts"
 import { MonthBars, PageHead, PERIODS, Stat } from "../components/Bits"
 import { Card, FoldCard, FoldHead, useCollapsed } from "../components/Fold"
+import { Rebalance } from "../components/Rebalance"
 import type { PageProps } from "./types"
 
 function Tabs({ page }: { page: string }) {
@@ -134,7 +135,7 @@ function CostForm({ h, onSave, onDone }: { h: HoldingRow; onSave: (securityId: n
 }
 
 /** `scope` "account" is one account's page: no account names under each holding, and shares are of that account. */
-export function Holdings({ d, period = true, scope = "all", onCost }: { d: Pick<InvestPage, "holdings" | "without_holdings"> & { selected?: string | null }; period?: boolean; scope?: "all" | "account"; onCost?: (securityId: number, cost: string) => Promise<boolean> }) {
+export function Holdings({ d, period = true, scope = "all", onCost }: { d: Pick<InvestPage, "holdings" | "without_holdings"> & { selected?: string[] | null }; period?: boolean; scope?: "all" | "account"; onCost?: (securityId: number, cost: string) => Promise<boolean> }) {
   const total = d.holdings.reduce((s, h) => s + h.value_cents, 0) || 1
   const byType = new Map<string, number>()
   for (const h of d.holdings) byType.set(h.type, (byType.get(h.type) ?? 0) + h.value_cents)
@@ -143,7 +144,7 @@ export function Holdings({ d, period = true, scope = "all", onCost }: { d: Pick<
   const { isShut, toggle } = useCollapsed()
   const shut = isShut("holdings")
   const [costFor, setCostFor] = useState<number | null>(null)
-  const oneAccount = scope === "account" || !!d.selected
+  const oneAccount = scope === "account" || d.selected?.length === 1
   const [sort, setSort] = useState<{ key: SortKey; dir: 1 | -1 } | null>(null)
   // Words start A to Z, numbers biggest first; the same column again flips it.
   const onSort = (key: SortKey) => setSort((s) => (s?.key === key ? { key, dir: (s.dir * -1) as 1 | -1 } : { key, dir: key === "holding" || key === "type" ? 1 : -1 }))
@@ -161,7 +162,7 @@ export function Holdings({ d, period = true, scope = "all", onCost }: { d: Pick<
       <div className="tx-head">
         <FoldHead title="Holdings" shut={shut} onToggle={() => toggle("holdings")} />
         {!shut && (
-          <div className="alloc" style={{ width: 320, maxWidth: "100%", display: types.length ? undefined : "none" }} role="img" aria-label={`Allocation: ${types.map(([t], i) => `${securityTypeLabel(t)} ${slices[i]}%`).join(", ")}`}>
+          <div className="alloc" style={{ width: 320, maxWidth: "100%", display: types.length ? undefined : "none" }} role="img" aria-label={`Allocation: ${types.map(([t], i) => `${securityTypeLabel(t)} ${slices[i] || "<0.1"}%`).join(", ")}`}>
             {types.map(([t, v], i) => (
               <div key={t} title={securityTypeLabel(t)} style={{ flex: `${v / total} 1 0`, background: typeColor(t) }}>
                 {v / total > 0.13 ? `${slices[i]}%` : ""}
@@ -175,7 +176,7 @@ export function Holdings({ d, period = true, scope = "all", onCost }: { d: Pick<
           {types.map(([t], i) => (
             <li key={t}>
               <span className="sw" style={{ background: typeColor(t) }} />
-              {securityTypeLabel(t)} <span className="muted num">{slices[i]}%</span>
+              {securityTypeLabel(t)} <span className="muted num">{slices[i] || "<0.1"}%</span>
             </li>
           ))}
         </ul>
@@ -220,7 +221,7 @@ export function Holdings({ d, period = true, scope = "all", onCost }: { d: Pick<
                       ) : h.cost_basis_cents != null ? about(h) + money(h.cost_basis_cents) : "—"}
                     </td>
                     <td className="r num">{money(h.value_cents)}</td>
-                    <td className="r num muted">{((h.value_cents / total) * 100).toFixed(1)}%</td>
+                    <td className="r num muted">{shareOf(h.value_cents, total)}</td>
                     <td className={`r num ${tone(gainOf(h))}`}>{gainOf(h) == null ? "—" : signed(gainOf(h)!)}</td>
                     <td className={`r num ${tone(gainPct(h))}`}>{gainPct(h) == null ? "—" : `${gainPct(h)! >= 0 ? "+" : "−"}${Math.abs(gainPct(h)!).toFixed(2)}%`}</td>
                     {period && <td className={`r num ${tone(h.period_change_cents)}`}>{h.period_change_cents == null ? "—" : signed(h.period_change_cents)}</td>}
@@ -256,9 +257,10 @@ function Perf({ d, label, picker }: { d: InvestPage; label: string; picker?: Rea
 
 function useInvest(kind: "investments" | "hsa", version: number) {
   const [period, setPeriod] = useState<string | undefined>()
-  const [account, setAccount] = useState<string | undefined>()
-  const { d, trouble, waiting } = useLoad<InvestPage>(() => (kind === "hsa" ? api.hsa(period) : api.investments(period, account)), [kind, period, account, version])
-  return { d, trouble, waiting, setPeriod, account, setAccount }
+  /** The accounts to count; none picked is all of them. */
+  const [picked, setPicked] = useState<string[]>([])
+  const { d, trouble, waiting } = useLoad<InvestPage>(() => (kind === "hsa" ? api.hsa(period) : api.investments(period, picked)), [kind, period, picked.join(), version])
+  return { d, trouble, waiting, setPeriod, picked, setPicked }
 }
 
 /** "Over the last year", "So far this year"… for the period buttons, or "Since Dec 18" when the balances don't go back that far. */
@@ -277,11 +279,15 @@ export function periodPhrase(k: string, start: string, finish: string) {
   return text && !late ? text : `Since ${txnDate(start)}`
 }
 
-export function InvestmentsPage({ version }: PageProps) {
-  const { d, trouble, waiting, setPeriod, account, setAccount } = useInvest("investments", version)
+export function InvestmentsPage({ version, run }: PageProps) {
+  const { d, trouble, waiting, setPeriod, picked, setPicked } = useInvest("investments", version)
   if (!d) return waiting
   const history = d.chart.length > 1
   const cost = costBasis(d.holdings)
+  const all = d.accounts.map((a) => a.id)
+  const counted = picked.length ? picked : all
+  // Every account ticked is the same as none picked; the last one can't be unticked.
+  const pick = (ids: string[]) => setPicked(ids.length === all.length ? [] : ids)
   const cash = d.empty ? 0 : d.accounts.reduce((s, a) => s + (a.cash_cents ?? 0), 0)
   return (
     <>
@@ -301,20 +307,23 @@ export function InvestmentsPage({ version }: PageProps) {
           </div>
           <div className="row">
             <div className="acct-chart" style={{ flex: "2 1 520px", minWidth: 0, display: "flex", flexDirection: "column" }}>
-              <Perf d={d} label={account ? d.accounts.find((a) => a.id === account)?.name ?? "Account" : "All investments"} picker={<PeriodPicker value={d.period.key} onChange={setPeriod} />} />
+              <Perf d={d} label={picked.length === 0 ? "All investments" : picked.length === 1 ? d.accounts.find((a) => a.id === picked[0])?.name ?? "Account" : `${picked.length} accounts`} picker={<PeriodPicker value={d.period.key} onChange={setPeriod} />} />
             </div>
             <Card title="Accounts" className="card acct-side" style={{ flex: "1 1 320px" }}>
               <div className="acct-scroll">
               <ul className="rec-list">
-                <li className={`rec acct-pick ${!account ? "on" : ""}`}>
-                  <button className="grow link-btn" aria-pressed={!account} onClick={() => setAccount(undefined)}>
+                <li className={`rec acct-pick ${!picked.length ? "on" : ""}`}>
+                  <button className="grow link-btn" aria-pressed={!picked.length} onClick={() => setPicked([])}>
                     <div className="t">All accounts</div>
                     {cash > 0 && <div className="s">{money(cash)} not invested</div>}
                   </button>
                 </li>
                 {d.accounts.map((a) => (
-                  <li key={a.id} className={`rec acct-pick ${account === a.id ? "on" : ""}`}>
-                    <button className="grow link-btn" aria-pressed={account === a.id} onClick={() => setAccount(a.id)}>
+                  <li key={a.id} className={`rec acct-pick ${picked.includes(a.id) ? "on" : ""}`}>
+                    <label className="acct-tick">
+                      <input type="checkbox" aria-label={`Include ${a.name}`} checked={counted.includes(a.id)} disabled={counted.length === 1 && counted[0] === a.id} onChange={(e) => pick(e.target.checked ? all.filter((id) => id === a.id || counted.includes(id)) : counted.filter((id) => id !== a.id))} />
+                    </label>
+                    <button className="grow link-btn" title={`Show only ${a.name}`} aria-pressed={picked.length === 1 && picked[0] === a.id} onClick={() => setPicked(all.length > 1 ? [a.id] : [])}>
                       <div className="t">{a.name}</div>
                       <div className="s">
                         {a.institution} · {a.type_label}
@@ -336,6 +345,7 @@ export function InvestmentsPage({ version }: PageProps) {
               </div>
             </Card>
           </div>
+          <Rebalance key={d.selected?.join() ?? "all"} d={d} run={run} />
           <Holdings d={d} />
         </>
       )}

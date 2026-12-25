@@ -20,7 +20,7 @@ use crate::income::{detect, sources};
 use crate::investments::performance::{self, Perf, Series};
 use crate::investments::report::{self, Holding};
 use crate::ledger::search::{Params, Search};
-use crate::models::{self, display_balance, last_sync_success, Account, Category, ACCOUNT_TYPES, GROUP_ORDER};
+use crate::models::{self, settings, display_balance, last_sync_success, Account, Category, ACCOUNT_TYPES, GROUP_ORDER};
 use crate::state::AppState;
 use crate::util::{add_months, month_end, month_key, month_start, parse_month};
 use crate::{spending, ui};
@@ -267,6 +267,7 @@ pub struct InvestQuery {
     p: Option<String>,
     from: Option<String>,
     to: Option<String>,
+    /// One account, or several with commas between. None is all of them.
     account: Option<String>,
 }
 
@@ -292,8 +293,9 @@ async fn invest_page(st: &AppState, ctx: &Ctx, q: &InvestQuery, hsa: bool) -> Re
     if accounts.is_empty() {
         return Ok(Json(json!({ "empty": true, "period": period_json, "accounts": [], "holdings": [], "chart": [] })).into_response());
     }
-    let selected = q.account.as_deref().and_then(|a| Uuid::parse_str(a).ok()).filter(|id| accounts.iter().any(|a| a.id == *id));
-    let ids: Vec<Uuid> = accounts.iter().filter(|a| selected.is_none_or(|s| s == a.id)).map(|a| a.id).collect();
+    let asked: Vec<Uuid> = q.account.as_deref().unwrap_or_default().split(',').filter_map(|a| Uuid::parse_str(a).ok()).collect();
+    let selected = some_of(&accounts, &asked);
+    let ids: Vec<Uuid> = selected.clone().unwrap_or_else(|| accounts.iter().map(|a| a.id).collect());
     let group = report::performance(&mut conn, &ids, &period, today).await?;
     let all_group = if selected.is_some() { report::performance(&mut conn, &accounts.iter().map(|a| a.id).collect::<Vec<_>>(), &period, today).await? } else { group_clone(&group) };
     let holdings = report::holdings(&mut conn, &ids, group.perf.start).await?;
@@ -303,6 +305,7 @@ async fn invest_page(st: &AppState, ctx: &Ctx, q: &InvestQuery, hsa: bool) -> Re
         "empty": false,
         "period": period_json,
         "selected": selected,
+        "rebalance": settings::get(&mut conn, &rebalance_key(selected.as_deref())).await?,
         "perf": perf_json(&group.perf),
         "chart": series(&group.chart),
         "accounts": accounts.iter().map(|a| {
@@ -326,6 +329,80 @@ async fn invest_page(st: &AppState, ctx: &Ctx, q: &InvestQuery, hsa: bool) -> Re
                               "deposits_ytd_cents": ytd().filter(|m| m.cents > 0 && !m.refund).map(|m| m.cents).sum::<i64>(), "withdrawals_ytd_cents": -ytd().filter(|m| m.cents < 0 || m.refund).map(|m| m.cents).sum::<i64>() });
     }
     Ok(Json(body).into_response())
+}
+
+/// The asked-for accounts that exist, in display order; None when that's all of them, or none.
+fn some_of(accounts: &[models::Account], asked: &[Uuid]) -> Option<Vec<Uuid>> {
+    let ids: Vec<Uuid> = accounts.iter().map(|a| a.id).filter(|id| asked.contains(id)).collect();
+    (!ids.is_empty() && ids.len() < accounts.len()).then_some(ids)
+}
+
+/// Where the targets for these accounts are kept, whatever order they're listed in.
+fn rebalance_key(selected: Option<&[Uuid]>) -> String {
+    let mut ids: Vec<String> = selected.unwrap_or_default().iter().map(Uuid::to_string).collect();
+    ids.sort();
+    format!("rebalance:{}", if ids.is_empty() { "all".into() } else { ids.join(",") })
+}
+
+#[derive(Deserialize, serde::Serialize)]
+pub struct Target {
+    key: String,
+    percent: Option<f64>,
+    symbol: Option<String>,
+    price_cents: Option<i64>,
+}
+
+#[derive(Deserialize, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Pay {
+    Deposit,
+    Cash,
+    Sell,
+}
+
+#[derive(Deserialize, serde::Serialize)]
+pub struct Plan {
+    targets: Vec<Target>,
+    pay: Pay,
+    from: Option<Vec<String>>,
+    whole: bool,
+}
+
+#[derive(Deserialize)]
+pub struct RebalanceBody {
+    accounts: Vec<Uuid>,
+    plan: Plan,
+}
+
+/// POST /api/v1/rebalance: keeps the targets for some accounts together (none listed: all of them). No targets clears them.
+pub async fn save_rebalance(State(st): State<AppState>, ctx: Ctx, Json(b): Json<RebalanceBody>) -> Res {
+    let plan = b.plan;
+    let short = |s: &str| !s.trim().is_empty() && s.chars().count() <= 80;
+    let mut seen = HashSet::new();
+    let fine = plan.targets.len() <= 200
+        && plan.targets.iter().all(|t| {
+            short(&t.key) && seen.insert(&t.key) && t.percent.is_none_or(|p| (0.0..=100.0).contains(&p)) && t.symbol.as_deref().is_none_or(short) && t.price_cents.is_none_or(|c| c > 0)
+        })
+        && plan.from.as_ref().is_none_or(|f| f.len() <= 500 && f.iter().all(|k| short(k)));
+    if !fine {
+        return Ok(ctx.redirect_alert("/investments", "Each target needs a percentage from 0 to 100"));
+    }
+    if plan.targets.iter().filter_map(|t| t.percent).sum::<f64>() > 100.0001 {
+        return Ok(ctx.redirect_alert("/investments", "Targets can't add up to more than 100%"));
+    }
+    let mut conn = st.db.acquire().await?;
+    let accounts = report::accounts(&mut conn, &models::INVESTMENT_TYPES).await?;
+    let selected = some_of(&accounts, &b.accounts);
+    if selected.is_none() && !b.accounts.is_empty() && !accounts.iter().all(|a| b.accounts.contains(&a.id)) {
+        return Ok(ctx.redirect_alert("/investments", "Those accounts no longer exist. Reload and try again"));
+    }
+    let key = rebalance_key(selected.as_deref());
+    if plan.targets.is_empty() {
+        sqlx::query("DELETE FROM app_settings WHERE key = $1").bind(&key).execute(&mut *conn).await?;
+        return Ok(ctx.redirect_notice("/investments", "Targets cleared"));
+    }
+    settings::set(&mut conn, &key, &json!(plan)).await?;
+    Ok(ctx.redirect_notice("/investments", "Targets saved"))
 }
 
 fn group_clone(g: &report::Group) -> report::Group {

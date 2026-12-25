@@ -775,10 +775,49 @@ async fn investments_report_value_gain_and_holdings(db: PgPool) {
 
     let one = v["accounts"][0]["id"].as_str().unwrap().to_string();
     let only = a.get_api(&format!("/api/v1/investments?p=ALL&account={one}")).await;
-    assert_eq!(only["selected"], one.as_str());
+    assert_eq!(only["selected"], json!([one]));
     assert_eq!(only["perf"]["end_value_cents"], v["accounts"][0]["value_cents"]);
     assert_eq!(only["accounts"].as_array().unwrap().len(), v["accounts"].as_array().unwrap().len(), "the account list stays whole");
     assert_eq!(a.get_api("/api/v1/hsa").await["empty"], true, "the fake bank has no HSA");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn investments_can_cover_some_accounts_and_keep_targets_for_them(db: PgPool) {
+    let a = signed_in_with_bank(db).await;
+    // A third account, so two of them are only some.
+    sqlx::query("INSERT INTO accounts (source_account_id, institution, source_name, account_type, is_manual) VALUES ('m-1', 'Mine', 'Old plan', 'retirement', true)").execute(&a.state.db).await.unwrap();
+    let v = a.get_api("/api/v1/investments?p=ALL").await;
+    let ids: Vec<String> = v["accounts"].as_array().unwrap().iter().map(|x| x["id"].as_str().unwrap().to_string()).collect();
+    assert!(ids.len() >= 3, "{ids:?}");
+    assert_eq!((&v["selected"], &v["rebalance"]), (&Value::Null, &Value::Null));
+    let mut alone = 0;
+    for id in &ids[..2] {
+        alone += a.get_api(&format!("/api/v1/investments?p=ALL&account={id}")).await["holdings"].as_array().unwrap().iter().map(|h| h["value_cents"].as_i64().unwrap()).sum::<i64>();
+    }
+    let two = format!("/api/v1/investments?p=ALL&account={},{}", ids[1], ids[0]);
+    let both = a.get_api(&two).await;
+    assert_eq!(both["selected"], json!([ids[0], ids[1]]));
+    assert_eq!(both["holdings"].as_array().unwrap().iter().map(|h| h["value_cents"].as_i64().unwrap()).sum::<i64>(), alone);
+    assert_eq!(a.get_api(&format!("/api/v1/investments?account={}", ids.join(","))).await["selected"], Value::Null, "every account is all of them");
+
+    let plan = |targets: Value| json!({ "targets": targets, "pay": "deposit", "from": null, "whole": false });
+    let vti = || plan(json!([{ "key": "VTI", "percent": 12.5 }]));
+    let r = a.post_json("/api/v1/rebalance", json!({ "accounts": [ids[0], ids[1]], "plan": vti() }), None).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(a.get_api(&two).await["rebalance"]["targets"][0]["percent"], 12.5, "whatever order they're listed in");
+    assert_eq!(a.get_api("/api/v1/investments").await["rebalance"], Value::Null, "all of them together have their own");
+    for (accounts, wrong) in [
+        (json!([]), plan(json!([{ "key": "A", "percent": 60 }, { "key": "B", "percent": 41 }]))),
+        (json!([]), plan(json!([{ "key": "A", "percent": -1 }]))),
+        (json!([]), plan(json!([{ "key": "A", "percent": 1 }, { "key": "A", "percent": 1 }]))),
+        (json!([Uuid::nil()]), vti()),
+    ] {
+        let r = a.post_json("/api/v1/rebalance", json!({ "accounts": accounts, "plan": wrong }), None).await;
+        assert!(r.status.is_client_error(), "{wrong}: {} {}", r.status, r.body);
+    }
+    assert_eq!(a.get_api("/api/v1/investments").await["rebalance"], Value::Null, "nothing wrong was kept");
+    a.post_json("/api/v1/rebalance", json!({ "accounts": [ids[0], ids[1]], "plan": plan(json!([])) }), None).await;
+    assert_eq!(a.get_api(&two).await["rebalance"], Value::Null, "no targets clears them");
 }
 
 #[sqlx::test(migrations = "./migrations")]

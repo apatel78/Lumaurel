@@ -4,7 +4,7 @@ import { dateRange } from "../format"
 import { categoryLabel } from "./CategoryMark"
 
 /** A button that opens a list of choices. `on`: it's leaving something out, which shows on the button. `clear` puts it back to showing everything. */
-function FilterMenu({ label, text, disabled, clear, on = !!clear, children }: { label: string; text: string; disabled?: boolean; clear?: () => void; on?: boolean; children: ReactNode }) {
+export function FilterMenu({ label, text, disabled, clear, on = !!clear, children }: { label: string; text: string; disabled?: boolean; clear?: () => void; on?: boolean; children: ReactNode }) {
   const [open, setOpen] = useState(false)
   const box = useRef<HTMLDivElement>(null)
   const pop = useRef<HTMLDivElement>(null)
@@ -61,7 +61,7 @@ function FilterMenu({ label, text, disabled, clear, on = !!clear, children }: { 
   )
 }
 
-function Check({ on, onChange, children }: { on: boolean; onChange: (on: boolean) => void; children: ReactNode }) {
+export function Check({ on, onChange, children }: { on: boolean; onChange: (on: boolean) => void; children: ReactNode }) {
   return (
     <label>
       <input type="checkbox" checked={on} onChange={(e) => onChange(e.target.checked)} />
