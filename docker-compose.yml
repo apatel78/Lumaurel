@@ -20,7 +20,7 @@ services:
       DAILY_SYNC: "1"
     ports: ["127.0.0.1:${APP_PORT:-3000}:3000"]   # this computer only
     volumes: ["settings:/data"]
-    restart: unless-stopped
+    restart: "no"
   db:
     image: postgres:17
     environment:
@@ -33,7 +33,7 @@ services:
       test: ["CMD", "pg_isready", "-U", "lumaurel"]
       interval: 5s
       retries: 10
-    restart: unless-stopped
+    restart: "no"
 volumes:
   pgdata:
   settings:
