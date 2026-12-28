@@ -108,6 +108,7 @@ describe("money helpers", () => {
     expect(text).toContain("changes 3 transactions")
     expect(text).toContain("Netflix · −$15.49 → Dining")
     expect(text).toContain("and 2 more")
+    expect(previewText(1, [{ date: "2026-01-02", title: "Netflix", amount_cents: -1549, category: "Dining", also: ["Travel", "Health"] }])).toContain("→ Dining, also in Travel, Health")
   })
 })
 
@@ -277,7 +278,7 @@ describe("reviewing and dates", () => {
     await act(async () => el.querySelector<HTMLButtonElement>(".review-name")!.click())
     await act(async () => el.querySelector<HTMLInputElement>(".review-list input")!.click())
     await act(async () => button("Save 1").click())
-    expect(save).toHaveBeenCalledWith(["b"], 9, false)
+    expect(save).toHaveBeenCalledWith(["b"], 9, false, [])
     await act(async () => button("Ignore 1").click())
     expect(ignore).toHaveBeenCalledWith(["b"], false)
   })

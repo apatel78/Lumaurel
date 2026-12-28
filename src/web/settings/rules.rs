@@ -9,6 +9,7 @@ use axum::response::IntoResponse;
 
 use crate::web::core::*;
 use crate::categorize::{classifier, engine};
+use crate::ledger::edits;
 use crate::state::AppState;
 use crate::util::pluralize;
 use crate::money;
@@ -22,6 +23,8 @@ pub struct RuleForm {
     r#match: Option<String>,
     pattern: Option<String>,
     set_category_id: Option<String>,
+    /// The other categories it files under, ids with commas between. Left out: the ones it had.
+    also: Option<String>,
     account_id: Option<String>,
     amount_min: Option<String>,
     amount_max: Option<String>,
@@ -101,21 +104,28 @@ async fn save_rule(st: &AppState, ctx: &Ctx, id: Option<i64>, form: RuleForm) ->
         Err(e) => return Ok(ctx.redirect_alert("/settings/rules", &e)),
     };
     let mut tx = st.db.begin().await?;
-    let cat_ok: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM categories WHERE id = $1)").bind(v.set_category_id).fetch_one(&mut *tx).await?;
-    if !cat_ok {
-        return Ok(ctx.redirect_alert("/settings/rules", "Pick a category"));
-    }
-    // Anything a re-sort would change anyway isn't this rule's doing.
-    classifier::classify_range(&mut tx, None, None).await?;
     let released = match id {
         Some(id) => classifier::rule(&mut tx, id).await?,
         None => None,
     };
+    let had = released.as_ref().map(|r| r.also.clone()).unwrap_or_default();
+    let cats = classifier::load_context(&mut tx).await?;
+    let Some(main) = cats.categories.get(&v.set_category_id) else { return Ok(ctx.redirect_alert("/settings/rules", "Pick a category")) };
+    let also = match &form.also {
+        Some(also) => edits::id_list(also),
+        None => had.iter().copied().filter(|id| cats.categories.get(id).is_some_and(|c| c.kind == main.kind)).collect(),
+    };
+    let also = match edits::check_also(&cats, main, &also, &had) {
+        Ok(also) => also,
+        Err(e) => return Ok(ctx.redirect_alert("/settings/rules", &e.to_string())),
+    };
+    // Anything a re-sort would change anyway isn't this rule's doing.
+    classifier::classify_range(&mut tx, None, None).await?;
     let q = match id {
         Some(_) => "UPDATE category_rules SET field = $2, match = $3, pattern = $4, set_category_id = $5, account_id = $6, amount_min_cents = $7,
-                     amount_max_cents = $8, priority = $9, enabled = $10 WHERE id = $1",
-        None => "INSERT INTO category_rules (field, match, pattern, set_category_id, account_id, amount_min_cents, amount_max_cents, priority, enabled)
-                 SELECT $2, $3, $4, $5, $6, $7, $8, $9, $10 WHERE $1::bigint IS NULL",
+                     amount_max_cents = $8, priority = $9, enabled = $10, also_category_ids = $11 WHERE id = $1",
+        None => "INSERT INTO category_rules (field, match, pattern, set_category_id, account_id, amount_min_cents, amount_max_cents, priority, enabled, also_category_ids)
+                 SELECT $2, $3, $4, $5, $6, $7, $8, $9, $10, $11 WHERE $1::bigint IS NULL",
     };
     let n = sqlx::query(q)
         .bind(id)
@@ -128,6 +138,7 @@ async fn save_rule(st: &AppState, ctx: &Ctx, id: Option<i64>, form: RuleForm) ->
         .bind(v.amount_max)
         .bind(v.priority)
         .bind(v.enabled)
+        .bind(&also)
         .execute(&mut *tx)
         .await?
         .rows_affected();
@@ -138,9 +149,10 @@ async fn save_rule(st: &AppState, ctx: &Ctx, id: Option<i64>, form: RuleForm) ->
     let changed = stats.changed;
     if form.preview.is_some() {
         // A few of the rows it would move, and where to.
-        type Change = (NaiveDate, String, i64, Option<String>);
+        type Change = (NaiveDate, String, i64, Option<String>, Vec<String>);
         let rows: Vec<Change> = sqlx::query_as(
-            "SELECT t.posted_date, coalesce(t.display_name, al.display_name, nullif(t.payee_raw, ''), t.description_raw), t.amount_cents, c.name
+            "SELECT t.posted_date, coalesce(t.display_name, al.display_name, nullif(t.payee_raw, ''), t.description_raw), t.amount_cents, c.name,
+                    ARRAY(SELECT x.name FROM unnest(t.also_category_ids) WITH ORDINALITY AS u(id, n) JOIN categories x ON x.id = u.id ORDER BY u.n)
              FROM transactions t LEFT JOIN payee_aliases al ON al.payee_normalized = t.payee_normalized
              LEFT JOIN categories c ON c.id = t.category_id
              WHERE t.id = ANY($1) ORDER BY t.posted_date DESC, t.id LIMIT 8",
@@ -149,7 +161,7 @@ async fn save_rule(st: &AppState, ctx: &Ctx, id: Option<i64>, form: RuleForm) ->
         .fetch_all(&mut *tx)
         .await?;
         tx.rollback().await?;
-        let changes: Vec<_> = rows.iter().map(|r| serde_json::json!({ "date": r.0, "title": r.1, "amount_cents": r.2, "category": r.3 })).collect();
+        let changes: Vec<_> = rows.iter().map(|r| serde_json::json!({ "date": r.0, "title": r.1, "amount_cents": r.2, "category": r.3, "also": r.4 })).collect();
         return Ok(axum::Json(serde_json::json!({ "ok": true, "message": changed.to_string(), "changes": changes })).into_response());
     }
     tx.commit().await?;

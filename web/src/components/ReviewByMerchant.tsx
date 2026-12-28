@@ -2,10 +2,11 @@ import { useState } from "react"
 import { useLoad } from "./load"
 import { api, type Category, type ReviewGroup } from "../api"
 import { dateRange, signed, txnDate } from "../format"
+import { AlsoPicker, fitting } from "./AlsoPicker"
 import { CategorySelect } from "./Transactions"
 
 interface Actions {
-  onSave: (ids: string[], category: number, always: boolean) => Promise<boolean>
+  onSave: (ids: string[], category: number, always: boolean, also: number[]) => Promise<boolean>
   /** Leave them without a category and stop asking; `always` covers the merchant's new ones too. */
   onIgnore: (ids: string[], always: boolean) => Promise<boolean>
   /** Set when these are the ignored ones: asks about them again. */
@@ -17,6 +18,8 @@ interface Actions {
 /** One merchant's uncategorized transactions: pick a category for all of them, or untick the ones that don't belong. Nothing is saved until you press Save. */
 function Group({ g, cats, onSave, onIgnore, onRestore, onNewOnes }: { g: ReviewGroup; cats: Category[] } & Actions) {
   const [cat, setCat] = useState<number | null>(g.suggestion?.category_id ?? null)
+  const [also, setAlso] = useState<number[]>([])
+  const main = cats.find((c) => c.id === cat)
   const [always, setAlways] = useState(false)
   const [open, setOpen] = useState(false)
   const [skip, setSkip] = useState<Set<string>>(new Set())
@@ -61,7 +64,7 @@ function Group({ g, cats, onSave, onIgnore, onRestore, onNewOnes }: { g: ReviewG
           </div>
         ) : (
         <div className="review-pick">
-          <CategorySelect cats={cats} value={cat} label={`Category for ${g.name}`} onChange={setCat} />
+          <CategorySelect cats={cats} value={cat} label={`Category for ${g.name}`} onChange={(c) => (setCat(c), setAlso(fitting(also, c, cats)))} />
           {g.payee && (
             <label className="check" title={all ? "Save makes an Autocategorize rule for this merchant; Ignore stops asking about it" : "This covers the whole merchant, so none can be left out"}>
               <input type="checkbox" checked={always && all} disabled={!all} onChange={(e) => setAlways(e.target.checked)} /> Also new ones
@@ -71,7 +74,7 @@ function Group({ g, cats, onSave, onIgnore, onRestore, onNewOnes }: { g: ReviewG
             type="button"
             className="btn-accent"
             disabled={cat == null || !ids.length || saving}
-            onClick={() => busy(onSave(ids, cat!, always && all))}
+            onClick={() => busy(onSave(ids, cat!, always && all, also))}
           >
             {all ? "Save" : `Save ${ids.length}`}
           </button>
@@ -81,6 +84,7 @@ function Group({ g, cats, onSave, onIgnore, onRestore, onNewOnes }: { g: ReviewG
         </div>
         )}
       </div>
+      {main && !onRestore && <AlsoPicker main={main} also={also} categories={cats} onChange={setAlso} />}
       {open && (
         <ul className="review-list">
           {g.rows.map((r) => (

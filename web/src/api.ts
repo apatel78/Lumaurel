@@ -47,6 +47,7 @@ export interface Txn {
   /** Other categories you filed it under too; its money counts only in category_id. */
   also_category_ids?: number[]
   /** The rule that files this merchant under this category, if there is one. */
+  /** The merchant's rule, if it files exactly like this one: the same main category and the same others. */
   merchant_rule?: number | null
   needs_review: boolean
   split_count: number
@@ -280,6 +281,8 @@ export interface RuleChange {
   title: string
   amount_cents: Cents
   category: string | null
+  /** The other categories it would be in. */
+  also?: string[]
 }
 
 /** Left out: not changed (when saving an existing trip). */
@@ -363,6 +366,8 @@ export interface Rule {
   enabled: boolean
   match_count: number
   category_id: number
+  /** Filed under these too; the money counts in category_id. */
+  also_category_ids: number[]
   account_id: string | null
   account_name: string | null
 }
@@ -667,9 +672,10 @@ export const api = {
     ),
   // keepalive: a note is also saved as its panel closes, maybe on the way to another page.
   setNote: (id: string, note: string) => post<Msg>(`/transactions/${id}/note`, pairs({ note }), true),
-  /** always: true also saves a rule per merchant for new ones, false leaves the merchant's others alone; left out, it's remembered as usual. */
-  bulkCategory: (ids: string[], categoryId: number, always?: boolean) =>
-    undoable(post<Msg>("/transactions/bulk_category", pairs({ ids, category_id: categoryId, always: always ? "1" : undefined })), api.bulkUndo),
+  /** always: true also saves a rule per merchant for new ones, false leaves the merchant's others alone; left out, it's remembered as usual.
+   *  also: the other categories they go under; left out, each keeps its own. */
+  bulkCategory: (ids: string[], categoryId: number, always?: boolean, also?: number[]) =>
+    undoable(post<Msg>("/transactions/bulk_category", pairs({ ids, category_id: categoryId, always: always ? "1" : undefined, also: also?.join(",") })), api.bulkUndo),
   review: (ignored = false) => get<{ groups: ReviewGroup[] }>(`/api/v1/review${ignored ? "?ignored=1" : ""}`),
   ignoreReview: (ids: string[], always: boolean) => undoable(post<Msg>("/api/v1/review/ignore", pairs({ ids, always: always ? "1" : undefined })), api.undoIgnore),
   undoIgnore: (id?: string): Promise<Msg> => post<Msg>("/api/v1/review/undo", pairs({ undo_id: id })),

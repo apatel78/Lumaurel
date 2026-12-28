@@ -124,10 +124,10 @@ pub async fn bulk_category(State(st): State<AppState>, ctx: Ctx, Form(pairs): Fo
         edits::clear_category(&mut tx, &ids).await
     } else {
         match choice.parse::<i64>() {
-            Ok(cat) => match edits::set_category(&mut tx, &ids, cat, Reach::Once).await {
-                Ok(_) if always => edits::save_rules(&mut tx, &ids, cat).await.map(|_| ()).map_err(Into::into),
-                other => other.map(|_| ()),
-            },
+            Ok(cat) => {
+                let also = first_value(&pairs, "also").map(|v| edits::id_list(&v));
+                edits::set_categories(&mut tx, &ids, cat, also.as_deref(), always).await
+            }
             Err(_) => return Ok(error_reply(&ctx, "Pick a category")),
         }
     };

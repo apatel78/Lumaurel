@@ -942,6 +942,7 @@ tr.is-pending td.num { font-style: italic; opacity: 0.8; }
 .review-name:hover .t { color: var(--accent); }
 .review-sum { font-weight: 600; white-space: nowrap; }
 .review-pick { display: flex; align-items: center; justify-content: flex-end; gap: 10px; flex: 0 0 510px; }
+.review > .also-in { justify-content: flex-end; margin-top: 8px; }
 .review-pick.ignored { flex: 0 0 auto; }
 .review-pick :is(.select, .btn-accent, .btn-outline) { height: 32px; }
 .review-pick .check input { margin: 0; }
@@ -960,6 +961,7 @@ tr.is-pending td.num { font-style: italic; opacity: 0.8; }
   .review-row { flex-wrap: wrap; }
   .review-pick { flex: 1 1 100%; flex-wrap: wrap; justify-content: flex-start; padding-left: 26px; }
   .review-pick .select { flex: 1 1 140px; min-width: 0; }
+  .review > .also-in { justify-content: flex-start; padding-left: 26px; }
   .review-list { margin-left: 0; }
 }
 @media (max-width: 900px) { .tx-head .select { max-width: 100%; } }
@@ -969,7 +971,6 @@ tr.is-pending td.num { font-style: italic; opacity: 0.8; }
 .tx-mini { min-width: 0; }
 .tx-mini .merchant, .trip-card h2, .trip-card, .legend .grow { overflow-wrap: anywhere; min-width: 0; }
 .tx-sums { display: flex; flex-wrap: wrap; gap: 6px 20px; padding: 0 20px 12px; font-size: 13px; color: var(--muted); }
-.tx-sums b { color: var(--text); font-weight: 600; }
 .tx-mini td.muted { white-space: nowrap; }
 
 :root[data-theme="light"] .kpi .rate { background: color-mix(in srgb, currentColor 8%, transparent); }

@@ -4,8 +4,7 @@ import { EditByHand } from "./AddTransaction"
 import { PendingTag } from "./Bits"
 import { txnDate, money, signed, looksLikeCardPayment } from "../format"
 import { SplitEditor } from "./SplitEditor"
-import { CategoryMark } from "./CategoryMark"
-import { listed, optionLabel, parentsOf, pickerOrder } from "../categories"
+import { AlsoNote, AlsoPicker } from "./AlsoPicker"
 import { PANEL_CHANGE } from "./Toast"
 import { CategorySelect } from "./Transactions"
 
@@ -122,6 +121,7 @@ export function TxnPanel({ t, categories, trips, onClose, run }: Props) {
   }, [])
 
   const picked = categories.find((c) => c.id === t.category_id)
+  const others = categories.filter((c) => t.also_category_ids?.includes(c.id)).map((c) => c.name)
   const changed = name.trim() !== t.title
   const renamed = t.display_name != null
   const aliased = t.alias != null
@@ -233,7 +233,7 @@ export function TxnPanel({ t, categories, trips, onClose, run }: Props) {
               {t.merchant && (
                 <label className="switch-row">
                   <span>
-                    <strong>Always use {picked ? picked.name : "this"}</strong>
+                    <strong>Always use {picked ? [picked.name, ...others].join(" + ") : "this"}</strong>
                     <span className="muted">
                       {t.merchant_rule != null ? `${merchant} is filed here by a rule` : `For every ${merchant}, past ones too`}
                     </span>
@@ -259,7 +259,7 @@ export function TxnPanel({ t, categories, trips, onClose, run }: Props) {
                 <button className="link-btn" onClick={() => setSplitting(true)}>
                   Split the amount
                 </button>
-                <a href={`#/rules?pattern=${encodeURIComponent(t.merchant || t.description)}`}>Make a rule</a>
+                <a href={`#/rules?${new URLSearchParams({ pattern: t.merchant || t.description, category: String(t.category_id ?? ""), also: (t.also_category_ids ?? []).join(",") })}`}>Make a rule</a>
               </div>
             </>
           )}
@@ -310,50 +310,15 @@ export function TxnPanel({ t, categories, trips, onClose, run }: Props) {
   )
 }
 
-/** The other categories it's filed under. Only you add these: rules pick the main category and nothing else. */
+/** The other categories it's filed under: the ones its rule adds, until you change them here. */
 function AlsoIn({ t, categories, run }: Pick<Props, "t" | "categories" | "run">) {
   const main = categories.find((c) => c.id === t.category_id)
   if (!main) return null
   const also = t.also_category_ids ?? []
-  const parents = parentsOf(main, categories)
-  // It counts in the ones its category is under already, so they aren't offered.
-  const rest = pickerOrder(categories).filter((c) => c.kind === main.kind && !c.archived && c.id !== main.id && !also.includes(c.id) && !main.parent_ids?.includes(c.id))
-  if (!also.length && !rest.length && !parents.length) return null
   return (
     <>
-      <div className="also-in">
-        {also.map((id) => {
-          const c = categories.find((x) => x.id === id)
-          return (
-            c && (
-              <span className="pill" key={id}>
-                <CategoryMark c={c} />
-                <span className="pill-name">{c.name}</span>
-                <button aria-label={`Remove ${c.name}`} onClick={() => run(api.setAlso(t.id, also.filter((x) => x !== id)))}>
-                  ✕
-                </button>
-              </span>
-            )
-          )
-        })}
-        {rest.length > 0 && (
-          <select className="also-add" aria-label="Add another category" value="" onChange={(e) => run(api.setAlso(t.id, [...also, Number(e.target.value)]))}>
-            <option value="" disabled>
-              + Also list in…
-            </option>
-            {rest.map((c) => (
-              <option key={c.id} value={c.id}>
-                {optionLabel(c, categories)}
-              </option>
-            ))}
-          </select>
-        )}
-      </div>
-      {(also.length > 0 || parents.length > 0) && (
-        <div className="hint">
-          The money counts in {listed([main, ...parents].map((c) => c.name))}{also.length > 0 && ". The others only list it"}
-        </div>
-      )}
+      <AlsoPicker main={main} also={also} categories={categories} onChange={(ids) => run(api.setAlso(t.id, ids))} />
+      <AlsoNote main={main} also={also} categories={categories} />
     </>
   )
 }
