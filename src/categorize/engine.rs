@@ -34,6 +34,8 @@ pub struct Rule {
     pub amount_min_cents: Option<i64>,
     pub amount_max_cents: Option<i64>,
     pub set_category_id: i64,
+    /// Filed under these too; the money counts in set_category_id only.
+    pub also: Vec<i64>,
     pub enabled: bool,
 }
 
@@ -48,6 +50,8 @@ pub struct Txn {
     pub payee_normalized: String,
     pub memo: Option<String>,
     pub category_id: Option<i64>,
+    /// The other categories it's filed under. Yours when it's locked, otherwise its rule's.
+    pub also: Vec<i64>,
     pub category_locked: bool,
     pub transfer_group_id: Option<Uuid>,
     pub has_splits: bool,
@@ -59,6 +63,7 @@ pub struct Txn {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Classification {
     pub category_id: Option<i64>,
+    pub also: Vec<i64>,
     pub kind: String,
     pub transfer_group_id: Option<Uuid>,
     pub via: &'static str,
@@ -117,6 +122,15 @@ impl Context {
     /// A category new transactions can be filed into: it exists and isn't archived.
     fn usable(&self, id: i64) -> bool {
         self.categories.get(&id).is_some_and(|c| !c.archived)
+    }
+
+    /// The other categories a rule files this one under: of the main one's kind. An archived one takes nothing new,
+    /// but what's already in it stays.
+    fn also(&self, rule_id: Option<i64>, t: &Txn) -> Vec<i64> {
+        let Some(r) = self.rules.iter().find(|r| Some(r.id) == rule_id) else { return vec![] };
+        let Some(main) = self.categories.get(&r.set_category_id) else { return vec![] };
+        let fits = |id: &i64| *id != main.id && self.categories.get(id).is_some_and(|c| c.kind == main.kind && (!c.archived || t.also.contains(id)));
+        r.also.iter().copied().filter(fits).collect()
     }
 }
 
@@ -359,6 +373,7 @@ pub fn classify_batch(txns: &[Txn], ctx: &Context, new_group_id: &mut dyn FnMut(
                 t.id,
                 Classification {
                     category_id: if kept(t) { t.category_id } else { transfer_cat },
+                    also: if kept(t) { t.also.clone() } else { vec![] },
                     kind: "transfer".into(),
                     transfer_group_id: Some(group),
                     via: if kept(t) { "locked" } else { "transfer" },
@@ -381,7 +396,7 @@ pub fn classify_batch(txns: &[Txn], ctx: &Context, new_group_id: &mut dyn FnMut(
             let group = if cat.is_some_and(|c| c.kind == "transfer") { t.transfer_group_id } else { None };
             // A hand-set row a rule agrees with still counts as one of its matches ("Always use this").
             let rule_id = ctx.rules.iter().find(|r| Some(r.set_category_id) == t.category_id && rule_matches(r, t, &ctx.regexes)).map(|r| r.id);
-            out.insert(t.id, Classification { category_id: t.category_id, kind, transfer_group_id: group, via: "locked", rule_id });
+            out.insert(t.id, Classification { category_id: t.category_id, also: t.also.clone(), kind, transfer_group_id: group, via: "locked", rule_id });
             continue;
         }
         let p = categorize(t, ctx);
@@ -390,6 +405,7 @@ pub fn classify_batch(txns: &[Txn], ctx: &Context, new_group_id: &mut dyn FnMut(
             t.id,
             Classification {
                 category_id: p.category_id,
+                also: ctx.also(p.rule_id, t),
                 kind: derive_kind(cat, t.amount_cents, &t.account_type, &t.description_raw),
                 transfer_group_id: None,
                 via: p.via,
@@ -445,6 +461,7 @@ mod tests {
             payee_normalized: super::super::payees::normalize(desc),
             memo: None,
             category_id: None,
+            also: vec![],
             category_locked: false,
             transfer_group_id: None,
             has_splits: false,
@@ -489,7 +506,7 @@ mod tests {
     fn your_rules_win_over_keywords_and_locked_categories_stay() {
         let rule = Rule {
             id: 9, priority: 100, field: "payee".into(), match_: "contains".into(), pattern: "STARBUCKS".into(), account_id: None,
-            amount_min_cents: None, amount_max_cents: None, set_category_id: 4, enabled: true,
+            amount_min_cents: None, amount_max_cents: None, set_category_id: 4, also: vec![], enabled: true,
         };
         let ctx = Context::new(cats(), vec![rule], HashMap::new(), HashMap::new());
         let coffee = txn(2, "credit_card", -650, 21, "STARBUCKS STORE 0421");
@@ -500,6 +517,29 @@ mod tests {
         assert_eq!(out[&coffee.id].category_id, Some(4));
         assert_eq!(out[&coffee.id].rule_id, Some(9));
         assert_eq!(out[&locked.id].category_id, Some(1));
+    }
+
+    #[test]
+    fn a_rules_other_categories_go_on_what_it_files_and_nothing_else() {
+        let mut cats = cats();
+        cats.insert(5, CategoryInfo { id: 5, key: None, kind: "expense".into(), archived: true });
+        let rule = Rule {
+            id: 9, priority: 100, field: "payee".into(), match_: "contains".into(), pattern: "STARBUCKS".into(), account_id: None,
+            amount_min_cents: None, amount_max_cents: None, set_category_id: 4, also: vec![1, 3, 4, 5], enabled: true,
+        };
+        let ctx = Context::new(cats, vec![rule], HashMap::new(), HashMap::new());
+        let new = txn(2, "credit_card", -650, 21, "STARBUCKS STORE 0421");
+        let mut before = txn(2, "credit_card", -650, 21, "STARBUCKS STORE 0421");
+        before.also = vec![5];
+        let mut yours = txn(2, "credit_card", -650, 22, "STARBUCKS STORE 0421");
+        (yours.category_id, yours.category_locked) = (Some(4), true);
+        let mut left = txn(2, "credit_card", -900, 22, "CORNER SHOP");
+        left.also = vec![1];
+        let out = classify_batch(&[new.clone(), before.clone(), yours.clone(), left.clone()], &ctx, &mut Uuid::new_v4);
+        assert_eq!(out[&new.id].also, [1], "not income, the main one again, or an archived one");
+        assert_eq!(out[&before.id].also, [1, 5], "what's already in an archived one stays");
+        assert!(out[&yours.id].also.is_empty(), "one you filed yourself is left alone");
+        assert!(out[&left.id].also.is_empty(), "no rule files it any more");
     }
 
     #[test]

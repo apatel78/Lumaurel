@@ -21,10 +21,11 @@ async fn load_rules(db: &mut PgConnection, only: Option<i64>) -> sqlx::Result<Ve
         amount_min_cents: Option<i64>,
         amount_max_cents: Option<i64>,
         set_category_id: i64,
+        also_category_ids: Vec<i64>,
         enabled: bool,
     }
     let rules: Vec<RuleRow> = sqlx::query_as(
-        "SELECT id, priority, field, match, pattern, account_id, amount_min_cents, amount_max_cents, set_category_id, enabled FROM category_rules WHERE $1::bigint IS NULL OR id = $1",
+        "SELECT id, priority, field, match, pattern, account_id, amount_min_cents, amount_max_cents, set_category_id, also_category_ids, enabled FROM category_rules WHERE $1::bigint IS NULL OR id = $1",
     )
     .bind(only)
     .fetch_all(&mut *db)
@@ -41,6 +42,7 @@ async fn load_rules(db: &mut PgConnection, only: Option<i64>) -> sqlx::Result<Ve
             amount_min_cents: r.amount_min_cents,
             amount_max_cents: r.amount_max_cents,
             set_category_id: r.set_category_id,
+            also: r.also_category_ids,
             enabled: r.enabled,
         })
         .collect())
@@ -124,6 +126,7 @@ async fn classify(db: &mut PgConnection, from: Option<NaiveDate>, to: Option<Nai
         payee_normalized: String,
         memo: Option<String>,
         category_id: Option<i64>,
+        also_category_ids: Vec<i64>,
         category_locked: bool,
         transfer_group_id: Option<Uuid>,
         kind: String,
@@ -132,7 +135,7 @@ async fn classify(db: &mut PgConnection, from: Option<NaiveDate>, to: Option<Nai
     }
     let rows: Vec<Row> = sqlx::query_as(
         "SELECT t.id, t.account_id, a.account_type, t.amount_cents, t.posted_date, t.description_raw, t.payee_normalized, t.memo,
-                t.category_id, t.category_locked, t.transfer_group_id, t.kind,
+                t.category_id, t.also_category_ids, t.category_locked, t.transfer_group_id, t.kind,
                 EXISTS (SELECT 1 FROM transaction_splits s WHERE s.transaction_id = t.id) AS has_splits,
                 -- Stored in this same database transaction: a sync or an import that is still running.
                 (t.created_at >= now() OR t.id = ANY($3)) AS fresh
@@ -157,6 +160,7 @@ async fn classify(db: &mut PgConnection, from: Option<NaiveDate>, to: Option<Nai
             payee_normalized: r.payee_normalized,
             memo: r.memo,
             category_id: r.category_id,
+            also: r.also_category_ids,
             category_locked: r.category_locked,
             transfer_group_id: r.transfer_group_id,
             has_splits: r.has_splits,
@@ -165,7 +169,7 @@ async fn classify(db: &mut PgConnection, from: Option<NaiveDate>, to: Option<Nai
         .collect();
     let result = engine::classify_batch(&txns, ctx, &mut Uuid::new_v4);
     let mut stats = Stats::default();
-    let (mut ids, mut cats, mut ks, mut groups) = (vec![], vec![], vec![], vec![]);
+    let (mut ids, mut cats, mut alsos, mut ks, mut groups) = (vec![], vec![], vec![], vec![], vec![]);
     for txn in &txns {
         let Some(c) = result.get(&txn.id) else { continue };
         if let Some(rid) = c.rule_id {
@@ -174,9 +178,11 @@ async fn classify(db: &mut PgConnection, from: Option<NaiveDate>, to: Option<Nai
         if edited.is_some_and(|ids| !ids.contains(&txn.id)) && c.transfer_group_id == txn.transfer_group_id {
             continue;
         }
-        if c.category_id != txn.category_id || Some(&c.kind) != kinds.get(&txn.id) || c.transfer_group_id != txn.transfer_group_id {
+        if c.category_id != txn.category_id || c.also != txn.also || Some(&c.kind) != kinds.get(&txn.id) || c.transfer_group_id != txn.transfer_group_id {
             ids.push(txn.id);
             cats.push(c.category_id);
+            // As text: unnest would flatten a list of lists.
+            alsos.push(format!("{{{}}}", c.also.iter().map(i64::to_string).collect::<Vec<_>>().join(",")));
             ks.push(c.kind.clone());
             groups.push(c.transfer_group_id);
         }
@@ -186,13 +192,14 @@ async fn classify(db: &mut PgConnection, from: Option<NaiveDate>, to: Option<Nai
     for chunk in (0..ids.len()).collect::<Vec<_>>().chunks(1000) {
         let (a, b) = (chunk[0], chunk[chunk.len() - 1] + 1);
         sqlx::query(
-            "UPDATE transactions t SET category_id = v.cat, kind = v.kind, transfer_group_id = v.grp, updated_at = now()
-             FROM UNNEST($1::uuid[], $2::bigint[], $3::text[], $4::uuid[]) AS v(id, cat, kind, grp) WHERE t.id = v.id",
+            "UPDATE transactions t SET category_id = v.cat, also_category_ids = v.also::bigint[], kind = v.kind, transfer_group_id = v.grp, updated_at = now()
+             FROM UNNEST($1::uuid[], $2::bigint[], $3::text[], $4::uuid[], $5::text[]) AS v(id, cat, kind, grp, also) WHERE t.id = v.id",
         )
         .bind(&ids[a..b])
         .bind(&cats[a..b])
         .bind(&ks[a..b])
         .bind(&groups[a..b])
+        .bind(&alsos[a..b])
         .execute(&mut *db)
         .await?;
     }
