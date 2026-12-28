@@ -706,3 +706,141 @@ async fn the_same_transactions_under_another_bank_name_are_suggested(db: PgPool)
     let s = dedupe::suggestions(&mut conn).await.unwrap();
     assert_eq!((s.len(), s[0].2), (1, "Nearly all their recent transactions are the same"));
 }
+
+// ---- The same account under a new id (a bank linked again at SimpleFIN) -----------
+
+async fn payees(db: &PgPool) {
+    sqlx::query("UPDATE transactions SET payee_normalized = upper(description_raw) WHERE payee_normalized = ''").execute(db).await.unwrap();
+}
+
+async fn link(db: &PgPool) -> u64 {
+    let mut conn = db.acquire().await.unwrap();
+    dedupe::link(&mut conn).await.unwrap()
+}
+
+/// A card through SimpleFIN with Plaid's hidden copy, then SimpleFIN sends it under a new id: (the one you had, Plaid's, the new one).
+async fn relinked_card(db: &PgPool) -> (Uuid, Uuid, Uuid) {
+    let (sf, pl) = (connection(db, "simplefin").await, connection(db, "plaid").await);
+    let old = account(db, sf, "Sapphire (6101)", "credit_card").await;
+    let plaid = account(db, pl, "Ultimate Rewards (6101)", "credit_card").await;
+    let new = account(db, sf, "Sapphire (6101)", "credit_card").await;
+    sqlx::query("UPDATE accounts SET display_name = 'My Sapphire', created_at = now() - interval '9 days', last_seen_at = now() - interval '6 days' WHERE id = $1").bind(old).execute(db).await.unwrap();
+    sqlx::query("UPDATE accounts SET duplicate_of = $2, hidden = true, created_at = now() - interval '7 days' WHERE id = $1").bind(plaid).bind(old).execute(db).await.unwrap();
+    sqlx::query("UPDATE accounts SET created_at = now() - interval '4 days', source_account_id = 'ACT-new' WHERE id = $1").bind(new).execute(db).await.unwrap();
+    // Before the change; and one pending then that posted since, and one the bank dropped.
+    txn(db, old, "simplefin", day(-9), -4_196, "SUPRA SUSHI", false).await;
+    txn(db, old, "simplefin", day(-7), -3_000, "OSTERIA ROMA", true).await;
+    txn(db, old, "simplefin", day(-7), -8_800, "GONE HOTEL", true).await;
+    // Under the new id: both of those, then a posted and a pending charge since.
+    txn(db, new, "simplefin", day(-9), -4_196, "SUPRA SUSHI", false).await;
+    txn(db, new, "simplefin", day(-6), -3_600, "OSTERIA ROMA", false).await;
+    txn(db, new, "simplefin", day(-3), -2_882, "SPEEDWAY 1", false).await;
+    txn(db, new, "simplefin", day(-1), -1_560, "POUR BROS", true).await;
+    // Plaid has them all, and older history.
+    for (d, amt, desc, pending) in
+        [(-9, -4_196, "SUPRA SUSHI", false), (-6, -3_600, "OSTERIA ROMA", false), (-3, -2_882, "Speedway", false), (-1, -1_560, "POUR BROS", true), (-90, -500, "OLD CAFE", false)]
+    {
+        txn(db, plaid, "plaid", day(d), amt, desc, pending).await;
+    }
+    payees(db).await;
+    balance(db, old, "simplefin", day(-6), -44_000).await;
+    balance(db, new, "simplefin", day(0), -80_000).await;
+    (old, plaid, new)
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_card_sent_under_a_new_id_carries_on_and_counts_once(db: PgPool) {
+    let (old, plaid, new) = relinked_card(&db).await;
+    merge(&db).await;
+    assert_eq!(counted(&db).await.iter().filter(|t| t.1 == -1_560).count(), 2, "the pending charge shows twice before");
+    // What you set, on the first card's rows, on Plaid's copy of the pending charge and on the new card.
+    sqlx::query("UPDATE transactions SET note = 'mine' WHERE account_id = $1 AND amount_cents IN (-4196, -3000)").bind(old).execute(&db).await.unwrap();
+    sqlx::query("UPDATE transactions SET note = 'fuel' WHERE account_id = $1 AND amount_cents = -2882").bind(new).execute(&db).await.unwrap();
+    sqlx::query("UPDATE transactions SET note = 'beers' WHERE account_id = $1 AND amount_cents = -1560").bind(old).execute(&db).await.unwrap();
+    sqlx::query("INSERT INTO category_rules (pattern, set_category_id, account_id) VALUES ('X', (SELECT min(id) FROM categories), $1)").bind(new).execute(&db).await.unwrap();
+
+    link(&db).await;
+    link(&db).await; // safe to repeat
+    let shown: Vec<(Uuid, Option<String>, String, bool)> =
+        sqlx::query_as("SELECT id, display_name, source_account_id, last_seen_at > now() - interval '1 day' FROM accounts WHERE NOT hidden").fetch_all(&db).await.unwrap();
+    assert_eq!(shown, vec![(old, Some("My Sapphire".into()), "ACT-new".into(), true)], "one card: the one you had");
+    assert_eq!(counted(&db).await.iter().map(|t| t.1).collect::<Vec<_>>(), [-500, -4_196, -3_600, -2_882, -1_560], "each charge once");
+    let notes: Vec<(i64, String)> = sqlx::query_as("SELECT amount_cents, note FROM transactions WHERE account_id = $1 AND note IS NOT NULL ORDER BY 1").bind(old).fetch_all(&db).await.unwrap();
+    assert_eq!(notes, [(-4_196, "mine".into()), (-3_600, "mine".into()), (-2_882, "fuel".into()), (-1_560, "beers".into())]);
+    assert_eq!(latest_balance(&db, old).await, -80_000);
+    let dup: Option<Uuid> = sqlx::query_scalar("SELECT duplicate_of FROM accounts WHERE id = $1").bind(plaid).fetch_one(&db).await.unwrap();
+    assert_eq!(dup, Some(old), "Plaid's copy stays linked");
+    let rule: Option<Uuid> = sqlx::query_scalar("SELECT account_id FROM category_rules WHERE pattern = 'X'").fetch_one(&db).await.unwrap();
+    assert_eq!(rule, Some(old));
+    let archived: i64 = sqlx::query_scalar("SELECT count(*) FROM archived_transactions WHERE reason = 'voided_by_provider' AND row_data->>'description_raw' = 'GONE HOTEL'").fetch_one(&db).await.unwrap();
+    assert_eq!(archived, 1, "the dropped pending charge is kept in the archive");
+
+    // The next sync, with the pending charge posted: still one of each.
+    let posted: Vec<(String, NaiveDate, i64, String, bool)> =
+        sqlx::query_as("SELECT source_txn_id, posted_date, amount_cents, description_raw, pending FROM transactions WHERE account_id = $1 AND merged_from IS NULL").bind(old).fetch_all(&db).await.unwrap();
+    let mut next: Vec<_> = posted.iter().filter(|t| !t.4).map(|t| bank_txn(&t.0, t.1, t.2, &t.3, false)).collect();
+    next.push(bank_txn("posted", day(0), -1_560, "POUR BROS", false));
+    ingest(&db, old, &next, true).await;
+    link(&db).await;
+    let rows = counted(&db).await;
+    assert_eq!(rows.iter().map(|t| t.1).collect::<Vec<_>>(), [-500, -4_196, -3_600, -2_882, -1_560], "{rows:?}");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_brokerage_under_a_new_id_keeps_its_history_and_holdings_current(db: PgPool) {
+    let sf = connection(&db, "simplefin").await;
+    let (old, new) = (account(&db, sf, "Individual (6102)", "brokerage").await, account(&db, sf, "Individual (6102)", "brokerage").await);
+    sqlx::query("UPDATE accounts SET created_at = now() - interval '9 days', last_seen_at = now() - interval '6 days' WHERE id = $1").bind(old).execute(&db).await.unwrap();
+    for (a, d, shares) in [(old, -6, 1), (new, 0, 2)] {
+        ingest_holdings(&db, a, day(d), &[holding(Some("AAA"), "Fund A", shares, shares * 10_000, None)], "simplefin").await;
+        balance(&db, a, "simplefin", day(d), shares * 10_000).await;
+    }
+    sqlx::query("INSERT INTO app_settings (key, value) VALUES ('rebalance:' || $1, '{\"targets\": []}')").bind(new.to_string()).execute(&db).await.unwrap();
+    link(&db).await;
+    let held: Vec<(Uuid, NaiveDate)> = sqlx::query_as("SELECT account_id, as_of_date FROM holding_snapshots ORDER BY 2").fetch_all(&db).await.unwrap();
+    assert_eq!(held, [(old, day(-6)), (old, day(0))]);
+    assert_eq!(latest_balance(&db, old).await, 20_000);
+    let moved: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM app_settings WHERE key = 'rebalance:' || $1)").bind(old.to_string()).fetch_one(&db).await.unwrap();
+    assert!(moved, "saved targets follow");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn two_equal_purchases_and_accounts_that_arrive_together_stay_apart(db: PgPool) {
+    let sf = connection(&db, "simplefin").await;
+    // Both came in the first sync; only one came in the next.
+    let (a, b) = (account(&db, sf, "Savings", "savings").await, account(&db, sf, "Savings", "savings").await);
+    sqlx::query("UPDATE accounts SET last_seen_at = now() - interval '35 seconds'").execute(&db).await.unwrap();
+    sqlx::query("UPDATE accounts SET last_seen_at = now() + interval '1 day' WHERE id = $1").bind(b).execute(&db).await.unwrap();
+    link(&db).await;
+    let n: i64 = sqlx::query_scalar("SELECT count(*) FROM accounts WHERE id IN ($1, $2)").bind(a).bind(b).fetch_one(&db).await.unwrap();
+    assert_eq!(n, 2);
+    // Two coffees at one price, one of them before the change; and another shop at that price.
+    let old = account(&db, sf, "Card (6103)", "credit_card").await;
+    sqlx::query("UPDATE accounts SET created_at = now() - interval '9 days', last_seen_at = now() - interval '6 days' WHERE id = $1").bind(old).execute(&db).await.unwrap();
+    let new = account(&db, sf, "Card (6103)", "credit_card").await;
+    txn(&db, old, "simplefin", day(-7), -500, "BLUE CAFE", false).await;
+    for (d, who) in [(-7, "BLUE CAFE"), (-5, "BLUE CAFE"), (-6, "BOOK SHOP")] {
+        txn(&db, new, "simplefin", day(d), -500, who, false).await;
+    }
+    payees(&db).await;
+    link(&db).await;
+    assert_eq!(counted(&db).await.len(), 3);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn one_bank_linked_twice_in_simplefin_counts_once(db: PgPool) {
+    let sf = connection(&db, "simplefin").await;
+    let (a, b) = (account(&db, sf, "Card (6104)", "credit_card").await, account(&db, sf, "Card (6104)", "credit_card").await);
+    let other = account(&db, sf, "Card (6105)", "credit_card").await;
+    for (id, login) in [(a, "MBR-1"), (b, "MBR-2"), (other, "MBR-2")] {
+        sqlx::query("UPDATE accounts SET source_conn_id = $2 WHERE id = $1").bind(id).bind(login).execute(&db).await.unwrap();
+        balance(&db, id, "simplefin", day(0), -30_000).await;
+    }
+    for id in [a, b] {
+        txn(&db, id, "simplefin", day(-1), -1_560, "POUR BROS", true).await;
+    }
+    assert_eq!(link(&db).await, 1);
+    assert_eq!(counted(&db).await.len(), 1);
+    let shown: i64 = sqlx::query_scalar("SELECT count(*) FROM accounts WHERE NOT hidden").fetch_one(&db).await.unwrap();
+    assert_eq!(shown, 2);
+}

@@ -54,7 +54,7 @@ fn near_amounts(a: i64, b: i64) -> bool {
 }
 
 /// Merchant names as two feeds write them: the same, or one the start of the other ("BLUE BOTTLE", "BLUE BOTTLE COFFEE").
-fn same_merchant(a: &str, b: &str) -> bool {
+pub(super) fn same_merchant(a: &str, b: &str) -> bool {
     let key = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<String>();
     let (a, b) = (key(a), key(b));
     let (short, long) = if a.len() <= b.len() { (&a, &b) } else { (&b, &a) };

@@ -44,6 +44,8 @@ use crate::models::{group_of, settings};
 pub struct Candidate {
     pub id: Uuid,
     pub connection_id: Option<Uuid>,
+    /// The bank login it came through, when one connection (SimpleFIN) has several.
+    pub login: Option<String>,
     pub is_manual: bool,
     pub institution: String,
     pub source_name: String,
@@ -204,7 +206,7 @@ pub fn same_institution(a: &str, b: &str) -> bool {
 
 /// Whether the two kinds of account could be one account typed differently by two
 /// providers (an HSA's investments shown as "brokerage", say).
-fn compatible(a: &str, b: &str) -> bool {
+pub(super) fn compatible(a: &str, b: &str) -> bool {
     let (a, b) = (group_of(a), group_of(b));
     a == b || a == "other" || b == "other" || matches!((a, b), ("hsa", "investments" | "cash") | ("investments" | "cash", "hsa"))
 }
@@ -265,7 +267,9 @@ fn balances_disagree(a: &Candidate, b: &Candidate) -> bool {
 /// How strongly two accounts look like one real account, if at all (see the module comment).
 pub fn evidence(a: &Candidate, b: &Candidate) -> Option<Evidence> {
     let different_source = (a.is_manual != b.is_manual) || (!a.is_manual && a.connection_id != b.connection_id);
-    if a.id == b.id || !different_source || !same_institution(&a.institution, &b.institution) {
+    // The same bank linked twice in one SimpleFIN sends its accounts twice.
+    let two_logins = !different_source && !a.is_manual && a.login.is_some() && b.login.is_some() && a.login != b.login;
+    if a.id == b.id || !(different_source || two_logins) || !same_institution(&a.institution, &b.institution) {
         return None;
     }
     let digits_match = match (last4(&a.source_name, a.mask.as_deref()), last4(&b.source_name, b.mask.as_deref())) {
@@ -285,6 +289,11 @@ pub fn evidence(a: &Candidate, b: &Candidate) -> Option<Evidence> {
         return None;
     }
     let (shared, of) = shared_transactions(&a.recent, &b.recent);
+    if two_logins {
+        // One source, so surer signs are needed: the same digits, and the same activity or balance.
+        let alike = (shared >= 3 && shared * 2 >= of) || balances_agree(a, b);
+        return (digits_match && compatible(&a.account_type, &b.account_type) && alike).then_some(Evidence::Strong);
+    }
     if digits_match || overlap.is_some_and(|o| o >= 0.6) || (shared >= 3 && shared * 2 >= of) {
         return Some(Evidence::Strong);
     }
@@ -417,16 +426,18 @@ pub fn find(candidates: &[Candidate]) -> Vec<(Uuid, Uuid)> {
             ev[j][i] = e;
         }
     }
-    // The sources each account already stands for. One source never sends the same account
-    // twice, so an account can't absorb a second copy from a source it already has.
+    // The copies each account already stands for. One source rarely sends the same account twice, so an account only
+    // absorbs a second copy from a source it already has when those two copies match each other (two logins at one bank).
     // Manual accounts count as one source: two of them are two accounts you added.
-    let mut sources: Vec<Vec<(bool, Option<Uuid>)>> = candidates.iter().map(|c| vec![(c.is_manual, c.connection_id.filter(|_| !c.is_manual))]).collect();
+    let source = |i: usize| (candidates[i].is_manual, candidates[i].connection_id.filter(|_| !candidates[i].is_manual));
+    let clash = |a: &[usize], b: &[usize]| a.iter().any(|&x| b.iter().any(|&y| source(x) == source(y) && ev[x][y].is_none()));
+    let mut copies: Vec<Vec<usize>> = (0..n).map(|i| vec![i]).collect();
     let mut gone = vec![false; n];
     let mut out = vec![];
     loop {
         let best = |i: usize| -> Option<usize> {
             let ms: Vec<(usize, Evidence)> = (0..n)
-                .filter(|&j| !gone[j] && !sources[j].iter().any(|s| sources[i].contains(s)))
+                .filter(|&j| !gone[j] && j != i && !clash(&copies[i], &copies[j]))
                 .filter_map(|j| ev[i][j].map(|e| (j, e)))
                 .collect();
             let top = ms.iter().map(|m| m.1).max()?;
@@ -457,8 +468,8 @@ pub fn find(candidates: &[Candidate]) -> Vec<(Uuid, Uuid)> {
             let (a, b) = (&candidates[i], &candidates[j]);
             let (dup, kept) = if keep_first(a, b) { (j, i) } else { (i, j) };
             out.push((candidates[dup].id, candidates[kept].id));
-            let moved = std::mem::take(&mut sources[dup]);
-            sources[kept].extend(moved);
+            let moved = std::mem::take(&mut copies[dup]);
+            copies[kept].extend(moved);
             gone[dup] = true;
             linked = true;
         }
@@ -468,7 +479,7 @@ pub fn find(candidates: &[Candidate]) -> Vec<(Uuid, Uuid)> {
         // No clear pairs left. The same account from three or more sources ties with itself
         // (each copy matches the others equally); when every copy matches every other one by
         // name or better and they're all from different sources, they're one account.
-        let ok = |x: usize, y: usize| ev[x][y].is_some_and(|e| e >= Evidence::Name) && !sources[x].iter().any(|s| sources[y].contains(s));
+        let ok = |x: usize, y: usize| ev[x][y].is_some_and(|e| e >= Evidence::Name) && !clash(&copies[x], &copies[y]);
         let group = (0..n).filter(|&i| !gone[i]).find_map(|i| {
             let top = (0..n).filter(|&j| !gone[j]).filter_map(|j| ev[i][j]).max()?;
             let mut g: Vec<usize> = (0..n).filter(|&j| !gone[j] && ev[i][j] == Some(top)).collect();
@@ -484,8 +495,8 @@ pub fn find(candidates: &[Candidate]) -> Vec<(Uuid, Uuid)> {
         let kept = g.iter().copied().reduce(|a, b| if keep_first(&candidates[a], &candidates[b]) { a } else { b }).unwrap();
         for d in g.into_iter().filter(|&d| d != kept) {
             out.push((candidates[d].id, candidates[kept].id));
-            let moved = std::mem::take(&mut sources[d]);
-            sources[kept].extend(moved);
+            let moved = std::mem::take(&mut copies[d]);
+            copies[kept].extend(moved);
             gone[d] = true;
         }
     }
@@ -494,12 +505,12 @@ pub fn find(candidates: &[Candidate]) -> Vec<(Uuid, Uuid)> {
 /// Every account that could still be linked, with what's needed to compare them.
 /// Accounts you hid, already-linked duplicates and ones you marked "not a duplicate" are left out.
 async fn candidates(db: &mut PgConnection) -> sqlx::Result<Vec<Candidate>> {
-    type Row = (Uuid, Option<Uuid>, bool, String, String, String, Option<String>, i64, i64, DateTime<Utc>, Option<i64>);
+    type Row = (Uuid, Option<Uuid>, bool, String, String, String, Option<String>, i64, i64, DateTime<Utc>, Option<i64>, Option<String>);
     let rows: Vec<Row> = sqlx::query_as(
         "SELECT a.id, a.connection_id, a.is_manual, a.institution, a.source_name, a.account_type, a.extra->>'mask',
            (SELECT count(*) FROM holding_snapshots h WHERE h.account_id = a.id),
            (SELECT count(*) FROM transactions t WHERE t.account_id = a.id), a.created_at,
-           (SELECT b.balance_cents FROM balance_snapshots b WHERE b.account_id = a.id ORDER BY b.as_of_date DESC LIMIT 1)
+           (SELECT b.balance_cents FROM balance_snapshots b WHERE b.account_id = a.id ORDER BY b.as_of_date DESC LIMIT 1), a.source_conn_id
          FROM accounts a WHERE NOT a.hidden AND a.duplicate_of IS NULL AND NOT a.not_duplicate AND NOT a.pending_import",
     )
     .fetch_all(&mut *db)
@@ -530,9 +541,10 @@ async fn candidates(db: &mut PgConnection) -> sqlx::Result<Vec<Candidate>> {
     }
     Ok(rows
         .into_iter()
-        .map(|(id, connection_id, is_manual, institution, source_name, account_type, mask, holdings, txns, created_at, balance)| Candidate {
+        .map(|(id, connection_id, is_manual, institution, source_name, account_type, mask, holdings, txns, created_at, balance, login)| Candidate {
             id,
             connection_id,
+            login,
             is_manual,
             institution,
             source_name,
@@ -648,9 +660,10 @@ async fn carry_settings(db: &mut PgConnection, from: Uuid, to: Uuid, was_counted
     Ok(())
 }
 
-/// Links any new duplicates, then pools their data. Returns how many accounts were marked as duplicates.
+/// Carries on accounts that came back under a new id, links any new duplicates, then pools their data. Returns how many accounts were marked as duplicates.
 pub async fn link(db: &mut PgConnection) -> sqlx::Result<u64> {
     restore_first_copies(&mut *db).await?;
+    super::reissued::fold(&mut *db).await?;
     let all = candidates(&mut *db).await?;
     let created: HashMap<Uuid, DateTime<Utc>> = all.iter().map(|c| (c.id, c.created_at)).collect();
     let mut n = 0;
@@ -782,7 +795,7 @@ pub fn same_positions(kept: &[Position], dup: &[Position]) -> Vec<(i64, i64)> {
 }
 
 /// A transaction you changed: a category or kind you chose, a note, a name, a trip or splits.
-const EDITED: &str = "(t.category_locked OR t.kind_locked OR t.note IS NOT NULL OR t.display_name IS NOT NULL OR t.trip_id IS NOT NULL
+pub(super) const EDITED: &str = "(t.category_locked OR t.kind_locked OR t.note IS NOT NULL OR t.display_name IS NOT NULL OR t.trip_id IS NOT NULL
     OR EXISTS (SELECT 1 FROM transaction_splits s WHERE s.transaction_id = t.id))";
 
 /// Gives `to` what you set on `from` (category, kind, note, name, trip, splits) wherever `to` has nothing of its own.
@@ -1139,7 +1152,7 @@ async fn take_back(db: &mut PgConnection, account: Uuid, from: Uuid) -> sqlx::Re
 }
 
 /// Takes back out everything pooled between these two accounts (both directions).
-async fn unmerge(db: &mut PgConnection, a: Uuid, b: Uuid) -> sqlx::Result<()> {
+pub(super) async fn unmerge(db: &mut PgConnection, a: Uuid, b: Uuid) -> sqlx::Result<()> {
     take_back(&mut *db, a, b).await?;
     take_back(db, b, a).await
 }

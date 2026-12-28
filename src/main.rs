@@ -102,8 +102,12 @@ async fn pool() -> anyhow::Result<sqlx::PgPool> {
 
 async fn migrate(db: &sqlx::PgPool) -> anyhow::Result<()> {
     sqlx::migrate!("./migrations").run(db).await?;
-    // Duplicates linked before histories were pooled catch up (a no-op once they have).
     let mut conn = db.acquire().await?;
+    // Accounts that came back under a new id carry on as the one you had, without waiting for a sync.
+    if let Err(e) = lumaurel::sync::reissued::fold(&mut conn).await {
+        tracing::error!("Carrying on accounts with a new id failed: {e}");
+    }
+    // Duplicates linked before histories were pooled catch up (a no-op once they have).
     if let Err(e) = lumaurel::sync::dedupe::merge(&mut conn).await {
         tracing::error!("Pooling duplicate accounts failed: {e}");
     }
