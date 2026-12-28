@@ -4,7 +4,7 @@ import { EditByHand } from "./AddTransaction"
 import { PendingTag } from "./Bits"
 import { txnDate, money, signed, looksLikeCardPayment } from "../format"
 import { SplitEditor } from "./SplitEditor"
-import { AlsoPicker } from "./AlsoPicker"
+import { AlsoNote, AlsoPicker } from "./AlsoPicker"
 import { PANEL_CHANGE } from "./Toast"
 import { CategorySelect } from "./Transactions"
 
@@ -318,7 +318,7 @@ function AlsoIn({ t, categories, run }: Pick<Props, "t" | "categories" | "run">)
   return (
     <>
       <AlsoPicker main={main} also={also} categories={categories} onChange={(ids) => run(api.setAlso(t.id, ids))} />
-      {also.length > 0 && <div className="hint">The money counts in {main.name}. It's listed in the others too</div>}
+      <AlsoNote main={main} also={also} categories={categories} />
     </>
   )
 }

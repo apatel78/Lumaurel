@@ -30,8 +30,12 @@ const LINES: &str = "SELECT coalesce(s.category_id, t.category_id) AS category_i
 #[derive(Clone, Debug)]
 pub struct CategorySpend {
     pub category_id: Option<i64>,
+    /// With the categories under it. One under two parents is in both, so only `own_cents` adds up to the total.
     pub spent_cents: i64,
     pub count: i64,
+    /// Filed under this very category.
+    pub own_cents: i64,
+    pub own_count: i64,
 }
 
 #[derive(Clone, Debug)]
@@ -44,27 +48,41 @@ pub struct Merchant {
 
 /// Which spending monthly_totals adds up.
 #[derive(Clone, Copy, Debug)]
-pub enum Filter {
+pub enum Filter<'a> {
     All,
-    Category(i64),
+    Categories(&'a [i64]),
+    /// All but these (0: uncategorized).
+    Except(&'a [i64]),
 }
 
 /// month is the first day of a month.
 pub async fn by_category(db: &mut PgConnection, month: NaiveDate) -> sqlx::Result<Vec<CategorySpend>> {
-    let rows: Vec<(Option<i64>, i64, i64)> = sqlx::query_as(&format!(
-        "SELECT category_id, (-sum(amount_cents))::bigint, count(DISTINCT transaction_id) FROM ({LINES}) l
-         GROUP BY category_id ORDER BY -sum(amount_cents) DESC"
-    ))
-    .bind(month)
-    .bind(month_end(month))
-    .fetch_all(db)
-    .await?;
-    Ok(rows.into_iter().map(|(category_id, spent_cents, count)| CategorySpend { category_id, spent_cents, count }).collect())
+    by_category_between(db, month, month_end(month), &[]).await
 }
 
-/// Total spending between two dates, both included.
-pub async fn total_between(db: &mut PgConnection, from: NaiveDate, to: NaiveDate) -> sqlx::Result<i64> {
-    sqlx::query_scalar(&format!("SELECT coalesce(-sum(amount_cents), 0)::bigint FROM ({LINES}) l")).bind(from).bind(to).fetch_one(db).await
+/// Each category's spending between two dates, both included, biggest first. `except`: leaves out what's filed under these (0: uncategorized).
+pub async fn by_category_between(db: &mut PgConnection, from: NaiveDate, to: NaiveDate, except: &[i64]) -> sqlx::Result<Vec<CategorySpend>> {
+    let rows: Vec<(Option<i64>, i64, i64, i64, i64)> = sqlx::query_as(&format!(
+        "SELECT g.id, (-sum(l.amount_cents))::bigint, count(DISTINCT l.transaction_id),
+                coalesce(-sum(l.amount_cents) FILTER (WHERE g.own), 0)::bigint, count(DISTINCT l.transaction_id) FILTER (WHERE g.own)
+         FROM ({LINES}) l
+         CROSS JOIN LATERAL (SELECT l.category_id AS id, true AS own UNION ALL SELECT p.parent_id, false FROM category_parents p WHERE p.category_id = l.category_id) g
+         WHERE coalesce(l.category_id, 0) <> ALL($3) GROUP BY g.id ORDER BY -sum(l.amount_cents) DESC"
+    ))
+    .bind(from)
+    .bind(to)
+    .bind(except)
+    .fetch_all(db)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(category_id, spent_cents, count, own_cents, own_count)| CategorySpend { category_id, spent_cents, count, own_cents, own_count })
+        .collect())
+}
+
+/// Total spending between two dates, both included, without what's filed under `except` (0: uncategorized).
+pub async fn total_between(db: &mut PgConnection, from: NaiveDate, to: NaiveDate, except: &[i64]) -> sqlx::Result<i64> {
+    sqlx::query_scalar(&format!("SELECT coalesce(-sum(amount_cents), 0)::bigint FROM ({LINES}) l WHERE coalesce(category_id, 0) <> ALL($3)")).bind(from).bind(to).bind(except).fetch_one(db).await
 }
 
 type Budgets = std::collections::BTreeMap<String, Option<i64>>;
@@ -86,29 +104,30 @@ pub async fn set_monthly_budget(db: &mut PgConnection, month: NaiveDate, cents: 
     settings::set(db, "monthly_budgets", &serde_json::json!(all)).await
 }
 
-/// What each transaction adds to one category's spending in a month (a split: its lines there).
-pub async fn category_lines(db: &mut PgConnection, category_id: i64, month: NaiveDate) -> sqlx::Result<HashMap<uuid::Uuid, i64>> {
+/// What each transaction adds to these categories' spending in a month (a split: its lines there).
+pub async fn category_lines(db: &mut PgConnection, categories: &[i64], month: NaiveDate) -> sqlx::Result<HashMap<uuid::Uuid, i64>> {
     let rows: Vec<(uuid::Uuid, i64)> =
-        sqlx::query_as(&format!("SELECT transaction_id, sum(amount_cents)::bigint FROM ({LINES}) l WHERE category_id = $3 GROUP BY 1"))
+        sqlx::query_as(&format!("SELECT transaction_id, sum(amount_cents)::bigint FROM ({LINES}) l WHERE category_id = ANY($3) GROUP BY 1"))
             .bind(month)
             .bind(month_end(month))
-            .bind(category_id)
+            .bind(categories)
             .fetch_all(db)
             .await?;
     Ok(rows.into_iter().collect())
 }
 
 /// Total spending for each of the n months ending at end_month (oldest first).
-pub async fn monthly_totals(db: &mut PgConnection, end_month: NaiveDate, n: i32, filter: Filter) -> sqlx::Result<Vec<(NaiveDate, i64)>> {
+pub async fn monthly_totals(db: &mut PgConnection, end_month: NaiveDate, n: i32, filter: Filter<'_>) -> sqlx::Result<Vec<(NaiveDate, i64)>> {
     let start = add_months(end_month, -(n - 1));
     let clause = match filter {
         Filter::All => "",
-        Filter::Category(_) => " WHERE category_id = $3",
+        Filter::Categories(_) => " WHERE category_id = ANY($3)",
+        Filter::Except(_) => " WHERE coalesce(category_id, 0) <> ALL($3)",
     };
     let sql = format!("SELECT to_char(posted_date, 'YYYY-MM'), (-sum(amount_cents))::bigint FROM ({LINES}) l{clause} GROUP BY 1");
     let mut q = sqlx::query_as::<_, (String, i64)>(&sql).bind(start).bind(month_end(end_month));
-    if let Filter::Category(id) = filter {
-        q = q.bind(id);
+    if let Filter::Categories(ids) | Filter::Except(ids) = filter {
+        q = q.bind(ids);
     }
     let by: HashMap<String, i64> = q.fetch_all(db).await?.into_iter().collect();
     Ok((0..n)
@@ -119,16 +138,16 @@ pub async fn monthly_totals(db: &mut PgConnection, end_month: NaiveDate, n: i32,
         .collect())
 }
 
-/// Where the money in one category went: totals by merchant.
-pub async fn merchants(db: &mut PgConnection, category_id: i64, month: NaiveDate) -> sqlx::Result<Vec<Merchant>> {
+/// Where the money in these categories went: totals by merchant.
+pub async fn merchants(db: &mut PgConnection, categories: &[i64], month: NaiveDate) -> sqlx::Result<Vec<Merchant>> {
     let rows: Vec<(String, i64, i64, Option<String>)> = sqlx::query_as(&format!(
         "SELECT payee_normalized, (-sum(amount_cents))::bigint, count(DISTINCT transaction_id),
                 (SELECT display_name FROM payee_aliases al WHERE al.payee_normalized = l.payee_normalized) FROM ({LINES}) l
-         WHERE category_id = $3 GROUP BY payee_normalized ORDER BY -sum(amount_cents) DESC LIMIT 50"
+         WHERE category_id = ANY($3) GROUP BY payee_normalized ORDER BY -sum(amount_cents) DESC LIMIT 50"
     ))
     .bind(month)
     .bind(month_end(month))
-    .bind(category_id)
+    .bind(categories)
     .fetch_all(db)
     .await?;
     Ok(rows

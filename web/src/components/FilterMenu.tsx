@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState, type ReactNode } from "react"
 import type { Account, Category } from "../api"
 import { dateRange } from "../format"
+import { childrenOf, hiddenText, isPicked, isShown, partlyPicked, partlyShown, pick, pickedText, show } from "../categories"
 import { categoryLabel } from "./CategoryMark"
 
 /** A button that opens a list of choices. `on`: it's leaving something out, which shows on the button. `clear` puts it back to showing everything. */
-export function FilterMenu({ label, text, disabled, clear, on = !!clear, children }: { label: string; text: string; disabled?: boolean; clear?: () => void; on?: boolean; children: ReactNode }) {
+export function FilterMenu({ label, text, disabled, clear, on = !!clear, note, done, children }: { /** Shown above the choices. */ note?: string; /** A button that closes it. */ done?: boolean; label: string; text: string; disabled?: boolean; clear?: () => void; on?: boolean; children: ReactNode }) {
   const [open, setOpen] = useState(false)
   const box = useRef<HTMLDivElement>(null)
   const pop = useRef<HTMLDivElement>(null)
@@ -41,8 +42,34 @@ export function FilterMenu({ label, text, disabled, clear, on = !!clear, childre
         {text}
       </button>
       {open && !disabled && (
-        <div className="filter-pop" ref={pop} role="group" aria-label={label}>
+        <div
+          className="filter-pop"
+          ref={pop}
+          role="group"
+          aria-label={label}
+          onKeyDown={(e) => {
+            // The arrows go from one tick box to the next.
+            const at = e.target as HTMLInputElement
+            if ((e.key !== "ArrowDown" && e.key !== "ArrowUp") || (at.type !== "checkbox" && at.type !== "search")) return
+            e.preventDefault()
+            const all = [...e.currentTarget.querySelectorAll<HTMLInputElement>('input[type="checkbox"], input[type="search"]')]
+            all[all.indexOf(at) + (e.key === "ArrowDown" ? 1 : -1)]?.focus()
+          }}
+        >
+          {note && <p className="hint">{note}</p>}
           <div className="filter-list">{children}</div>
+          {done && (
+            <button
+              type="button"
+              className="link-btn small"
+              onClick={() => {
+                setOpen(false)
+                focusButton()
+              }}
+            >
+              Done
+            </button>
+          )}
           {clear && (
             <button
               type="button"
@@ -61,10 +88,14 @@ export function FilterMenu({ label, text, disabled, clear, on = !!clear, childre
   )
 }
 
-export function Check({ on, onChange, children }: { on: boolean; onChange: (on: boolean) => void; children: ReactNode }) {
+export function Check({ on, some, sub, onChange, children }: { on: boolean; /** Part of what's in it is ticked. */ some?: boolean; /** Under the one above. */ sub?: boolean; onChange: (on: boolean) => void; children: ReactNode }) {
   return (
-    <label>
-      <input type="checkbox" checked={on} onChange={(e) => onChange(e.target.checked)} />
+    <label className={sub ? "sub" : undefined}>
+      <input
+        ref={(box) => {
+          if (box) box.indeterminate = !!some
+        }}
+        type="checkbox" checked={on} onChange={(e) => onChange(e.target.checked)} />
       <span>{children}</span>
     </label>
   )
@@ -100,33 +131,76 @@ export function TypeFilter({ hidden, onChange, trades, disabled }: { hidden: str
   )
 }
 
-/** The categories an address lists ("3.12.none"). */
-export const categoriesIn = (s: string | null) => [...new Set((s ?? "").split(".").filter((c) => c === "none" || /^[1-9]\d{0,8}$/.test(c)))]
+/** The categories an address lists ("3.12.none"; "3x" is 3 without the ones under it). */
+export const categoriesIn = (s: string | null) => [...new Set((s ?? "").split(".").filter((c) => c === "none" || /^[1-9]\d{0,8}x?$/.test(c)))]
 
-/** Tick the categories to show; with none ticked, everything shows. */
+/** Tick the categories to show; with none ticked, everything shows. One brings the ones under it, which can be unticked. */
 export function CategoryFilter({ cats, picked, onChange, disabled }: { cats: Category[]; picked: string[]; onChange: (picked: string[]) => void; disabled?: boolean }) {
-  const one = picked[0] === "none" ? "Uncategorized" : cats.find((c) => String(c.id) === picked[0])?.name
-  const text = disabled || picked.length === 0 ? "All categories" : picked.length === 1 ? (one ?? "1 category") : `${picked.length} categories`
-  const check = (key: string, label: string) => (
-    <Check key={key} on={picked.includes(key)} onChange={(on) => onChange(on ? [...picked, key] : picked.filter((k) => k !== key))}>
-      {label}
-    </Check>
-  )
   return (
-    <FilterMenu label="Categories" text={text} disabled={disabled} clear={picked.length ? () => onChange([]) : undefined}>
-      {check("none", "Uncategorized")}
-      {(["expense", "income", "transfer"] as const).map((kind) => {
-        const these = cats.filter((c) => c.kind === kind)
-        if (!these.length) return null
-        const name = kind === "expense" ? "Spending" : kind === "income" ? "Income" : "Other"
-        return (
+    <FilterMenu label="Categories" text={disabled ? "All categories" : pickedText(picked, cats)} disabled={disabled} clear={picked.length ? () => onChange([]) : undefined}>
+      <CategoryChecks
+        cats={cats}
+        on={(id) => isPicked(id, picked, cats)}
+        some={(id) => partlyPicked(id, picked, cats)}
+        set={(id, on) => onChange(id !== "none" ? pick(id, on, picked, cats) : on ? [...picked, id] : picked.filter((p) => p !== id))}
+      />
+    </FilterMenu>
+  )
+}
+
+/** Untick the categories to leave out. */
+export function CategoryHider({ cats, hidden, onChange }: { cats: Category[]; hidden: string[]; onChange: (hidden: string[]) => void }) {
+  return (
+    <FilterMenu label="Categories" text={hidden.length ? `Without ${hiddenText(hidden, cats)}` : "All categories"} note="Untick what to leave out" clear={hidden.length ? () => onChange([]) : undefined}>
+      <CategoryChecks
+        cats={cats}
+        on={(id) => isShown(id, hidden, cats)}
+        some={(id) => partlyShown(id, hidden, cats)}
+        set={(id, on) => onChange(show(id, on, hidden, cats))}
+      />
+    </FilterMenu>
+  )
+}
+
+function CategoryChecks({ cats, on, some, set }: { cats: Category[]; on: (id: string) => boolean; some: (id: string) => boolean; set: (id: string, on: boolean) => void }) {
+  const [find, setFind] = useState("")
+  const q = find.trim().toLowerCase()
+  const has = (name: string) => name.toLowerCase().includes(q)
+  const check = (c: Category, parent?: number) => {
+    const id = String(c.id)
+    return (
+      <Check key={`${parent ?? ""}-${id}`} sub={parent != null} on={on(id)} some={some(id)} onChange={(v) => set(id, v)}>
+        {`${categoryLabel(c)}${c.archived ? " (archived)" : ""}`}
+      </Check>
+    )
+  }
+  const kinds = (["expense", "income", "transfer"] as const).map((kind) => ({
+    kind,
+    name: kind === "expense" ? "Spending" : kind === "income" ? "Income" : "Other",
+    // Looking for one shows it with what it's under, or with all that's under it.
+    groups: cats
+      .filter((c) => c.kind === kind && !c.parent_ids?.length)
+      .map((c) => ({ c, under: childrenOf(c.id, cats).filter((x) => has(c.name) || has(x.name)) }))
+      .filter(({ c, under }) => has(c.name) || under.length),
+  }))
+  return (
+    <>
+      <input type="search" className="input filter-find" placeholder="Find a category" aria-label="Find a category" value={find} onChange={(e) => setFind(e.target.value)} />
+      {has("Uncategorized") && (
+        <Check on={on("none")} onChange={(v) => set("none", v)}>
+          Uncategorized
+        </Check>
+      )}
+      {kinds.map(({ kind, name, groups }) =>
+        groups.length ? (
           <div key={kind} role="group" aria-label={name}>
             <div className="filter-group" aria-hidden="true">{name}</div>
-            {these.map((c) => check(String(c.id), `${categoryLabel(c)}${c.archived ? " (archived)" : ""}`))}
+            {groups.flatMap(({ c, under }) => [check(c), ...under.map((x) => check(x, c.id))])}
           </div>
-        )
-      })}
-    </FilterMenu>
+        ) : null,
+      )}
+      {!has("Uncategorized") && kinds.every((k) => !k.groups.length) && <p className="hint">No category called that</p>}
+    </>
   )
 }
 

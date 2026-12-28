@@ -1,5 +1,6 @@
 import type { Category } from "../api"
-import { CategoryMark, categoryLabel } from "./CategoryMark"
+import { listed, optionLabel, parentsOf, pickerOrder } from "../categories"
+import { CategoryMark } from "./CategoryMark"
 
 /** The most categories besides the main one (the server's limit too). */
 const MAX_ALSO = 10
@@ -12,7 +13,8 @@ export const fitting = (also: number[], main: number, cats: Category[]) => {
 
 /** The categories something is filed under besides its main one: of the same kind, each with a ✕, and a way to add more. */
 export function AlsoPicker({ main, also, categories, onChange }: { main: Category; also: number[]; categories: Category[]; onChange: (ids: number[]) => void }) {
-  const rest = also.length < MAX_ALSO ? categories.filter((c) => c.kind === main.kind && !c.archived && c.id !== main.id && !also.includes(c.id)) : []
+  // It counts in the ones its main category is under already, so they aren't offered.
+  const rest = also.length < MAX_ALSO ? pickerOrder(categories).filter((c) => c.kind === main.kind && !c.archived && c.id !== main.id && !also.includes(c.id) && !main.parent_ids?.includes(c.id)) : []
   if (!also.length && !rest.length) return null
   return (
     <div className="also-in">
@@ -33,15 +35,26 @@ export function AlsoPicker({ main, also, categories, onChange }: { main: Categor
       {rest.length > 0 && (
         <select className="also-add" aria-label="Add another category" value="" onChange={(e) => onChange([...also, Number(e.target.value)])}>
           <option value="" disabled>
-            + Add another category
+            + Also list in…
           </option>
           {rest.map((c) => (
             <option key={c.id} value={c.id}>
-              {categoryLabel(c)}
+              {optionLabel(c, categories)}
             </option>
           ))}
         </select>
       )}
+    </div>
+  )
+}
+
+/** Where the money counts, when that's more than the main category or it's listed elsewhere too. */
+export function AlsoNote({ main, also, categories }: { main: Category; also: number[]; categories: Category[] }) {
+  const parents = parentsOf(main, categories)
+  if (!also.length && !parents.length) return null
+  return (
+    <div className="hint">
+      The money counts in {listed([main, ...parents].map((c) => c.name))}{also.length > 0 && ". The others only list it"}
     </div>
   )
 }

@@ -14,7 +14,7 @@ import { costBasis, inCurrency, looksLikeCardPayment, payoff, setDemo, tickLabel
 import { Stat } from "../components/Bits"
 import { Holdings, payoffLine, periodPhrase } from "../pages/Investments"
 import { previewText } from "../pages/Rules"
-import { limitsOver, useHashMonth } from "../pages/Spending"
+import { limitsLine, useHashMonth } from "../pages/Spending"
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 let el: HTMLDivElement
@@ -98,7 +98,7 @@ describe("money helpers", () => {
     expect(costBasis([h("cash", 1, 1)])).toBeNull()
   })
   it("converts at your own rate", () => expect(inCurrency(10_000, "EUR", 0.92)).toBe("€92.00"))
-  it("adds up what's over the limits", () => expect(limitsOver([{ spent_cents: 150, limit_cents: 100 }, { spent_cents: 50, limit_cents: 100 }, { spent_cents: 9, limit_cents: null }])).toBe(50))
+  it("says nothing about limits when there are none", () => expect(limitsLine([{ spent_cents: 9, limit_cents: null }])).toBe(""))
   it("spots card payments", () => {
     for (const s of ["AUTOPAY PAYMENT", "Payment - Thank You", "CHASE CREDIT CARD EPAY"]) expect(looksLikeCardPayment(s), s).toBe(true)
     expect(looksLikeCardPayment("COFFEE SHOP")).toBe(false)

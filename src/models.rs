@@ -248,21 +248,27 @@ pub struct Category {
     pub icon: Option<String>,
     pub archived: bool,
     pub sort_order: i32,
+    /// The categories it's under. Its money counts in full in each of them.
+    pub parent_ids: Vec<i64>,
 }
+
+/// What Category reads.
+const CATEGORY_SELECT: &str = "SELECT id, key, name, kind, color, icon, archived, sort_order,
+         ARRAY(SELECT p.parent_id FROM category_parents p JOIN categories x ON x.id = p.parent_id WHERE p.category_id = categories.id ORDER BY x.sort_order, x.name) AS parent_ids
+  FROM categories";
 
 impl Category {
     pub async fn all(db: &mut PgConnection) -> sqlx::Result<Vec<Category>> {
-        sqlx::query_as(
-            "SELECT id, key, name, kind, color, icon, archived, sort_order FROM categories
-             ORDER BY CASE kind WHEN 'expense' THEN 0 WHEN 'income' THEN 1 ELSE 2 END, sort_order, name",
-        )
-        .fetch_all(db)
-        .await
+        sqlx::query_as(&format!("{CATEGORY_SELECT} ORDER BY CASE kind WHEN 'expense' THEN 0 WHEN 'income' THEN 1 ELSE 2 END, sort_order, name")).fetch_all(db).await
     }
 
+    /// These categories and the ones under them.
+    pub async fn with_children(db: &mut PgConnection, ids: &[i64]) -> sqlx::Result<Vec<i64>> {
+        sqlx::query_scalar("SELECT unnest($1::bigint[]) UNION SELECT category_id FROM category_parents WHERE parent_id = ANY($1)").bind(ids).fetch_all(db).await
+    }
 
     pub async fn find(db: &mut PgConnection, id: i64) -> sqlx::Result<Option<Category>> {
-        sqlx::query_as("SELECT id, key, name, kind, color, icon, archived, sort_order FROM categories WHERE id = $1").bind(id).fetch_optional(db).await
+        sqlx::query_as(&format!("{CATEGORY_SELECT} WHERE id = $1")).bind(id).fetch_optional(db).await
     }
 }
 

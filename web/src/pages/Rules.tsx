@@ -4,7 +4,7 @@ import { CategoryMark } from "../components/CategoryMark"
 import { api, type Rule, type RuleChange, type RulesPage as Data } from "../api"
 import { cap, money, shortDate, signed, toInput } from "../format"
 import { CategorySelect } from "../components/Transactions"
-import { AlsoPicker, fitting } from "../components/AlsoPicker"
+import { AlsoNote, AlsoPicker, fitting } from "../components/AlsoPicker"
 import { BackLink, useReturnFocus } from "../components/Bits"
 import { confirmDialog } from "../confirm"
 import { FoldCard } from "../components/Fold"
@@ -83,7 +83,7 @@ function RuleForm({ draft, data, o, submit, onSave, onCancel }: { draft: Draft; 
         <CategorySelect cats={o.categories} value={d.set_category_id ? Number(d.set_category_id) : ""} label="Category" onChange={pickMain} />
       </div>
       {main && <AlsoPicker main={main} also={d.also} categories={o.categories} onChange={(also) => setD({ ...d, also })} />}
-      {main && d.also.length > 0 && <div className="hint">The money counts in {main.name}. It's listed in the others too</div>}
+      {main && <AlsoNote main={main} also={d.also} categories={o.categories} />}
       {more ? (
         <div className="form-grid">
           <label>

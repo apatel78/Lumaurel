@@ -1,5 +1,6 @@
 import { useState } from "react"
 import { useLoad } from "../components/load"
+import { optionLabel, pickerOrder } from "../categories"
 import { CategoryMark } from "../components/CategoryMark"
 import { api, type Category, type HysaRow, type RecurringItem, type RecurringPage as Data, type Suggestion } from "../api"
 import { CADENCE_LABEL, changed, money, shortDate, signed, toInput, within } from "../format"
@@ -114,9 +115,9 @@ function RecurringForm({ draft, cats, cadences, submit, onSave, onCancel, intere
         Category
         <select className="select" value={d.category_id} onChange={set("category_id")}>
           <option value="">None</option>
-          {choices.map((c) => (
+          {pickerOrder(choices).map((c) => (
             <option key={c.id} value={c.id}>
-              {c.name}
+              {optionLabel(c, cats)}
             </option>
           ))}
         </select>

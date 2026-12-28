@@ -168,35 +168,57 @@ pub const INCOME_LINES: &str = "FROM transactions t
            AND t.posted_date BETWEEN $1 AND $2";
 
 /// Each income category's total and deposit count in a month (None: not categorized).
-pub async fn by_category(db: &mut PgConnection, month: NaiveDate) -> sqlx::Result<Vec<(Option<i64>, i64, i64)>> {
-    sqlx::query_as(&format!("SELECT c.id, sum(coalesce(s.amount_cents, t.amount_cents))::bigint, count(DISTINCT t.id) {INCOME_LINES} GROUP BY 1"))
-        .bind(month)
-        .bind(month_end(month))
-        .fetch_all(db)
-        .await
+pub async fn by_category(db: &mut PgConnection, month: NaiveDate) -> sqlx::Result<Vec<CategoryIncome>> {
+    by_category_between(db, month, month_end(month)).await
+}
+
+/// One category's income, with the categories under it. One under two parents is in both, so only `own_cents` adds up to the total.
+#[derive(Clone, Debug, sqlx::FromRow)]
+pub struct CategoryIncome {
+    pub category_id: Option<i64>,
+    pub total_cents: i64,
+    pub count: i64,
+    /// Filed under this very category.
+    pub own_cents: i64,
+    pub own_count: i64,
+}
+
+/// The same between two dates, both included, biggest first.
+pub async fn by_category_between(db: &mut PgConnection, from: NaiveDate, to: NaiveDate) -> sqlx::Result<Vec<CategoryIncome>> {
+    sqlx::query_as(&format!(
+        "SELECT g.id AS category_id, sum(l.cents)::bigint AS total_cents, count(DISTINCT l.txn) AS count,
+                coalesce(sum(l.cents) FILTER (WHERE g.own), 0)::bigint AS own_cents, count(DISTINCT l.txn) FILTER (WHERE g.own) AS own_count
+         FROM (SELECT c.id AS category_id, t.id AS txn, coalesce(s.amount_cents, t.amount_cents) AS cents {INCOME_LINES}) l
+         CROSS JOIN LATERAL (SELECT l.category_id AS id, true AS own UNION ALL SELECT p.parent_id, false FROM category_parents p WHERE p.category_id = l.category_id) g
+         GROUP BY g.id ORDER BY sum(l.cents) DESC"
+    ))
+    .bind(from)
+    .bind(to)
+    .fetch_all(db)
+    .await
 }
 
 /// What each transaction adds to one income category in a month (a split: its lines there).
-pub async fn category_lines(db: &mut PgConnection, category_id: i64, month: NaiveDate) -> sqlx::Result<HashMap<Uuid, i64>> {
+pub async fn category_lines(db: &mut PgConnection, categories: &[i64], month: NaiveDate) -> sqlx::Result<HashMap<Uuid, i64>> {
     let rows: Vec<(Uuid, i64)> =
-        sqlx::query_as(&format!("SELECT t.id, sum(coalesce(s.amount_cents, t.amount_cents))::bigint {INCOME_LINES} AND c.id = $3 GROUP BY 1"))
+        sqlx::query_as(&format!("SELECT t.id, sum(coalesce(s.amount_cents, t.amount_cents))::bigint {INCOME_LINES} AND c.id = ANY($3) GROUP BY 1"))
             .bind(month)
             .bind(month_end(month))
-            .bind(category_id)
+            .bind(categories)
             .fetch_all(db)
             .await?;
     Ok(rows.into_iter().collect())
 }
 
 /// One category's income for each of the n months ending at end_month (oldest first).
-pub async fn category_totals(db: &mut PgConnection, category_id: i64, end_month: NaiveDate, n: i32) -> sqlx::Result<Vec<(NaiveDate, i64)>> {
+pub async fn category_totals(db: &mut PgConnection, categories: &[i64], end_month: NaiveDate, n: i32) -> sqlx::Result<Vec<(NaiveDate, i64)>> {
     let start = add_months(end_month, -(n - 1));
     let by: HashMap<String, i64> = sqlx::query_as::<_, (String, i64)>(&format!(
-        "SELECT to_char(t.posted_date, 'YYYY-MM'), sum(coalesce(s.amount_cents, t.amount_cents))::bigint {INCOME_LINES} AND c.id = $3 GROUP BY 1"
+        "SELECT to_char(t.posted_date, 'YYYY-MM'), sum(coalesce(s.amount_cents, t.amount_cents))::bigint {INCOME_LINES} AND c.id = ANY($3) GROUP BY 1"
     ))
     .bind(start)
     .bind(month_end(end_month))
-    .bind(category_id)
+    .bind(categories)
     .fetch_all(db)
     .await?
     .into_iter()
@@ -205,15 +227,15 @@ pub async fn category_totals(db: &mut PgConnection, category_id: i64, end_month:
 }
 
 /// Who paid into one income category in a month: (payee, your name for them, cents, deposits), largest first.
-pub async fn category_payers(db: &mut PgConnection, category_id: i64, month: NaiveDate) -> sqlx::Result<Vec<(String, Option<String>, i64, i64)>> {
+pub async fn category_payers(db: &mut PgConnection, categories: &[i64], month: NaiveDate) -> sqlx::Result<Vec<(String, Option<String>, i64, i64)>> {
     sqlx::query_as(&format!(
         "SELECT t.payee_normalized, (SELECT display_name FROM payee_aliases al WHERE al.payee_normalized = t.payee_normalized),
-                sum(coalesce(s.amount_cents, t.amount_cents))::bigint, count(DISTINCT t.id) {INCOME_LINES} AND c.id = $3
+                sum(coalesce(s.amount_cents, t.amount_cents))::bigint, count(DISTINCT t.id) {INCOME_LINES} AND c.id = ANY($3)
          GROUP BY 1 ORDER BY 3 DESC LIMIT 50"
     ))
     .bind(month)
     .bind(month_end(month))
-    .bind(category_id)
+    .bind(categories)
     .fetch_all(db)
     .await
 }

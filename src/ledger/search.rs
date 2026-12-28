@@ -4,7 +4,7 @@ use chrono::NaiveDate;
 use sqlx::{PgConnection, Postgres, QueryBuilder};
 use uuid::Uuid;
 
-use crate::models::{TXN_ROW_SELECT, TxnRow};
+use crate::models::{Category, TXN_ROW_SELECT, TxnRow};
 use crate::money;
 use crate::util::parse_iso_date;
 
@@ -31,7 +31,7 @@ pub struct Params {
     /// In any of these ranges: "0-24.99,500-".
     pub amounts: Option<String>,
     pub status: Option<String>,
-    /// Ids and "none" (uncategorized), as many as you like ("3,12,none"), or "review" (uncategorized, without the ones you ignored).
+    /// Ids and "none" (uncategorized), as many as you like ("3,12,none"; "3x" is 3 without the ones under it), or "review" (uncategorized, without the ones you ignored).
     pub category: Option<String>,
     pub kind: Option<String>,
     /// "hide" leaves out buys, sells and money moved inside investment accounts.
@@ -56,6 +56,8 @@ pub struct Search {
     pub status: Option<String>,
     /// In any of these, or without one if `uncategorized`.
     pub categories: Vec<i64>,
+    /// Of those, the ones that don't bring the categories under them ("3x").
+    pub alone: Vec<i64>,
     pub uncategorized: bool,
     pub review: bool,
     pub kind: Option<String>,
@@ -98,6 +100,10 @@ fn amount_range(q: &str) -> Option<(i64, i64)> {
     Some((cents, if q.contains('.') { cents } else { cents.saturating_add(99) }))
 }
 
+fn category_id(s: &str) -> Option<i64> {
+    Some(s).filter(|c| c.len() <= 9 && c.chars().all(|ch| ch.is_ascii_digit())).and_then(|c| c.parse().ok()).filter(|&c| c > 0)
+}
+
 impl Search {
     /// Filters are parsed leniently from the query string: bad values are ignored.
     pub fn new(p: &Params) -> Self {
@@ -113,7 +119,8 @@ impl Search {
             kind: p.kind.clone().filter(|k| KINDS.contains(&k.as_str())),
             review: category == "review",
             uncategorized: category.split(',').any(|c| c == "none"),
-            categories: category.split(',').filter(|c| c.len() <= 9 && c.chars().all(|ch| ch.is_ascii_digit())).filter_map(|c| c.parse().ok()).filter(|&c| c > 0).take(200).collect(),
+            categories: category.split(',').filter_map(category_id).take(200).collect(),
+            alone: category.split(',').filter_map(|c| c.strip_suffix('x')).filter_map(category_id).take(200).collect(),
             counts: p.counts.clone().filter(|c| c == "spending" || c == "income"),
             hide: p.hide.as_deref().map(|h| KINDS.iter().filter(|k| h.split(',').any(|v| v == **k)).map(|k| k.to_string()).collect()).unwrap_or_default(),
             hide_trades: p.trades.as_deref() == Some("hide"),
@@ -124,6 +131,16 @@ impl Search {
             max: dollars(p.max.as_deref()),
             amounts: p.amounts.as_deref().unwrap_or_default().split(',').filter_map(range).take(20).collect(),
         }
+    }
+
+    /// The same, with a category standing for the ones under it too.
+    pub async fn with_children(db: &mut PgConnection, p: &Params) -> sqlx::Result<Self> {
+        let mut s = Search::new(p);
+        if !s.categories.is_empty() {
+            s.categories = Category::with_children(db, &s.categories).await?;
+        }
+        s.categories.extend(&s.alone);
+        Ok(s)
     }
 
     fn where_clause<'a>(&'a self, b: &mut QueryBuilder<'a, Postgres>) {

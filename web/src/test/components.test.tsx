@@ -9,7 +9,7 @@ import { FoldCard } from "../components/Fold"
 import { Sidebar } from "../components/Sidebar"
 import { Grip, SortableList } from "../components/Sortable"
 import { owedAcross } from "../components/Cards"
-import { limitsLeft } from "../pages/Spending"
+import { limitsLine } from "../pages/Spending"
 import { setDemo } from "../format"
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -160,7 +160,7 @@ describe("Overview and Spending figures", () => {
   })
   it("adds up what's left category by category", () => {
     // Going over Dining doesn't use up what's left on Education; unlimited categories don't count.
-    expect(limitsLeft([{ spent_cents: 15476, limit_cents: 10000 }, { spent_cents: 0, limit_cents: 25050 }, { spent_cents: 185000, limit_cents: null }])).toBe(25050)
+    expect(limitsLine([{ spent_cents: 15476, limit_cents: 10000 }, { spent_cents: 0, limit_cents: 25050 }, { spent_cents: 185000, limit_cents: null }])).toBe("1 of 2 limits over · ")
   })
 })
 

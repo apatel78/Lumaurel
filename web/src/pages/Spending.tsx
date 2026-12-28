@@ -1,10 +1,13 @@
-import { useEffect, useState } from "react"
+import { Fragment, useEffect, useState, type ReactNode } from "react"
 import { useLoad } from "../components/load"
 import { CategoryMark, categoryLabel } from "../components/CategoryMark"
 import { api, type Category, type SpendingCategoryPage, type SpendingPage as Data, type Txn } from "../api"
 import { addMonths, categoryColor, money, growth, monthTitle, signed, toInput, txnDate } from "../format"
 import { MonthBars, MonthSwitch, PageHead, Stat, useReturnFocus } from "../components/Bits"
+import { CategoryRows, NestedRows, OwnRow } from "../components/CategoryRows"
 import { TxnTable } from "../components/TxnTable"
+import { alsoIn, childrenOf, hiddenText, listed, nest, parentsOf } from "../categories"
+import { CategoryHider } from "../components/FilterMenu"
 import { RowPanel, useOpenRow } from "../components/TxnPanel"
 import { Card, FoldCard } from "../components/Fold"
 import type { PageProps } from "./types"
@@ -60,15 +63,36 @@ function LimitEditor({ category, month, limit, run, onDone }: { category: Catego
   )
 }
 
+const HIDDEN_KEY = "lumaurel-spending-hidden"
+/** The categories left out of the Spending page, remembered on this device. */
+function useHidden(cats: Category[]): [string[], (hidden: string[]) => void] {
+  const [hidden, setHidden] = useState<string[]>(() => {
+    try {
+      const v = JSON.parse(localStorage.getItem(HIDDEN_KEY) || "[]")
+      return Array.isArray(v) ? v.map(String) : []
+    } catch {
+      return []
+    }
+  })
+  const save = (next: string[]) => {
+    localStorage.setItem(HIDDEN_KEY, JSON.stringify(next))
+    setHidden(next)
+  }
+  // One deleted since isn't left out of anything.
+  return [hidden.filter((h) => h === "none" || cats.some((c) => String(c.id) === h)), save]
+}
+
 export function SpendingPage({ o, version, run }: PageProps) {
   const [month, setMonth] = useHashMonth()
-  const { d, trouble, waiting } = useLoad<Data>(() => api.spending(month), [month, version])
-  const [editing, setEditing] = useState<number | null>(null)
+  const spendingCats = o.categories.filter((c) => c.kind === "expense")
+  const [hidden, setHidden] = useHidden(spendingCats)
+  const { d, trouble, waiting } = useLoad<Data>(() => api.spending(month, hidden.join(",")), [month, version, hidden.join()])
+  const [editing, setEditing] = useState<string | null>(null)
   if (!d) return waiting
   const cats = new Map(o.categories.map((c) => [c.id, c]))
   const rows = [...d.rows].sort((a, b) => b.spent_cents - a.spent_cents)
   const used = new Set(rows.map((r) => r.category_id))
-  const others = o.categories.filter((c) => c.kind === "expense" && !c.archived && !used.has(c.id))
+  const others = o.categories.filter((c) => c.kind === "expense" && !c.archived && !used.has(c.id) && !hidden.includes(String(c.id)))
   const pace = d.month.current ? d.month.day / d.month.days_in_month : null
   const max = Math.max(1, ...rows.map((r) => Math.max(r.spent_cents, r.limit_cents ?? 0)))
   const before = d.previous_same_days_cents ?? d.previous_cents
@@ -76,11 +100,54 @@ export function SpendingPage({ o, version, run }: PageProps) {
   const monthName = monthTitle(d.month.key, o.today)
   const lastMonth = monthTitle(addMonths(d.month.key, -1), o.today)
   const average = usualMonth(d.trend, o.today, d.history_from)
-  const [left, past] = [limitsLeft(d.rows), limitsOver(d.rows)]
+
+  const listOf = (category: string) => `#/transactions?category=${category}&show=all&counts=spending&from=${d.month.key}-01&to=${d.month.key}-${d.month.days_in_month}`
+  // One under two parents is drawn in both, so what's being edited is known by its place.
+  const line = (r: Data["rows"][number], parent?: number, more?: ReactNode) => {
+    const key = `${parent ?? ""}-${r.category_id ?? "none"}`
+    const c = r.category_id != null ? cats.get(r.category_id) : undefined
+    // A limit is for all of it, with anything left out here.
+    const toLimit = r.limit_spent_cents ?? r.spent_cents
+    const over = r.limit_cents != null && toLimit > r.limit_cents
+    const href = c ? `#/spending/${c.id}?month=${d.month.key}` : listOf("none")
+    return (
+      <li key={key} className={`cat-row has-limit${parent != null ? " sub" : more ? " group" : ""}`}>
+        <a className="cat-main" href={href}>
+          <CategoryMark c={c} />
+          <span className="grow">
+            <span className="t">{c?.name ?? "Uncategorized"}</span>
+            <span className="s">
+              {r.count} {r.spent_cents < 0 ? "refund" : "purchase"}{r.count === 1 ? "" : "s"}
+              {r.limit_cents != null && (over ? ` · ${money(toLimit - r.limit_cents)} over` : ` · ${money(r.limit_cents - toLimit)} left of ${money(r.limit_cents)}`)}
+              {r.limit_cents != null && toLimit !== r.spent_cents && " with what's left out"}
+              {parent != null && alsoIn(c, parent, o.categories)}
+            </span>
+          </span>
+          <span className={`num amt ${over ? "bad" : ""}`}>{r.spent_cents < 0 ? signed(r.spent_cents) : money(r.spent_cents)}</span>
+        </a>
+        {/* Every bar is in dollars on one scale, so they can be compared; a mark shows where the limit is. */}
+        <div className="bar wide-bar">
+          <div style={{ width: `${Math.min(100, Math.max(0, (r.spent_cents / max) * 100))}%`, background: over ? "var(--bad)" : categoryColor(c) }} />
+          {r.limit_cents != null && pace != null && <span className="pace" style={{ left: `${((pace * r.limit_cents) / max) * 100}%` }} title="Where you'd be at an even pace" />}
+          {r.limit_cents != null && <span className="limit-mark" style={{ left: `${(r.limit_cents / max) * 100}%` }} title={`Limit: ${money(r.limit_cents)}`} />}
+        </div>
+        {more}
+        {c &&
+          (editing === key ? (
+            <LimitEditor category={c} month={d.month.key} limit={r.limit_cents} run={run} onDone={() => setEditing(null)} />
+          ) : (
+            <button className="link-btn small limit-btn" onClick={() => setEditing(key)}>
+              {r.limit_cents != null ? "Change limit" : "Set a limit"}
+            </button>
+          ))}
+      </li>
+    )
+  }
 
   return (
     <>
       <PageHead title="Spending">
+        <CategoryHider cats={spendingCats} hidden={hidden} onChange={setHidden} />
         <a className="btn-outline" href={`#/spending/year?year=${d.month.key.slice(0, 4)}`}>
           By year
         </a>
@@ -88,7 +155,7 @@ export function SpendingPage({ o, version, run }: PageProps) {
       </PageHead>
       {trouble}
       <div className="kpis">
-        <Stat label="Spent" value={money(d.total_cents)} sub={d.month.current ? `Since ${txnDate(d.month.start)}` : `Over ${monthName}`} />
+        <Stat label="Spent" value={money(d.total_cents)} sub={`${d.month.current ? `Since ${txnDate(d.month.start)}` : `Over ${monthName}`}${hidden.length ? ` · Without ${hiddenText(hidden, spendingCats)}` : ""}`} />
         <Stat
           label="Change"
           rate={change == null ? null : growth(d.total_cents, before)}
@@ -106,55 +173,27 @@ export function SpendingPage({ o, version, run }: PageProps) {
         <MonthBars points={d.trend} selected={d.month.key} onPick={(k) => setMonth(k >= o.today.slice(0, 7) ? undefined : k)} label="Spending by month" />
       </Card>
       <FoldCard id="sp-categories" title="By category" head={<><span className="muted" style={{ fontSize: 12 }}>
-            {d.budgeted_cents ? `Limits: ${[left > 0 && `${money(left)} left`, past > 0 && `${money(past)} over`].filter(Boolean).join(", ") || "all used"} · ` : ""}<a href="#/rules">Autocategorize</a>
+            {limitsLine(d.rows)}<a href="#/rules">Autocategorize</a>
           </span></>}>
-        {rows.length === 0 && <div className="empty">Nothing spent this month yet</div>}
-        <ul className="cat-list">
-          {rows.map((r) => {
-            const c = r.category_id != null ? cats.get(r.category_id) : undefined
-            const over = r.limit_cents != null && r.spent_cents > r.limit_cents
-            const href = c ? `#/spending/${c.id}?month=${d.month.key}` : `#/transactions?category=none&show=all&counts=spending&from=${d.month.key}-01&to=${d.month.key}-${d.month.days_in_month}`
-            return (
-              <li key={r.category_id ?? "none"} className="cat-row has-limit">
-                <a className="cat-main" href={href}>
-                  <CategoryMark c={c} />
-                  <span className="grow">
-                    <span className="t">{c?.name ?? "Uncategorized"}</span>
-                    <span className="s">
-                      {r.count} {r.spent_cents < 0 ? "refund" : "purchase"}{r.count === 1 ? "" : "s"}
-                      {r.limit_cents != null && (over ? ` · ${money(r.spent_cents - r.limit_cents)} over` : ` · ${money(r.limit_cents - r.spent_cents)} left of ${money(r.limit_cents)}`)}
-                    </span>
-                  </span>
-                  <span className={`num amt ${over ? "bad" : ""}`}>{r.spent_cents < 0 ? signed(r.spent_cents) : money(r.spent_cents)}</span>
-                </a>
-                <div className="bar wide-bar">
-                  <div style={{ width: `${Math.min(100, Math.max(0, (r.spent_cents / (r.limit_cents || max)) * 100))}%`, background: over ? "var(--bad)" : categoryColor(c) }} />
-                  {r.limit_cents != null && pace != null && <span className="pace" style={{ left: `${pace * 100}%` }} title="Where you'd be at an even pace" />}
-                </div>
-                {c &&
-                  (editing === c.id ? (
-                    <LimitEditor category={c} month={d.month.key} limit={r.limit_cents} run={run} onDone={() => setEditing(null)} />
-                  ) : (
-                    <button className="link-btn small limit-btn" onClick={() => setEditing(c.id)}>
-                      {r.limit_cents != null ? "Change limit" : "Set a limit"}
-                    </button>
-                  ))}
-              </li>
-            )
-          })}
-        </ul>
+        {rows.length === 0 && <div className="empty">{hidden.length ? "Nothing spent this month in the categories shown" : "Nothing spent this month yet"}</div>}
+        <NestedRows
+          rows={nest(rows, o.categories)}
+          cats={o.categories}
+          line={line}
+          own={(r) => <OwnRow cents={r.own_cents ?? 0} count={r.own_count ?? 0} one="purchase" href={listOf(`${r.category_id}x`)} />}
+        />
       </FoldCard>
       {others.length > 0 && (
         <FoldCard id="sp-nothing" title="Nothing spent yet">
           <ul className="chip-list">
             {others.map((c) =>
-              editing === c.id ? (
+              editing === `-${c.id}` ? (
                 <li key={c.id} style={{ flexBasis: "100%" }}>
                   <LimitEditor category={c} month={d.month.key} limit={null} run={run} onDone={() => setEditing(null)} />
                 </li>
               ) : (
                 <li key={c.id}>
-                  <button className="pill" onClick={() => setEditing(c.id)} title="Set a limit">
+                  <button className="pill" onClick={() => setEditing(`-${c.id}`)} title="Set a limit">
                     <CategoryMark c={c} />
                     {c.name}
                   </button>
@@ -173,7 +212,8 @@ function MonthlyBudget({ d, run }: { d: Data; run: PageProps["run"] }) {
   const [editing, setEditing] = useState(false)
   const [start, setStart] = useState("")
   const budget = d.budget_cents
-  const left = budget == null ? 0 : budget - d.total_cents
+  const spent = d.budget_spent_cents ?? d.total_cents
+  const left = budget == null ? 0 : budget - spent
   const due = d.bills_due_cents ?? 0
   // Today counts as a day you can still spend on.
   const days = d.month.days_in_month - d.month.day + 1
@@ -200,11 +240,12 @@ function MonthlyBudget({ d, run }: { d: Data; run: PageProps["run"] }) {
         <>
           <span style={{ fontSize: 14 }}>
             <b className={`num ${left < 0 ? "bad" : "good"}`}>{money(Math.abs(left))}</b> {left < 0 ? "over your" : "left of"} {money(budget)}{left < 0 ? " budget" : ""}
+            {spent !== d.total_cents && " · Counts every category"}
             {d.month.current && left > 0 && due > 0 && ` · ${money(due)} of bills still due`}
             {d.month.current && left - due > 0 && ` · Safe to spend ${money((left - due) / Math.max(1, days))} a day`}
           </span>
           <div className="bar">
-            <div style={{ width: `${Math.min(100, Math.max(1.5, (d.total_cents / budget) * 100))}%`, background: left < 0 ? "var(--bad)" : "var(--chart-line)" }} />
+            <div style={{ width: `${Math.min(100, Math.max(1.5, (spent / budget) * 100))}%`, background: left < 0 ? "var(--bad)" : "var(--chart-line)" }} />
           </div>
         </>
       )}
@@ -250,6 +291,12 @@ export function CategoryDetail({ id, o, version, run, kind }: PageProps & { id: 
   if (!d) return waiting
   const c = d.category
   const color = categoryColor(c)
+  const page = income ? "income" : "spending"
+  const under = childrenOf(id, o.categories)
+  const family = new Set([id, ...under.map((x) => x.id)])
+  const parents = parentsOf(c, o.categories)
+  const ownList = `#/transactions?category=${id}x&show=all&counts=${page}&from=${d.month.key}-01&to=${d.month.key}-${d.month.days_in_month}`
+  const over = d.limit_cents != null && d.spent_cents > d.limit_cents
   const average = usualMonth(d.trend, o.today, d.history_from)
   // Opened from Settings → Categories, Back goes there.
   const back = new URLSearchParams(location.hash.split("?")[1] ?? "").get("from") === "categories"
@@ -261,6 +308,17 @@ export function CategoryDetail({ id, o, version, run, kind }: PageProps & { id: 
         <MonthSwitch monthKey={month ?? d.month.key} label={d.month.label} current={!month || d.month.current} onChange={(k) => setMonth(k && k >= o.today.slice(0, 7) ? undefined : k)} />
       </PageHead>
       {trouble}
+      {parents.length > 0 && (
+        <p className="hint">
+          Part of{" "}
+          {parents.map((p, i) => (
+            <Fragment key={p.id}>
+              {i > 0 && ", "}
+              <a href={`#/${page}/${p.id}?month=${d.month.key}`}>{p.name}</a>
+            </Fragment>
+          ))}
+        </p>
+      )}
       <div className="kpis">
         <Stat label={income ? "Received" : "Spent"} value={money(d.spent_cents)} sub={d.month.current ? `Since ${txnDate(d.month.start)}` : `Over ${monthTitle(d.month.key, o.today)}`} />
         <Stat label="Average" value={money(average.cents)} sub={average.months ? `Over the last ${average.months === 1 ? "month" : `${average.months} months`}` : "Not enough history yet"} />
@@ -274,6 +332,8 @@ export function CategoryDetail({ id, o, version, run, kind }: PageProps & { id: 
             ) : (
               <>
                 <span className="value num">{d.limit_cents != null ? money(d.limit_cents) : "None"}</span>
+                {d.limit_cents != null && <span className={`sub ${over ? "bad" : ""}`}>{over ? `${money(d.spent_cents - d.limit_cents)} over` : `${money(d.limit_cents - d.spent_cents)} left`}</span>}
+                {under.length > 0 && <span className="sub">Includes {listed(under.map((x) => x.name))}</span>}
                 <button className="link-btn small" onClick={() => setEditing(true)}>
                   {d.limit_cents != null ? "Change" : "Set a limit"}
                 </button>
@@ -300,6 +360,23 @@ export function CategoryDetail({ id, o, version, run, kind }: PageProps & { id: 
           </ul>
         </FoldCard>
       </div>
+      {under.length > 0 && (
+        <FoldCard id="cat-children" title="Subcategories">
+          <CategoryRows
+            rows={[...(d.children ?? [])].sort((a, b) => b.spent_cents - a.spent_cents).map((r) => ({ row: { ...r, total_cents: r.spent_cents }, under: [] }))}
+            cats={o.categories}
+            parent={id}
+            one={income ? "deposit" : "purchase"}
+            alone={() => ownList}
+            href={(x) => `#/${page}/${x}?month=${d.month.key}`}
+          />
+          {!!d.own_cents && (
+            <ul className="cat-list flat">
+              <OwnRow cents={d.own_cents} count={d.own_count ?? 0} one={income ? "deposit" : "purchase"} href={ownList} />
+            </ul>
+          )}
+        </FoldCard>
+      )}
       <FoldCard id="cat-transactions" className="tx-card" title={d.rows.length === 1 ? "1 transaction" : `${d.rows.length} transactions`}>
         <TxnTable
           rows={d.rows}
@@ -307,7 +384,7 @@ export function CategoryDetail({ id, o, version, run, kind }: PageProps & { id: 
           onOpen={setOpenId}
           under={(t) => <div className="raw">{t.account}</div>}
           amount={(t) =>
-            elsewhere(t, id)
+            elsewhere(t, family)
               ? { tone: "muted", text: <>{signed(t.amount_cents)}<div className="raw">Counted in {o.categories.find((x) => x.id === t.category_id)?.name ?? "another category"}</div></> }
               : { tone: shown(t) > 0 ? "good" : "", text: <>{signed(shown(t))}{shown(t) !== t.amount_cents && <div className="raw">of {money(Math.abs(t.amount_cents))} (split)</div>}</> }
           }
@@ -322,7 +399,7 @@ export function CategoryDetail({ id, o, version, run, kind }: PageProps & { id: 
 /** A split shows the part counted in this category. */
 const shown = (t: SpendingCategoryPage["rows"][number]) => t.in_category_cents ?? t.amount_cents
 /** Filed here too, but its money counts in its main category. */
-const elsewhere = (t: Txn, id: number) => t.category_id !== id && !!t.also_category_ids?.includes(id)
+const elsewhere = (t: Txn & { in_category_cents?: number }, family: Set<number>) => !t.in_category_cents && !family.has(t.category_id ?? 0) && !!t.also_category_ids?.some((x) => family.has(x))
 
 /** Whether your history covers a month from its start, so it can be compared with another. */
 const fullFrom = (month: string, from?: string | null) => !from || from.slice(0, 10) <= `${month}-07`
@@ -341,11 +418,9 @@ export function usualMonth(trend: Data["trend"], today: string, from?: string | 
   return { cents: mean(counted), months: counted.length, rate: counted.length > 1 ? growth(mean(counted), mean(counted.slice(0, -1))) : null }
 }
 
-/** What's left under the limits you set, category by category (going over one doesn't use up another). */
-export function limitsOver(rows: { spent_cents: number; limit_cents: number | null }[]) {
-  return rows.reduce((s, r) => s + (r.limit_cents == null ? 0 : Math.max(0, r.spent_cents - r.limit_cents)), 0)
-}
-
-export function limitsLeft(rows: { spent_cents: number; limit_cents: number | null }[]) {
-  return rows.reduce((s, r) => s + (r.limit_cents == null ? 0 : Math.max(0, r.limit_cents - r.spent_cents)), 0)
+/** "1 of 5 limits over · ". Limits aren't added up: one category's money can count toward several. */
+export function limitsLine(rows: { spent_cents: number; limit_spent_cents?: number; limit_cents: number | null }[]) {
+  const set = rows.filter((r) => r.limit_cents != null)
+  const over = set.filter((r) => (r.limit_spent_cents ?? r.spent_cents) > r.limit_cents!).length
+  return set.length ? `${over || "None"} of ${set.length} limit${set.length === 1 ? "" : "s"} over · ` : ""
 }
