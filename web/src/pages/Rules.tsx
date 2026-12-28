@@ -4,6 +4,7 @@ import { CategoryMark } from "../components/CategoryMark"
 import { api, type Rule, type RuleChange, type RulesPage as Data } from "../api"
 import { cap, money, shortDate, signed, toInput } from "../format"
 import { CategorySelect } from "../components/Transactions"
+import { AlsoPicker, fitting } from "../components/AlsoPicker"
 import { BackLink, useReturnFocus } from "../components/Bits"
 import { confirmDialog } from "../confirm"
 import { FoldCard } from "../components/Fold"
@@ -14,6 +15,7 @@ interface Draft {
   match: string
   pattern: string
   set_category_id: string
+  also: number[]
   account_id: string
   amount_min: string
   amount_max: string
@@ -21,12 +23,13 @@ interface Draft {
   enabled: boolean
 }
 
-const blank = (pattern = ""): Draft => ({ field: "payee", match: "contains", pattern, set_category_id: "", account_id: "", amount_min: "", amount_max: "", priority: "100", enabled: true })
+const blank = (pattern = ""): Draft => ({ field: "payee", match: "contains", pattern, set_category_id: "", also: [], account_id: "", amount_min: "", amount_max: "", priority: "100", enabled: true })
 const draftOf = (r: Rule): Draft => ({
   field: r.field,
   match: r.match,
   pattern: r.pattern,
   set_category_id: String(r.category_id),
+  also: r.also_category_ids,
   account_id: r.account_id ?? "",
   amount_min: toInput(r.amount_min_cents),
   amount_max: toInput(r.amount_max_cents),
@@ -36,7 +39,7 @@ const draftOf = (r: Rule): Draft => ({
 
 /** What the rule would do, with a few of the rows it moves. */
 export function previewText(count: number, changes: RuleChange[]) {
-  const rows = changes.map((c) => `${cap(shortDate(c.date))} · ${c.title} · ${signed(c.amount_cents)} → ${c.category ?? "Uncategorized"}`)
+  const rows = changes.map((c) => `${cap(shortDate(c.date))} · ${c.title} · ${signed(c.amount_cents)} → ${c.category ?? "Uncategorized"}${c.also?.length ? `, also in ${c.also.join(", ")}` : ""}`)
   if (count > changes.length) rows.push(`and ${(count - changes.length).toLocaleString()} more`)
   return [`Saving this rule changes ${count.toLocaleString()} transaction${count === 1 ? "" : "s"}`, ...rows].join("\n")
 }
@@ -45,7 +48,11 @@ function RuleForm({ draft, data, o, submit, onSave, onCancel }: { draft: Draft; 
   useReturnFocus()
   const [d, setD] = useState(draft)
   const [more, setMore] = useState(!!(draft.account_id || draft.amount_min || draft.amount_max))
-  const set = (k: keyof Draft) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => setD({ ...d, [k]: e.target.value })
+  const main = o.categories.find((c) => c.id === Number(d.set_category_id))
+  const pickMain = (id: number) => {
+    setD({ ...d, set_category_id: String(id), also: fitting(d.also, id, o.categories) })
+  }
+  const set = (k: Exclude<keyof Draft, "also" | "enabled">) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => setD({ ...d, [k]: e.target.value })
   return (
     <form
       className="rule-form"
@@ -73,8 +80,10 @@ function RuleForm({ draft, data, o, submit, onSave, onCancel }: { draft: Draft; 
         </select>
         <input className="input" autoFocus aria-label="Text to match" required maxLength={200} placeholder="UBER" value={d.pattern} onChange={set("pattern")} style={{ width: 200 }} />
         <span>file it under</span>
-        <CategorySelect cats={o.categories} value={d.set_category_id ? Number(d.set_category_id) : ""} label="Category" onChange={(c) => setD({ ...d, set_category_id: String(c) })} />
+        <CategorySelect cats={o.categories} value={d.set_category_id ? Number(d.set_category_id) : ""} label="Category" onChange={pickMain} />
       </div>
+      {main && <AlsoPicker main={main} also={d.also} categories={o.categories} onChange={(also) => setD({ ...d, also })} />}
+      {main && d.also.length > 0 && <div className="hint">The money counts in {main.name}. It's listed in the others too</div>}
       {more ? (
         <div className="form-grid">
           <label>
@@ -123,11 +132,13 @@ function RuleForm({ draft, data, o, submit, onSave, onCancel }: { draft: Draft; 
 
 export function RulesPage({ o, version, run, query, search }: PageProps & { query: string; search?: React.ReactNode }) {
   const { d: data, trouble, waiting } = useLoad<Data>(() => api.rules(), [version])
-  const prefill = new URLSearchParams(location.hash.split("?")[1] ?? "").get("pattern")
+  // "Make a rule" on a transaction: its merchant and the categories it's in.
+  const asked = new URLSearchParams(location.hash.split("?")[1] ?? "")
+  const prefill = asked.get("pattern")
   const [editing, setEditing] = useState<number | "new" | null>(prefill ? "new" : null)
   if (!data) return waiting
   const save = (id: number | null) => async (d: Draft) => {
-    const form = { ...d, enabled: d.enabled ? "1" : "0" }
+    const form = { ...d, also: d.also.join(","), enabled: d.enabled ? "1" : "0" }
     // Say how much a rule would change before it changes anything.
     try {
       const { count, changes } = await api.previewRule(id, form)
@@ -142,6 +153,20 @@ export function RulesPage({ o, version, run, query, search }: PageProps & { quer
       if (prefill) history.replaceState(null, "", "#/rules")
     }
     return ok
+  }
+  // A merchant's own rule goes before broader ones, so a second rule would do nothing: change that one instead.
+  const own = prefill ? data.rules.find((r) => r.field === "payee" && r.match === "equals" && r.pattern === prefill.trim().toUpperCase()) : undefined
+  const start = (): Draft => {
+    const draft = own ? { ...draftOf(own), enabled: true } : blank(prefill ?? "")
+    const live = o.categories.filter((c) => !c.archived)
+    const main = live.find((c) => c.id === Number(asked.get("category")))
+    if (!main) return draft
+    const also = (asked.get("also") ?? "").split(",").map(Number).filter((id) => live.some((c) => c.id === id))
+    return { ...draft, set_category_id: String(main.id), also: fitting(also, main.id, live) }
+  }
+  const cancelNew = () => {
+    if (prefill) history.replaceState(history.state, "", "#/rules")
+    setEditing(null)
   }
   const label = (list: Data["fields"], k: string) => list.find((x) => x.key === k)?.label ?? k
   const q = query.trim().toUpperCase()
@@ -167,8 +192,8 @@ export function RulesPage({ o, version, run, query, search }: PageProps & { quer
       {trouble}
       {editing === "new" && (
         <section className="card">
-          <h2>New rule</h2>
-          <RuleForm draft={blank(prefill ?? "")} data={data} o={o} submit="Save rule" onSave={save(null)} onCancel={() => setEditing(null)} />
+          <h2>{own ? "Change this merchant's rule" : "New rule"}</h2>
+          <RuleForm draft={start()} data={data} o={o} submit="Save rule" onSave={save(own?.id ?? null)} onCancel={cancelNew} />
         </section>
       )}
       <FoldCard id="ru-rules" title={`${rules.length} rule${rules.length === 1 ? "" : "s"}`}>
@@ -182,6 +207,7 @@ export function RulesPage({ o, version, run, query, search }: PageProps & { quer
                   <RuleForm draft={draftOf(r)} data={data} o={o} submit="Save" onSave={save(r.id)} onCancel={() => setEditing(null)} />
                 </li>
               )
+            const also = r.also_category_ids.flatMap((id) => o.categories.find((x) => x.id === id)?.name ?? [])
             const extra = [r.account_name, r.amount_min_cents != null && `${money(r.amount_min_cents)}+`, r.amount_max_cents != null && `up to ${money(r.amount_max_cents)}`].filter(Boolean)
             return (
               <li key={r.id} className={`rec ${r.enabled ? "" : "paused"}`}>
@@ -189,6 +215,7 @@ export function RulesPage({ o, version, run, query, search }: PageProps & { quer
                 <div className="grow">
                   <div className="t">
                     {label(data.fields, r.field)} {label(data.matches, r.match)} <code>{r.pattern}</code> → {c?.name ?? "?"}
+                    {also.length > 0 && `, also in ${also.join(", ")}`}
                     {c?.archived && " (archived, so this rule is off)"}
                   </div>
                   <div className="s">

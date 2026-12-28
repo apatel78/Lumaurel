@@ -307,7 +307,10 @@ pub const TXN_ROW_SELECT: &str = r"SELECT t.id, t.account_id, coalesce(a.display
     t.amount_cents, t.description_raw, t.payee_normalized, t.pending, t.category_id, t.category_locked, t.kind, t.note,
     (t.review_ignored OR EXISTS (SELECT 1 FROM review_ignored_payees i WHERE i.payee_normalized = t.payee_normalized)) AS ignored,
     array_remove(t.also_category_ids, t.category_id) AS also_category_ids,
-    (SELECT min(r.id) FROM category_rules r WHERE r.field = 'payee' AND r.match = 'equals' AND r.enabled AND r.pattern = t.payee_normalized AND r.set_category_id = t.category_id) AS merchant_rule,
+    (SELECT min(r.id) FROM category_rules r WHERE r.field = 'payee' AND r.match = 'equals' AND r.enabled AND r.pattern = t.payee_normalized AND r.set_category_id = t.category_id
+       -- With the same other categories too (new ones don't get an archived one).
+       AND array_remove(t.also_category_ids, t.category_id) <@ r.also_category_ids
+       AND NOT EXISTS (SELECT 1 FROM categories c WHERE c.id = ANY(r.also_category_ids) AND NOT c.archived AND c.id <> ALL(t.also_category_ids))) AS merchant_rule,
     (SELECT count(*) FROM transaction_splits s WHERE s.transaction_id = t.id) AS split_count,
     t.display_name, al.display_name AS alias, t.trip_id, tr.name AS trip_name,
     t.source_txn_id LIKE 'by-hand:%' AS by_hand,

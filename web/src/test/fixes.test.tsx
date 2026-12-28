@@ -6,6 +6,7 @@ import { api, type Account, type Category, type Overview, type Series, type Txn 
 import { AreaChart } from "../components/Charts"
 import { Chips } from "../components/Bits"
 import { costGain } from "../components/Cards"
+import { ReviewByMerchant } from "../components/ReviewByMerchant"
 import { Sidebar } from "../components/Sidebar"
 import { keepFocus } from "../focus"
 import { Holdings } from "../pages/Investments"
@@ -19,6 +20,7 @@ import { mayStartDemo } from "../demo"
 import { changed, pct } from "../format"
 import { AccountsPage } from "../pages/Accounts"
 import { RecurringPage } from "../pages/Recurring"
+import { RulesPage } from "../pages/Rules"
 import { usualMonth } from "../pages/Spending"
 import { TripPage } from "../pages/Trips"
 
@@ -503,6 +505,73 @@ describe("a transaction's categories", () => {
     expect(always().checked).toBe(true)
     await act(async () => always().click())
     expect(remove).toHaveBeenCalledWith(7)
+  })
+})
+
+describe("a rule's categories", () => {
+  const cat = (id: number, name: string, kind = "expense") => ({ id, key: null, name, kind, color: "#888888", icon: null, archived: false }) as unknown as Category
+  const cats = [cat(1, "Dining"), cat(2, "Travel"), cat(3, "Pay", "income"), cat(4, "Health")]
+  const rule = { id: 7, field: "payee", match: "contains", pattern: "CORNER", priority: 100, amount_min_cents: null, amount_max_cents: null, enabled: true, match_count: 2, category_id: 1, also_category_ids: [2], account_id: null, account_name: null }
+  const pick = (label: string, value: string) =>
+    act(async () => {
+      const s = document.querySelector<HTMLSelectElement>(`[aria-label='${label}']`)!
+      s.value = value
+      s.dispatchEvent(new Event("change", { bubbles: true }))
+    })
+  const press = (text: string) => act(async () => [...document.querySelectorAll("button")].find((b) => b.textContent!.trim() === text)!.click())
+  const open = async () => {
+    serve({ "/api/v1/rules": { rules: [rule], fields: [{ key: "payee", label: "Merchant name" }], matches: [{ key: "contains", label: "contains" }] } })
+    await render(<RulesPage o={{ ...o, categories: cats }} version={0} run={async (p) => (await p, true)} onChanged={() => {}} query="" />)
+  }
+  it("can be several, listed and saved with it", async () => {
+    const save = vi.spyOn(api, "saveRule").mockResolvedValue({ message: "" })
+    vi.spyOn(api, "previewRule").mockResolvedValue({ count: 0, changes: [] })
+    await open()
+    expect(document.body.textContent).toContain("→ Dining, also in Travel")
+    await press("Edit")
+    await pick("Add another category", "4")
+    await press("Save")
+    expect(save).toHaveBeenCalledWith(7, expect.objectContaining({ set_category_id: "1", also: "2,4" }))
+  })
+  it("come along from a transaction's Make a rule, changing the merchant's own rule if it has one", async () => {
+    const save = vi.spyOn(api, "saveRule").mockResolvedValue({ message: "" })
+    vi.spyOn(api, "previewRule").mockResolvedValue({ count: 0, changes: [] })
+    const from = async (match: string) => {
+      await render(<TxnPanel t={txn({ merchant: "CORNER", category_id: 4, also_category_ids: [2] })} categories={cats} trips={[]} onClose={() => {}} run={async () => true} />)
+      const href = [...document.querySelectorAll("a")].find((a) => a.textContent === "Make a rule")!.getAttribute("href")!
+      // As a click on it does: the address first, then the panel goes.
+      history.replaceState(null, "", href)
+      await render(null)
+      serve({ "/api/v1/rules": { rules: [{ ...rule, match }], fields: [{ key: "payee", label: "Merchant name" }], matches: [{ key: "contains", label: "contains" }, { key: "equals", label: "is exactly" }] } })
+      await render(<RulesPage o={{ ...o, categories: cats }} version={0} run={async (p) => (await p, true)} onChanged={() => {}} query="" />)
+      await press("Save rule")
+      await render(null)
+    }
+    const wanted = expect.objectContaining({ pattern: "CORNER", set_category_id: "4", also: "2" })
+    await from("contains")
+    expect(save).toHaveBeenLastCalledWith(null, wanted)
+    await from("equals")
+    expect(save).toHaveBeenLastCalledWith(7, wanted)
+  })
+  it("can be several when you file a merchant under To review", async () => {
+    vi.spyOn(api, "review").mockResolvedValue({
+      groups: [{ payee: "SHOP", name: "Shop", count: 1, total_cents: -100, first_date: "2026-12-01", last_date: "2026-12-01", suggestion: null, rows: [txn({ id: "a" })] }],
+    })
+    const save = vi.fn(async () => true)
+    await render(<ReviewByMerchant cats={cats} version="1" onSave={save} onIgnore={save} />)
+    expect(document.querySelector("[aria-label='Add another category']")).toBeNull()
+    await pick("Category for Shop", "1")
+    await pick("Add another category", "2")
+    await act(async () => document.querySelector<HTMLInputElement>(".check input")!.click())
+    await press("Save")
+    expect(save).toHaveBeenCalledWith(["a"], 1, true, [2])
+  })
+  it("drops the others when the main one is of another kind", async () => {
+    await open()
+    await press("Edit")
+    expect(document.querySelector("[aria-label='Remove Travel']")).not.toBeNull()
+    await pick("Category", "3")
+    expect(document.querySelector("[aria-label='Remove Travel']")).toBeNull()
   })
 })
 

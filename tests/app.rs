@@ -3710,14 +3710,14 @@ async fn one_charge_can_be_in_several_categories_but_counts_once(db: PgPool) {
     assert_eq!((&page["spent_cents"], &row(page.clone()).unwrap()["in_category_cents"]), (&json!(0), &json!(0)));
     assert_eq!(a.get_api("/api/v1/spending").await["total_cents"], 7_000);
 
-    // Always is for the main one only, and rules leave the others alone.
+    // Always files the merchant's others the same way, extras included.
     a.post_api(&format!("/transactions/{id}/category"), &[("category_id", dining.to_string()), ("always", "1".into())]).await;
     a.post_api("/settings/rules/rerun", &[]).await;
     let all = a.get_api("/api/v1/transactions").await;
     let r = row(all.clone()).unwrap();
     assert_eq!((&r["also_category_ids"], r["merchant_rule"].is_i64()), (&json!([travel, health]), true));
     let o = all["rows"].as_array().unwrap().iter().find(|r| r["id"] == other.to_string()).cloned().unwrap();
-    assert_eq!((&o["category_id"], &o["also_category_ids"]), (&json!(dining), &json!([])));
+    assert_eq!((&o["category_id"], &o["also_category_ids"]), (&json!(dining), &json!([travel, health])));
 
     // Making another one the main takes it off the extras; undoing a bulk change puts both back.
     a.post_api("/transactions/bulk_category", &[("ids", id.to_string()), ("category_id", travel.to_string())]).await;
@@ -3734,6 +3734,119 @@ async fn one_charge_can_be_in_several_categories_but_counts_once(db: PgPool) {
     assert_eq!(a.post_api(&format!("/transactions/{id}/splits"), &split).await.status, StatusCode::OK);
     assert_eq!(row(a.get_api("/api/v1/transactions").await).unwrap()["also_category_ids"], json!([]));
     assert_eq!(a.post_api(&also, &ids(&[travel])).await.status, StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_rule_can_file_under_several_categories(db: PgPool) {
+    let mut a = app(db);
+    a.sign_in().await;
+    let card = plain_account(&a, "Card", "credit_card").await;
+    let (dining, travel, health, pay) = (a.category_id("Dining").await, a.category_id("Travel").await, a.category_id("Health").await, a.category_id("Paycheck").await);
+    let auto = plain_txn(&a, card, 0, -6_000, "CORNER SHOP", "expense").await;
+    let yours = plain_txn(&a, card, 0, -1_000, "CORNER SHOP", "expense").await;
+    a.post_api(&format!("/transactions/{yours}/category"), &[("category_id", dining.to_string())]).await;
+    let form = |also: Option<String>| {
+        let mut f = vec![("field", "payee".to_string()), ("match", "contains".into()), ("pattern", "corner".into()), ("set_category_id", dining.to_string()), ("enabled", "1".into())];
+        f.extend(also.map(|v| ("also", v)));
+        f
+    };
+    let filed = async |id: Uuid| -> (Option<i64>, Vec<i64>) {
+        sqlx::query_as("SELECT category_id, also_category_ids FROM transactions WHERE id = $1").bind(id).fetch_one(&a.state.db).await.unwrap()
+    };
+    for bad in [pay.to_string(), "999999".into(), "x".into()] {
+        assert_eq!(a.post_api("/settings/rules", &form(Some(bad.clone()))).await.status, StatusCode::UNPROCESSABLE_ENTITY, "{bad}");
+    }
+    assert_eq!(a.post_api("/settings/rules", &form(Some(format!("{travel},{dining},{travel}")))).await.status, StatusCode::OK);
+    assert_eq!(filed(auto).await, (Some(dining), vec![travel]));
+    assert_eq!(filed(yours).await, (Some(dining), vec![]), "one you filed yourself stays as it is");
+    assert_eq!(a.get_api("/api/v1/spending").await["total_cents"], 7_000, "counted once");
+    let rule = a.get_api("/api/v1/rules").await["rules"][0].clone();
+    assert_eq!(rule["also_category_ids"], json!([travel]));
+    let url = format!("/settings/rules/{}", rule["id"]);
+
+    // Changing nothing but the extras still moves what it filed, and the preview says so without saving.
+    let mut preview = form(Some(format!("{travel},{health}")));
+    preview.push(("preview", "1".into()));
+    let p = a.post_api(&url, &preview).await.json();
+    assert_eq!((&p["message"], &p["changes"][0]["also"]), (&json!("1"), &json!(["Travel", "Health"])));
+    assert_eq!(filed(auto).await.1, [travel]);
+    a.post_api(&url, &form(Some(format!("{travel},{health}")))).await;
+    assert_eq!(filed(auto).await.1, [travel, health]);
+    a.post_api(&url, &form(None)).await;
+    assert_eq!(filed(auto).await.1, [travel, health], "a form without the field keeps them");
+
+    // Off, it files nothing; back on, it does again. Deleting a category takes it off the rule.
+    let toggle = format!("/api/v1/rules/{}/toggle", rule["id"]);
+    a.post_api(&toggle, &[]).await;
+    assert!(filed(auto).await.1.is_empty());
+    a.post_api(&toggle, &[]).await;
+    assert_eq!(filed(auto).await.1, [travel, health]);
+    a.post_api(&format!("/settings/categories/{health}/archive"), &[("archived", "1".into())]).await;
+    assert_eq!(filed(auto).await.1, [travel, health], "what's already in an archived one stays");
+    a.post_api(&format!("/settings/categories/{health}/delete"), &[]).await;
+    assert_eq!(filed(auto).await.1, [travel]);
+    assert_eq!(a.get_api("/api/v1/rules").await["rules"][0]["also_category_ids"], json!([travel]));
+    a.post_api(&format!("{url}/delete"), &[]).await;
+    assert!(filed(auto).await.1.is_empty());
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn reviewing_a_merchant_can_file_it_under_several_categories(db: PgPool) {
+    let mut a = app(db);
+    a.sign_in().await;
+    let card = plain_account(&a, "Card", "credit_card").await;
+    let (dining, travel, pay) = (a.category_id("Dining").await, a.category_id("Travel").await, a.category_id("Paycheck").await);
+    let id = plain_txn(&a, card, 0, -6_000, "CORNER SHOP", "expense").await;
+    let save = |also: i64| vec![("ids", id.to_string()), ("category_id", dining.to_string()), ("always", "1".into()), ("also", also.to_string())];
+    assert_eq!(a.post_api("/transactions/bulk_category", &save(pay)).await.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(a.scalar::<i64>("SELECT count(*) FROM category_rules").await, 0, "nothing is saved when one doesn't fit");
+    assert_eq!(a.post_api("/transactions/bulk_category", &save(travel)).await.status, StatusCode::OK);
+    let row = a.get_api("/api/v1/transactions").await["rows"][0].clone();
+    assert_eq!((&row["category_id"], &row["also_category_ids"], row["merchant_rule"].is_i64()), (&json!(dining), &json!([travel]), true));
+    let new = plain_txn(&a, card, 0, -1_000, "CORNER SHOP", "expense").await;
+    a.post_api("/settings/rules/rerun", &[]).await;
+    let also = format!("SELECT array_to_string(also_category_ids, ',') FROM transactions WHERE id = '{new}'");
+    assert_eq!(a.scalar::<String>(&also).await, travel.to_string(), "new ones follow");
+    a.post_api("/transactions/bulk_undo", &[]).await;
+    assert_eq!(a.scalar::<i64>("SELECT count(*) FROM category_rules").await, 0);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn undoing_always_puts_a_rules_other_categories_back(db: PgPool) {
+    let mut a = app(db);
+    a.sign_in().await;
+    let card = plain_account(&a, "Card", "credit_card").await;
+    let (dining, travel, health) = (a.category_id("Dining").await, a.category_id("Travel").await, a.category_id("Health").await);
+    let one = plain_txn(&a, card, 0, -6_000, "CORNER SHOP", "expense").await;
+    let other = plain_txn(&a, card, 0, -1_000, "CORNER SHOP", "expense").await;
+    let always = [("category_id", dining.to_string()), ("always", "1".into())];
+    let also = |of: &str| format!("SELECT array_to_string(also_category_ids, ',') FROM {of}");
+    let (rule, others) = (also("category_rules"), also(&format!("transactions WHERE id = '{other}'")));
+    let category = format!("/transactions/{one}/category");
+    a.post_api(&category, &always).await;
+    a.post_api(&format!("/transactions/{one}/also"), &[("ids", travel.to_string())]).await;
+    assert_eq!((a.scalar::<String>(&rule).await, a.scalar::<String>(&others).await), (String::new(), String::new()), "adding one by hand is for that one");
+
+    let listed = a.get_api("/api/v1/transactions").await;
+    let on = |id: Uuid| listed["rows"].as_array().unwrap().iter().find(|r| r["id"] == id.to_string()).unwrap()["merchant_rule"].is_i64();
+    assert_eq!((on(one), on(other)), (false, true), "the switch is off until the rule files it the same way");
+
+    // The other one only gains a category, its main one stays: Undo has to notice that too.
+    a.post_api(&category, &always).await;
+    assert_eq!((a.scalar::<String>(&rule).await, a.scalar::<String>(&others).await), (travel.to_string(), travel.to_string()));
+    a.post_api("/transactions/bulk_undo", &[]).await;
+    assert_eq!((a.scalar::<String>(&rule).await, a.scalar::<String>(&others).await), (String::new(), String::new()));
+
+    // Many at once only pick the main one: the rule keeps the others that still fit.
+    a.post_api(&category, &always).await;
+    let bulk = [("ids", other.to_string()), ("category_id", health.to_string()), ("always", "1".into())];
+    a.post_api("/transactions/bulk_category", &bulk).await;
+    assert_eq!(a.scalar::<String>(&rule).await, travel.to_string());
+    let pay = a.category_id("Paycheck").await;
+    a.post_api("/transactions/bulk_category", &[("ids", other.to_string()), ("category_id", pay.to_string()), ("always", "1".into())]).await;
+    assert_eq!(a.scalar::<String>(&rule).await, "", "spending doesn't go with income");
+    a.post_api("/transactions/bulk_undo", &[]).await;
+    assert_eq!(a.scalar::<String>(&rule).await, travel.to_string());
 }
 
 #[sqlx::test(migrations = "./migrations")]

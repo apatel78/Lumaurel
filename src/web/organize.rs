@@ -778,9 +778,9 @@ pub async fn dismiss_recurring(State(st): State<AppState>, ctx: Ctx, Form(p): Pa
 
 /// GET /api/v1/rules — rule writes go through /settings/rules (JSON when asked).
 pub async fn rules(State(st): State<AppState>) -> Res {
-    let rows: Vec<(i64, String, String, String, i32, Option<i64>, Option<i64>, bool, i32, i64, Option<Uuid>, Option<String>)> = sqlx::query_as(
+    let rows: Vec<(i64, String, String, String, i32, Option<i64>, Option<i64>, bool, i32, i64, Option<Uuid>, Option<String>, Vec<i64>)> = sqlx::query_as(
         "SELECT r.id, r.field, r.match, r.pattern, r.priority, r.amount_min_cents, r.amount_max_cents, r.enabled, r.match_count,
-                r.set_category_id, r.account_id, coalesce(a.display_name, a.source_name)
+                r.set_category_id, r.account_id, coalesce(a.display_name, a.source_name), r.also_category_ids
          FROM category_rules r LEFT JOIN accounts a ON a.id = r.account_id ORDER BY r.priority, NOT (r.field = 'payee' AND r.match = 'equals'), r.id",
     )
     .fetch_all(&st.db)
@@ -789,7 +789,7 @@ pub async fn rules(State(st): State<AppState>) -> Res {
         .into_iter()
         .map(|r| {
             json!({ "id": r.0, "field": r.1, "match": r.2, "pattern": r.3, "priority": r.4, "amount_min_cents": r.5, "amount_max_cents": r.6,
-                    "enabled": r.7, "match_count": r.8, "category_id": r.9, "account_id": r.10, "account_name": r.11 })
+                    "enabled": r.7, "match_count": r.8, "category_id": r.9, "also_category_ids": r.12, "account_id": r.10, "account_name": r.11 })
         })
         .collect();
     Ok(Json(json!({

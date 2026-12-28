@@ -911,7 +911,7 @@ async fn pool_transactions(db: &mut PgConnection, dup: Uuid, kept: Uuid) -> sqlx
     // comes across too: without it a card payment loses its other half and reads as income.
     let (from, to): (Vec<Uuid>, Vec<Uuid>) = matched.iter().map(|(d, k)| (*d, *k)).unzip();
     sqlx::query(
-        "UPDATE transactions k SET category_id = d.category_id, kind = d.kind, transfer_group_id = d.transfer_group_id, updated_at = now()
+        "UPDATE transactions k SET category_id = d.category_id, also_category_ids = d.also_category_ids, kind = d.kind, transfer_group_id = d.transfer_group_id, updated_at = now()
          FROM UNNEST($1::uuid[], $2::uuid[]) AS v(d, k) JOIN transactions d ON d.id = v.d
          WHERE k.id = v.k AND k.category_id IS NULL AND d.category_id IS NOT NULL AND NOT k.category_locked AND NOT k.kind_locked
            AND NOT EXISTS (SELECT 1 FROM transaction_splits s WHERE s.transaction_id = k.id)",

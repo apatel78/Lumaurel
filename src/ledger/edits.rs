@@ -9,6 +9,8 @@ use crate::categorize::{classifier, engine};
 use crate::models::settings;
 
 pub const MAX_IDS: usize = 2000;
+/// How many categories besides the main one.
+pub const MAX_ALSO: usize = 10;
 
 #[derive(Debug, thiserror::Error)]
 pub enum EditError {
@@ -58,7 +60,7 @@ pub enum Reach {
 }
 
 /// Sets one category on transactions (removing any splits). With Reach::Always,
-/// also saves a rule for each payee and re-applies rules to all history; returns how many
+/// also saves a rule for each payee (with the other categories a single one is in) and re-applies rules to all history; returns how many
 /// others that moved, or None when no rule was saved. Call inside a transaction.
 pub async fn set_category(db: &mut PgConnection, ids: &[Uuid], category_id: i64, reach: Reach) -> Result<Option<usize>, EditError> {
     let ctx = classifier::load_context(&mut *db).await?;
@@ -86,7 +88,11 @@ pub async fn set_category(db: &mut PgConnection, ids: &[Uuid], category_id: i64,
             .execute(&mut *db)
             .await?;
     }
-    if reach == Reach::Always && save_rules(&mut *db, ids, cat.id).await? {
+    let also: Option<Vec<i64>> = match ids {
+        [id] if reach == Reach::Always => sqlx::query_scalar("SELECT also_category_ids FROM transactions WHERE id = $1").bind(id).fetch_optional(&mut *db).await?,
+        _ => None,
+    };
+    if reach == Reach::Always && save_rules(&mut *db, ids, cat.id, also.as_deref()).await? {
         return Ok(Some(classifier::classify_range(&mut *db, None, None).await?.changed));
     }
     // Re-pair around the edit (e.g. the other side of an un-marked transfer).
@@ -94,24 +100,32 @@ pub async fn set_category(db: &mut PgConnection, ids: &[Uuid], category_id: i64,
     Ok(None)
 }
 
-/// Saves a rule for each payee of these transactions, for new ones. Changes no transaction itself; returns
+/// Saves a rule for each payee of these transactions, for new ones. `also`: the other categories it files them under;
+/// None keeps the ones a rule already had that still fit its main one. Changes no transaction itself; returns
 /// whether there was a payee to save one for. Call inside a transaction.
-pub async fn save_rules(db: &mut PgConnection, ids: &[Uuid], category_id: i64) -> sqlx::Result<bool> {
+pub async fn save_rules(db: &mut PgConnection, ids: &[Uuid], category_id: i64, also: Option<&[i64]>) -> sqlx::Result<bool> {
     let payees: Vec<String> = sqlx::query_scalar("SELECT DISTINCT payee_normalized FROM transactions WHERE id = ANY($1) AND payee_normalized <> '' ORDER BY 1")
         .bind(ids)
         .fetch_all(&mut *db)
         .await?;
     for payee in &payees {
-        let n = sqlx::query("UPDATE category_rules SET set_category_id = $2, enabled = true WHERE field = 'payee' AND match = 'equals' AND pattern = $1")
+        let n = sqlx::query(
+            "UPDATE category_rules SET set_category_id = $2, enabled = true,
+               also_category_ids = ARRAY(SELECT x.id FROM unnest(coalesce($3, also_category_ids)) WITH ORDINALITY AS x(id, n) JOIN categories c ON c.id = x.id
+                                         WHERE x.id <> $2 AND c.kind = (SELECT kind FROM categories WHERE id = $2) ORDER BY x.n)
+             WHERE field = 'payee' AND match = 'equals' AND pattern = $1",
+        )
             .bind(payee)
             .bind(category_id)
+            .bind(also)
             .execute(&mut *db)
             .await?
             .rows_affected();
         if n == 0 {
-            sqlx::query("INSERT INTO category_rules (field, match, pattern, set_category_id) VALUES ('payee', 'equals', $1, $2)")
+            sqlx::query("INSERT INTO category_rules (field, match, pattern, set_category_id, also_category_ids) VALUES ('payee', 'equals', $1, $2, coalesce($3, '{}'))")
                 .bind(payee)
                 .bind(category_id)
+                .bind(also)
                 .execute(&mut *db)
                 .await?;
         }
@@ -173,7 +187,7 @@ const UNDO_KEPT: i64 = 10;
 /// Notes the merchant rules a bulk change is about to save over (or add), so undoing it takes them back too.
 pub async fn remember_rules(db: &mut PgConnection, ids: &[Uuid]) -> sqlx::Result<()> {
     let before: Option<serde_json::Value> = sqlx::query_scalar(
-        "SELECT jsonb_agg(jsonb_build_object('payee', p.payee, 'rule', r.id, 'category_id', r.set_category_id, 'enabled', r.enabled))
+        "SELECT jsonb_agg(jsonb_build_object('payee', p.payee, 'rule', r.id, 'category_id', r.set_category_id, 'also', r.also_category_ids, 'enabled', r.enabled))
          FROM (SELECT DISTINCT payee_normalized AS payee FROM transactions WHERE id = ANY($1) AND payee_normalized <> '') p
          LEFT JOIN category_rules r ON r.field = 'payee' AND r.match = 'equals' AND r.pattern = p.payee",
     )
@@ -188,16 +202,17 @@ async fn undo_rules(db: &mut PgConnection, before: &serde_json::Value) -> sqlx::
         return Ok(());
     }
     sqlx::query(
-        "DELETE FROM category_rules r USING jsonb_to_recordset($1) AS b(payee text, rule bigint, after bigint)
-         WHERE b.rule IS NULL AND r.set_category_id IS NOT DISTINCT FROM b.after AND r.field = 'payee' AND r.match = 'equals' AND r.pattern = b.payee",
+        "DELETE FROM category_rules r USING jsonb_to_recordset($1) AS b(payee text, rule bigint, after bigint, after_also bigint[])
+         WHERE b.rule IS NULL AND r.set_category_id IS NOT DISTINCT FROM b.after AND r.also_category_ids = coalesce(b.after_also, r.also_category_ids) AND r.field = 'payee' AND r.match = 'equals' AND r.pattern = b.payee",
     )
     .bind(before)
     .execute(&mut *db)
     .await?;
     sqlx::query(
-        "UPDATE category_rules r SET set_category_id = b.category_id, enabled = b.enabled
-         FROM jsonb_to_recordset($1) AS b(rule bigint, category_id bigint, enabled boolean, after bigint)
-         WHERE r.id = b.rule AND r.set_category_id IS NOT DISTINCT FROM b.after AND EXISTS (SELECT 1 FROM categories c WHERE c.id = b.category_id)",
+        "UPDATE category_rules r SET set_category_id = b.category_id, enabled = b.enabled,
+           also_category_ids = ARRAY(SELECT x.id FROM unnest(coalesce(b.also, '{}')) WITH ORDINALITY AS x(id, n) JOIN categories c ON c.id = x.id ORDER BY x.n)
+         FROM jsonb_to_recordset($1) AS b(rule bigint, category_id bigint, also bigint[], enabled boolean, after bigint, after_also bigint[])
+         WHERE r.id = b.rule AND r.set_category_id IS NOT DISTINCT FROM b.after AND r.also_category_ids = coalesce(b.after_also, r.also_category_ids) AND EXISTS (SELECT 1 FROM categories c WHERE c.id = b.category_id)",
     )
     .bind(before)
     .execute(&mut *db)
@@ -226,14 +241,14 @@ pub async fn keep_changes(db: &mut PgConnection, ids: &[Uuid]) -> sqlx::Result<U
            coalesce((SELECT jsonb_agg(to_jsonb(s) ORDER BY s.id) FROM transaction_splits s WHERE s.transaction_id = t.id), '[]'))))
          FROM bulk_before b JOIN transactions t ON t.id = b.id
          WHERE t.id = ANY($1)
-           OR (t.category_id, t.category_locked, t.kind, t.transfer_group_id) IS DISTINCT FROM (b.category_id, b.category_locked, b.kind, b.transfer_group_id)",
+           OR (t.category_id, t.also_category_ids, t.category_locked, t.kind, t.transfer_group_id) IS DISTINCT FROM (b.category_id, b.also_category_ids, b.category_locked, b.kind, b.transfer_group_id)",
     )
     .bind(ids)
     .fetch_one(&mut *db)
     .await?;
     let rules: Option<serde_json::Value> = sqlx::query_scalar(
-        "SELECT jsonb_agg(b || jsonb_build_object('after', (SELECT r.set_category_id FROM category_rules r WHERE r.field = 'payee' AND r.match = 'equals' AND r.pattern = b->>'payee')))
-         FROM jsonb_array_elements($1) b",
+        "SELECT jsonb_agg(b || jsonb_build_object('after', r.set_category_id, 'after_also', r.also_category_ids))
+         FROM jsonb_array_elements($1) b LEFT JOIN category_rules r ON r.field = 'payee' AND r.match = 'equals' AND r.pattern = b->>'payee' AND (b->>'rule' IS NULL OR r.id = (b->>'rule')::bigint)",
     )
     .bind(settings::get(&mut *db, UNDO_RULES).await?.filter(|v| v.is_array()).unwrap_or(serde_json::json!([])))
     .fetch_one(&mut *db)
@@ -300,8 +315,51 @@ pub async fn undo_bulk(db: &mut PgConnection, change: Option<Uuid>) -> Result<(u
     Ok((restored.len() as u64, left as u64))
 }
 
+/// The categories to file under besides `main`, without repeats: of its kind, and not too many. `had`: the ones it's in now.
+pub fn check_also(ctx: &engine::Context, main: &engine::CategoryInfo, ids: &[i64], had: &[i64]) -> Result<Vec<i64>, EditError> {
+    let mut also: Vec<i64> = vec![];
+    for c in ids {
+        // An archived category takes nothing new, but what's already in it can stay.
+        if !ctx.categories.get(c).is_some_and(|x| x.kind == main.kind && (!x.archived || had.contains(c))) {
+            return invalid("That category can't be added here");
+        }
+        if *c != main.id && !also.contains(c) {
+            also.push(*c);
+        }
+    }
+    if also.len() > MAX_ALSO {
+        return invalid("At most 10 more categories");
+    }
+    Ok(also)
+}
+
+/// Ids from a form, with commas between. One that isn't a number is 0, which no category has.
+pub fn id_list(text: &str) -> Vec<i64> {
+    text.split(',').map(str::trim).filter(|s| !s.is_empty()).map(|s| s.parse().unwrap_or(0)).collect()
+}
+
+/// `set_category` for many at once, and the other categories they all go under. `always` saves a rule per merchant for new
+/// ones too, without touching the ones you didn't pick. Without `also`, each keeps its others that still fit. Call inside a transaction.
+pub async fn set_categories(db: &mut PgConnection, ids: &[Uuid], category_id: i64, also: Option<&[i64]>, always: bool) -> Result<(), EditError> {
+    set_category(&mut *db, ids, category_id, Reach::Once).await?;
+    let also = match also {
+        Some(also) => {
+            let ctx = classifier::load_context(&mut *db).await?;
+            let Some(main) = ctx.categories.get(&category_id) else { return invalid("That category no longer exists") };
+            let also = check_also(&ctx, main, also, &[])?;
+            sqlx::query("UPDATE transactions SET also_category_ids = $2 WHERE id = ANY($1)").bind(ids).bind(&also).execute(&mut *db).await?;
+            Some(also)
+        }
+        None => None,
+    };
+    if always {
+        save_rules(&mut *db, ids, category_id, also.as_deref()).await?;
+    }
+    Ok(())
+}
+
 /// Files a transaction under these categories as well as its main one, replacing the ones it had. They're of the main one's
-/// kind, and only you can set them: rules and merchant memory only ever pick the main category.
+/// kind. A rule can set them too; merchant memory only ever picks the main category.
 pub async fn set_also(db: &mut PgConnection, id: Uuid, ids: &[i64]) -> Result<(), EditError> {
     let row: Option<(Option<i64>, Vec<i64>, bool)> = sqlx::query_as(
         "SELECT category_id, also_category_ids, EXISTS (SELECT 1 FROM transaction_splits s WHERE s.transaction_id = t.id) FROM transactions t WHERE id = $1 FOR UPDATE",
@@ -315,19 +373,7 @@ pub async fn set_also(db: &mut PgConnection, id: Uuid, ids: &[i64]) -> Result<()
     }
     let ctx = classifier::load_context(&mut *db).await?;
     let Some(main) = main.and_then(|m| ctx.categories.get(&m)) else { return invalid("Pick its main category first") };
-    let mut also: Vec<i64> = vec![];
-    for c in ids {
-        // An archived category takes nothing new, but what's already in it can stay.
-        if !ctx.categories.get(c).is_some_and(|x| x.kind == main.kind && (!x.archived || had.contains(c))) {
-            return invalid("That category can't be added here");
-        }
-        if *c != main.id && !also.contains(c) {
-            also.push(*c);
-        }
-    }
-    if also.len() > 10 {
-        return invalid("At most 10 more categories");
-    }
+    let also = check_also(&ctx, main, ids, &had)?;
     // Locked, so nothing re-files it. If you hadn't picked the main one yourself, it still teaches nothing about the merchant.
     sqlx::query("UPDATE transactions SET also_category_ids = $2, category_once = category_once OR NOT category_locked, category_locked = true, updated_at = now() WHERE id = $1")
         .bind(id)

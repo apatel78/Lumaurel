@@ -458,7 +458,7 @@ export function Transactions({ accounts, categories, uncategorized, query, onCle
           onNewOnes={(payee, on) => run(api.ignoreNewOnes(payee, on))}
           onRestore={mode === "ignored" ? (payee) => run(api.restoreReview(payee)) : undefined}
           version={`${version}-${reload}`}
-          onSave={(picked, c, always) => run(api.bulkCategory(picked, c, always))}
+          onSave={(picked, c, always, also) => run(api.bulkCategory(picked, c, always, also))}
         />
       ) : (
       <div className="tx-scroll">
