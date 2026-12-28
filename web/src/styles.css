@@ -936,7 +936,6 @@ tr.is-pending td.num { font-style: italic; opacity: 0.8; }
 .tx-mini { min-width: 0; }
 .tx-mini .merchant, .trip-card h2, .trip-card, .legend .grow { overflow-wrap: anywhere; min-width: 0; }
 .tx-sums { display: flex; flex-wrap: wrap; gap: 6px 20px; padding: 0 20px 12px; font-size: 13px; color: var(--muted); }
-.tx-sums b { color: var(--text); font-weight: 600; }
 .tx-mini td.muted { white-space: nowrap; }
 
 :root[data-theme="light"] .kpi .rate { background: color-mix(in srgb, currentColor 8%, transparent); }

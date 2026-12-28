@@ -5,7 +5,7 @@ import { api, type Account, type Category, type Msg, type Trip, type Txn, type T
 import { money, signed, txnDate } from "../format"
 import { AddTransaction } from "./AddTransaction"
 import { TxnPanel, useOpenRow } from "./TxnPanel"
-import { Failed, PendingTag } from "./Bits"
+import { Failed, PendingTag, Stat } from "./Bits"
 import { FoldHead, useCollapsed } from "./Fold"
 import { AccountFilter, AmountFilter, CategoryFilter, DateFilter, TypeFilter, type When, amountsIn, categoriesIn, hiddenIn, rangesOf } from "./FilterMenu"
 
@@ -286,10 +286,19 @@ export function Transactions({ accounts, categories, uncategorized, query, onCle
   })
 
   const ids = [...selected]
+  const net = meta ? meta.inflow_cents + meta.outflow_cents : 0
   const inTrip = shown.some((r) => selected.has(r.id) && r.trip_id != null)
 
   return (
     <>
+    {/* What's listed adds up to these. The ones you ignored come without totals. */}
+    {full && !(merchants && mode === "ignored") && (
+      <div className="kpis">
+        <Stat label="In" value={meta ? money(meta.inflow_cents) : "—"} tone={meta?.inflow_cents ? "good" : undefined} />
+        <Stat label="Out" value={meta ? money(Math.abs(meta.outflow_cents)) : "—"} />
+        <Stat label="Net" value={meta ? signed(net) : "—"} tone={!meta || !net ? undefined : net > 0 ? "good" : "bad"} />
+      </div>
+    )}
     {adding && <AddTransaction accounts={accounts} categories={categories} today={today ?? iso(new Date())} run={run} onDone={() => setAdding(false)} />}
     <section className="tx-card">
       <div ref={head} style={selected.size && window.innerWidth > 640 ? { minHeight: headHeight.current } : undefined} className={`tx-head${full ? " two" : ""}${selected.size ? " selecting" : ""}`}>
@@ -426,17 +435,8 @@ export function Transactions({ accounts, categories, uncategorized, query, onCle
           {mode === "ignored" && <span className="muted">Left uncategorized. They still count in your spending</span>}
         </div>
       )}
-      {full && !merchants && meta && meta.count > 0 && (
-        <div className="tx-sums num">
-          <span>
-            In <b>{money(meta.inflow_cents)}</b>
-          </span>
-          <span>
-            Out <b>{money(Math.abs(meta.outflow_cents))}</b>
-          </span>
-          <span>
-            Net <b>{signed(meta.inflow_cents + meta.outflow_cents)}</b>
-          </span>
+      {full && !merchants && !!meta?.count && (counts || meta.elsewhere || filtered) && (
+        <div className="tx-sums">
           {counts && (
             <span>
               Only what counts as {counts} · <button className="link-btn small" onClick={() => setCounts(undefined)}>Show everything</button>
