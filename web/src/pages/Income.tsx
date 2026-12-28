@@ -2,7 +2,8 @@ import { useState } from "react"
 import { useLoad } from "../components/load"
 import { api, type IncomePage as Data, type IncomeSource } from "../api"
 import { money, growth, shortDate, monthTitle, signed, txnDate, within } from "../format"
-import { CategoryMark } from "../components/CategoryMark"
+import { nest, optionLabel, pickerOrder } from "../categories"
+import { CategoryRows } from "../components/CategoryRows"
 import { MonthBars, MonthSwitch, PageHead, Stat, useReturnFocus } from "../components/Bits"
 import { useHashMonth } from "./Spending"
 import { Card, FoldCard } from "../components/Fold"
@@ -37,9 +38,9 @@ function Source({ s, o, run }: { s: IncomeSource; o: PageProps["o"]; run: PagePr
       {s.status === "suggested" || lost ? (
         <div className="btn-row">
           <select className="select" aria-label={`Category for ${s.name}`} value={cat ?? ""} onChange={(e) => setCat(Number(e.target.value))}>
-            {incomeCats.map((c) => (
+            {pickerOrder(incomeCats).map((c) => (
               <option key={c.id} value={c.id}>
-                {c.name}
+                {optionLabel(c, o.categories)}
               </option>
             ))}
           </select>
@@ -103,9 +104,9 @@ function PayerForm({ payers, o, run, onDone }: { payers: Data["payers"]; o: Page
       <label>
         Category
         <select className="select" value={cat ?? ""} onChange={(e) => setCat(Number(e.target.value))}>
-          {cats.map((c) => (
+          {pickerOrder(cats).map((c) => (
             <option key={c.id} value={c.id}>
-              {c.name}
+              {optionLabel(c, o.categories)}
             </option>
           ))}
         </select>
@@ -120,14 +121,14 @@ function PayerForm({ payers, o, run, onDone }: { payers: Data["payers"]; o: Page
   )
 }
 
-/** Every income category in your order, then any deposits without one. */
+/** Every income category in your order (each with the ones under it), then any deposits without one. */
 function categoryRows(cats: PageProps["o"]["categories"], totals: Data["by_category"]) {
-  const of = (id: number | null) => totals.find((t) => t.category_id === id) ?? { total_cents: 0, count: 0 }
-  const rows = cats.filter((c) => c.kind === "income" && !c.archived).map((c) => ({ c: c as typeof c | undefined, ...of(c.id) }))
+  const of = (id: number | null) => totals.find((t) => t.category_id === id) 
+  const rows = cats.filter((c) => c.kind === "income" && !c.archived).map((c) => of(c.id) ?? { category_id: c.id, total_cents: 0, count: 0 })
   // An archived category still shows in months it has money in.
-  const listed = new Set(rows.map((r) => r.c?.id))
+  const listed = new Set(rows.map((r) => r.category_id))
   const rest = totals.filter((t) => t.category_id == null || !listed.has(t.category_id))
-  return [...rows, ...rest.map((t) => ({ ...t, c: cats.find((c) => c.id === t.category_id) }))]
+  return nest([...rows, ...rest], cats)
 }
 
 export function IncomePage({ o, version, run }: PageProps) {
@@ -191,22 +192,13 @@ export function IncomePage({ o, version, run }: PageProps) {
         </Card>
       </div>
       <FoldCard id="in-categories" title="By category">
-        <ul className="cat-list">
-          {categoryRows(o.categories, d.by_category).map(({ c, total_cents, count }) => (
-            <li key={c?.id ?? "none"} className="cat-row">
-              <a className="cat-main" href={c ? `#/income/${c.id}?month=${d.month.key}` : `#/transactions?category=none&show=all&counts=income&from=${d.month.key}-01&to=${d.month.key}-${d.month.days_in_month}`}>
-                <CategoryMark c={c} />
-                <span className="grow">
-                  <span className="t">{c?.name ?? "Uncategorized"}</span>
-                  <span className="s">
-                    {count} deposit{count === 1 ? "" : "s"}
-                  </span>
-                </span>
-                <span className="num amt">{money(total_cents)}</span>
-              </a>
-            </li>
-          ))}
-        </ul>
+        <CategoryRows
+          rows={categoryRows(o.categories, d.by_category)}
+          cats={o.categories}
+          one="deposit"
+          alone={(id) => `#/transactions?category=${id}x&show=all&counts=income&from=${d.month.key}-01&to=${d.month.key}-${d.month.days_in_month}`}
+          href={(id) => (id != null ? `#/income/${id}?month=${d.month.key}` : `#/transactions?category=none&show=all&counts=income&from=${d.month.key}-01&to=${d.month.key}-${d.month.days_in_month}`)}
+        />
       </FoldCard>
       <FoldCard
         id="in-payers"

@@ -28,6 +28,8 @@ use crate::{spending, ui};
 #[derive(Deserialize, Default)]
 pub struct MonthQuery {
     month: Option<String>,
+    /// Spending only: categories to leave out, "3,12,none". Each stands for itself, not the ones under it.
+    hide: Option<String>,
 }
 
 fn month_of(q: &MonthQuery, today: NaiveDate) -> NaiveDate {
@@ -47,33 +49,41 @@ fn month_json(month: NaiveDate, today: NaiveDate) -> Value {
 
 // ---- Spending ------------------------------------------------------------------
 
-/// GET /api/v1/spending?month=YYYY-MM
+/// GET /api/v1/spending?month=YYYY-MM&hide=3,12
 pub async fn spending(State(st): State<AppState>, ctx: Ctx, Query(q): Query<MonthQuery>) -> Res {
     let mut conn = st.db.acquire().await?;
     let month = month_of(&q, ctx.today);
-    let rows = spending::by_category(&mut conn, month).await?;
+    let hide: Vec<i64> = q.hide.as_deref().unwrap_or_default().split(',').filter_map(|c| if c == "none" { Some(0) } else { c.parse().ok() }).take(500).collect();
+    // The budget and limits are for everything, whatever is left out of the page.
+    let all = spending::by_category(&mut conn, month).await?;
+    let rows = if hide.is_empty() { all.clone() } else { spending::by_category_between(&mut conn, month, month_end(month), &hide).await? };
+    let in_all = |id: Option<i64>| all.iter().find(|r| r.category_id == id).map_or(0, |r| r.spent_cents);
     let mut limits = spending::limits_for(&mut conn, month).await?;
-    let trend = spending::monthly_totals(&mut conn, month, 12, spending::Filter::All).await?;
+    let trend = spending::monthly_totals(&mut conn, month, 12, spending::Filter::Except(&hide)).await?;
     let cats = Category::all(&mut conn).await?;
     // Limits only mean something on spending categories.
     let expense: HashSet<i64> = cats.iter().filter(|c| c.kind == "expense").map(|c| c.id).collect();
-    limits.retain(|id, _| expense.contains(id));
+    limits.retain(|id, _| expense.contains(id) && (!hide.contains(id) || rows.iter().any(|r| r.category_id == Some(*id))));
     let mut out: Vec<Value> = rows
         .iter()
-        .map(|r| json!({ "category_id": r.category_id, "spent_cents": r.spent_cents, "count": r.count, "limit_cents": r.category_id.and_then(|i| limits.get(&i)) }))
+        .map(|r| json!({ "category_id": r.category_id, "spent_cents": r.spent_cents, "count": r.count, "own_cents": r.own_cents, "own_count": r.own_count, "limit_cents": r.category_id.and_then(|i| limits.get(&i)), "limit_spent_cents": in_all(r.category_id) }))
         .collect();
     // Limits with nothing spent yet still show.
     for (id, l) in &limits {
         if !rows.iter().any(|r| r.category_id == Some(*id)) {
-            out.push(json!({ "category_id": id, "spent_cents": 0, "count": 0, "limit_cents": l }));
+            out.push(json!({ "category_id": id, "spent_cents": 0, "count": 0, "own_cents": 0, "own_count": 0, "limit_cents": l, "limit_spent_cents": in_all(Some(*id)) }));
         }
     }
-    let total: i64 = rows.iter().map(|r| r.spent_cents).sum();
+    // So a limited category under others isn't left on its own.
+    let listed: HashSet<i64> = rows.iter().filter_map(|r| r.category_id).chain(limits.keys().copied()).collect();
+    let above: HashSet<i64> = cats.iter().filter(|c| listed.contains(&c.id)).flat_map(|c| c.parent_ids.iter().copied()).filter(|p| !listed.contains(p)).collect();
+    out.extend(above.iter().map(|id| json!({ "category_id": id, "spent_cents": 0, "count": 0, "own_cents": 0, "own_count": 0, "limit_cents": null })));
+    let total: i64 = rows.iter().map(|r| r.own_cents).sum();
     // For the month under way, last month up to the same day is the fair comparison.
     let same_days = if month == month_start(ctx.today) {
         let from = crate::util::add_months(month, -1);
         let to = from.with_day(ctx.today.day().min(month_end(from).day())).unwrap_or(from);
-        Some(spending::total_between(&mut conn, from, to).await?)
+        Some(spending::total_between(&mut conn, from, to, &hide).await?)
     } else {
         None
     };
@@ -97,8 +107,8 @@ pub async fn spending(State(st): State<AppState>, ctx: Ctx, Query(q): Query<Mont
         "previous_cents": previous,
         "previous_same_days_cents": same_days,
         "budget_cents": budget,
+        "budget_spent_cents": all.iter().map(|r| r.own_cents).sum::<i64>(),
         "bills_due_cents": due,
-        "budgeted_cents": limits.values().sum::<i64>(),
         "trend": series(&trend),
         "history_from": spending::history_from(&mut conn).await?,
         "rows": out,
@@ -116,40 +126,62 @@ async fn category_page(st: &AppState, ctx: &Ctx, id: i64, q: &MonthQuery, income
     let mut conn = st.db.acquire().await?;
     let month = month_of(q, ctx.today);
     let c = Category::find(&mut conn, id).await?.or_404()?;
+    // It and the ones under it.
+    let family = Category::with_children(&mut conn, &[c.id]).await?;
     // `counted`: only what counts toward this category, at the part that does (a split's line).
     let (trend, limit, merchants, counted, history_from) = if income {
-        let payers = sources::category_payers(&mut conn, c.id, month).await?;
+        let payers = sources::category_payers(&mut conn, &family, month).await?;
         (
-            sources::category_totals(&mut conn, c.id, month, 12).await?,
+            sources::category_totals(&mut conn, &family, month, 12).await?,
             None,
             payers.into_iter().map(|(payee, name, cents, count)| json!({ "name": name.unwrap_or_else(|| payees::display(&payee)), "payee": payee, "spent_cents": cents, "count": count })).collect::<Vec<_>>(),
-            sources::category_lines(&mut conn, c.id, month).await?,
+            sources::category_lines(&mut conn, &family, month).await?,
             sources::history_from(&mut conn).await?,
         )
     } else {
-        let merchants = spending::merchants(&mut conn, c.id, month).await?;
+        let merchants = spending::merchants(&mut conn, &family, month).await?;
         (
-            spending::monthly_totals(&mut conn, month, 12, spending::Filter::Category(c.id)).await?,
+            spending::monthly_totals(&mut conn, month, 12, spending::Filter::Categories(&family)).await?,
             spending::limits_for(&mut conn, month).await?.get(&c.id).copied(),
             merchants.iter().map(|m| json!({ "payee": m.payee, "name": m.name, "spent_cents": m.spent_cents, "count": m.count })).collect(),
-            spending::category_lines(&mut conn, c.id, month).await?,
+            spending::category_lines(&mut conn, &family, month).await?,
             spending::history_from(&mut conn).await?,
         )
     };
     let params = Params { category: Some(c.id.to_string()), from: Some(month.to_string()), to: Some(month_end(month).to_string()), ..Default::default() };
-    let (rows, more) = Search::new(&params).rows(&mut conn).await?;
+    let (rows, more) = Search::with_children(&mut conn, &params).await?.rows(&mut conn).await?;
     let rows: Vec<Value> = rows
         .iter()
         .filter_map(|r| {
             // One you also filed here is listed, but adds nothing.
-            let cents = counted.get(&r.id).copied().or(r.also_category_ids.contains(&c.id).then_some(0))?;
+            let cents = counted.get(&r.id).copied().or(r.also_category_ids.iter().any(|x| family.contains(x)).then_some(0))?;
             let mut v = serde_json::to_value(txn_json(r)).unwrap_or_default();
             v["in_category_cents"] = json!(cents);
             Some(v)
         })
         .collect();
+    // What each category under it took, and what's filed under it directly.
+    let parts: Vec<(Option<i64>, i64, i64)> = if family.len() < 2 {
+        vec![]
+    } else if income {
+        sources::by_category(&mut conn, month).await?.into_iter().map(|r| (r.category_id, r.own_cents, r.own_count)).collect()
+    } else {
+        spending::by_category(&mut conn, month).await?.into_iter().map(|r| (r.category_id, r.own_cents, r.own_count)).collect()
+    };
+    let (own_cents, own_count) = parts.iter().find(|p| p.0 == Some(c.id)).map_or((0, 0), |p| (p.1, p.2));
+    let children: Vec<Value> = family
+        .iter()
+        .filter(|id| **id != c.id)
+        .map(|id| {
+            let (cents, count) = parts.iter().find(|p| p.0 == Some(*id)).map_or((0, 0), |p| (p.1, p.2));
+            json!({ "category_id": id, "spent_cents": cents, "count": count })
+        })
+        .collect();
     Ok(Json(json!({
-        "category": { "id": c.id, "key": c.key, "name": c.name, "kind": c.kind, "color": c.color, "icon": c.icon },
+        "category": { "id": c.id, "key": c.key, "name": c.name, "kind": c.kind, "color": c.color, "icon": c.icon, "parent_ids": c.parent_ids },
+        "own_cents": own_cents,
+        "own_count": own_count,
+        "children": children,
         "month": month_json(month, ctx.today),
         "spent_cents": trend.last().map(|t| t.1).unwrap_or(0),
         "limit_cents": limit,
@@ -160,6 +192,10 @@ async fn category_page(st: &AppState, ctx: &Ctx, id: i64, q: &MonthQuery, income
         "more": more,
     }))
     .into_response())
+}
+
+fn income_json(r: sources::CategoryIncome) -> Value {
+    json!({ "category_id": r.category_id, "total_cents": r.total_cents, "count": r.count, "own_cents": r.own_cents, "own_count": r.own_count })
 }
 
 // ---- Income --------------------------------------------------------------------
@@ -187,7 +223,7 @@ pub async fn income(State(st): State<AppState>, ctx: Ctx, Query(q): Query<MonthQ
     let payers = sources::unlisted(&mut conn, ctx.today).await?;
     Ok(Json(json!({
         "month": month_json(month, ctx.today),
-        "by_category": by_category.into_iter().map(|(id, total, count)| json!({ "category_id": id, "total_cents": total, "count": count })).collect::<Vec<_>>(),
+        "by_category": by_category.into_iter().map(income_json).collect::<Vec<_>>(),
         "previous_cents": previous,
         "previous_until": until,
         "history_from": since,
@@ -217,6 +253,7 @@ pub async fn spending_year(State(st): State<AppState>, ctx: Ctx, Query(q): Query
     let year = q.year.filter(|y| years.contains(y)).or(years.first().copied()).unwrap_or(ctx.today.year());
     let (Some(jan), Some(dec)) = (NaiveDate::from_ymd_opt(year, 1, 1), NaiveDate::from_ymd_opt(year, 12, 1)) else { return Err(AppError::NotFound) };
     let months = spending::monthly_totals(&mut conn, dec, 12, spending::Filter::All).await?;
+    let by_category = spending::by_category_between(&mut conn, jan, month_end(dec), &[]).await?;
     let lines = spending::by_merchant(&mut conn, jan, month_end(dec)).await?;
     let since = spending::history_from(&mut conn).await?;
     Ok(Json(json!({
@@ -226,6 +263,7 @@ pub async fn spending_year(State(st): State<AppState>, ctx: Ctx, Query(q): Query
         "history_from": since,
         "total_cents": months.iter().map(|m| m.1).sum::<i64>(),
         "months": series(&months),
+        "by_category": by_category.iter().map(|r| json!({ "category_id": r.category_id, "total_cents": r.spent_cents, "count": r.count, "own_cents": r.own_cents, "own_count": r.own_count })).collect::<Vec<_>>(),
         "lines": lines.into_iter().map(|(cat, m)| json!({ "payee": m.payee, "name": m.name, "category_id": cat, "total_cents": m.spent_cents, "count": m.count })).collect::<Vec<_>>(),
     }))
     .into_response())
@@ -238,6 +276,7 @@ pub async fn income_year(State(st): State<AppState>, ctx: Ctx, Query(q): Query<Y
     let year = q.year.filter(|y| years.contains(y)).or(years.first().copied()).unwrap_or(ctx.today.year());
     let (Some(jan), Some(dec)) = (NaiveDate::from_ymd_opt(year, 1, 1), NaiveDate::from_ymd_opt(year, 12, 1)) else { return Err(AppError::NotFound) };
     let months = sources::monthly(&mut conn, dec, 12).await?;
+    let by_category = sources::by_category_between(&mut conn, jan, month_end(dec)).await?;
     let lines = sources::by_payer(&mut conn, jan, month_end(dec)).await?;
     // Pay from before the first bank transaction isn't here, which matters on a tax return.
     let since = sources::history_from(&mut conn).await?;
@@ -249,6 +288,7 @@ pub async fn income_year(State(st): State<AppState>, ctx: Ctx, Query(q): Query<Y
         "history_from": since,
         "total_cents": months.iter().map(|m| m.total).sum::<i64>(),
         "months": months.iter().map(|m| json!([m.month, m.total])).collect::<Vec<_>>(),
+        "by_category": by_category.into_iter().map(income_json).collect::<Vec<_>>(),
         "lines": lines.into_iter().map(|l| json!({ "payee": l.payee, "name": l.name.unwrap_or_else(|| payees::display(&l.payee)), "category_id": l.category_id,
             "total_cents": l.cents, "count": l.count })).collect::<Vec<_>>(),
     }))
@@ -717,7 +757,7 @@ pub async fn categories(State(st): State<AppState>) -> Res {
     let rules: HashMap<i64, i64> =
         sqlx::query_as::<_, (i64, i64)>("SELECT set_category_id, count(*) FROM category_rules GROUP BY 1").fetch_all(&mut *conn).await?.into_iter().collect();
     Ok(Json(json!({
-        "categories": cats.iter().map(|c| json!({ "id": c.id, "key": c.key, "name": c.name, "kind": c.kind, "color": c.color, "icon": c.icon, "archived": c.archived,
+        "categories": cats.iter().map(|c| json!({ "id": c.id, "key": c.key, "name": c.name, "kind": c.kind, "color": c.color, "icon": c.icon, "archived": c.archived, "parent_ids": c.parent_ids,
             "txn_count": counts.get(&c.id).copied().unwrap_or(0), "rule_count": rules.get(&c.id).copied().unwrap_or(0) })).collect::<Vec<_>>(),
     }))
     .into_response())

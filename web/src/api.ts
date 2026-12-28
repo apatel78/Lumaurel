@@ -26,6 +26,8 @@ export interface Category {
   icon: string | null
   /** Still names past transactions, but can't be picked for new ones. */
   archived?: boolean
+  /** The categories it's under. Its money counts in full in each. */
+  parent_ids?: number[]
 }
 
 export interface Txn {
@@ -62,8 +64,14 @@ export interface Txn {
 
 export interface CategorySpend {
   category_id: number | null
+  /** With the categories under it. One under two parents is in both, so these can add up to more than the total. */
   spent_cents: Cents
   count: number
+  /** Filed under this very category. */
+  own_cents?: Cents
+  own_count?: number
+  /** What counts toward its limit, which nothing is left out of. */
+  limit_spent_cents?: Cents
   limit_cents: Cents | null
 }
 
@@ -376,17 +384,22 @@ export interface SpendingPage {
   month: MonthInfo
   total_cents: Cents
   previous_cents: Cents
-  budgeted_cents: Cents
   trend: Series
   rows: CategorySpend[]
   /** Current month only: last month up to the same day. */
   previous_same_days_cents?: Cents | null
   bills_due_cents?: Cents
   budget_cents?: Cents | null
+  /** What counts toward the budget, which nothing is left out of. */
+  budget_spent_cents?: Cents
 }
 
 export interface SpendingCategoryPage {
   category: Category
+  /** What each category under it took, and what's filed under it directly. */
+  children?: { category_id: number; spent_cents: Cents; count: number }[]
+  own_cents?: Cents
+  own_count?: number
   month: MonthInfo
   spent_cents: Cents
   limit_cents: Cents | null
@@ -410,8 +423,17 @@ export interface IncomeSource {
   last_seen: string
 }
 
+/** A category with the ones under it (see CategorySpend). */
+export interface CategoryTotal {
+  category_id: number | null
+  total_cents: Cents
+  count: number
+  own_cents?: Cents
+  own_count?: number
+}
+
 export interface IncomePage {
-  by_category: { category_id: number | null; total_cents: Cents; count: number }[]
+  by_category: CategoryTotal[]
   month: MonthInfo
   /** The month before, up to the same day (`previous_until`) while this one is still going. */
   previous_cents: Cents
@@ -438,6 +460,7 @@ export interface Year {
   history_from?: string | null
   total_cents: Cents
   months: Series
+  by_category: CategoryTotal[]
   /** One per payer or merchant and category. */
   lines: { payee: string; name: string; category_id: number | null; total_cents: Cents; count: number }[]
 }
@@ -679,7 +702,11 @@ export const api = {
   toggleRule: (id: number) => post<Msg>(`/api/v1/rules/${id}/toggle`, []),
   rerunRules: () => post<Msg>("/settings/rules/rerun", []),
 
-  spending: (month?: string) => get<SpendingPage>(`/api/v1/spending${month ? `?month=${month}` : ""}`),
+  /** hide: categories to leave out, "3,12,none". */
+  spending: (month?: string, hide?: string) => {
+    const q = new URLSearchParams({ ...(month && { month }), ...(hide && { hide }) })
+    return get<SpendingPage>(`/api/v1/spending${q.size ? `?${q}` : ""}`)
+  },
   incomeCategory: (id: number, month?: string) => get<SpendingCategoryPage>(`/api/v1/income/${id}${month ? `?month=${month}` : ""}`),
   spendingCategory: (id: number, month?: string) => get<SpendingCategoryPage>(`/api/v1/spending/${id}${month ? `?month=${month}` : ""}`),
   /** Empty limit removes it. Applies from this month on. */
@@ -724,8 +751,9 @@ export const api = {
   categories: () => get<{ categories: CategoryFull[] }>("/api/v1/categories"),
   /** One kind's category ids, in their new order. */
   arrangeCategories: (ids: number[]) => json<Done>("/settings/categories/arrange", { ids }),
-  createCategory: (f: { name: string; kind: string; color: string; icon: string }) => post<Done>("/settings/categories", pairs(f)),
-  updateCategory: (id: number, f: { name: string; color: string; icon: string }) => post<Done>(`/settings/categories/${id}`, pairs(f)),
+  createCategory: (f: { name: string; kind: string; color: string; icon: string; parents: string; children?: string }) => post<Done>("/settings/categories", pairs(f)),
+  /** parents: ids with commas between ("": none). */
+  updateCategory: (id: number, f: { name: string; color: string; icon: string; parents: string; children?: string }) => post<Done>(`/settings/categories/${id}`, pairs(f)),
   deleteCategory: (id: number) => post<Done>(`/settings/categories/${id}/delete`, []),
   archiveCategory: (id: number, archived: boolean) => post<Done>(`/settings/categories/${id}/archive`, pairs({ archived: archived ? "1" : "0" })),
 

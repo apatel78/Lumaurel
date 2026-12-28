@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react"
+import { listed, nest, parentsOf } from "../categories"
 import { CategoryMark } from "./CategoryMark"
 import type { Category, Overview } from "../api"
 import { categoryColor, costBasis, money, parseDate, pct, percents, securityTypeLabel, shortDate, signed, typeColor, within } from "../format"
@@ -94,7 +95,9 @@ export function MonthCard({ o }: { o: Overview }) {
   const left = m.income_cents - m.spent_cents
   const title = m.current ? `${m.label.split(" ")[0]} so far` : m.label
   const withLimits = m.by_category.filter((c) => c.limit_cents != null)
-  const rows = (withLimits.length ? withLimits : m.by_category).slice(0, 6)
+  // One under another is in that one's total already; it's listed for its own limit.
+  const top = nest(m.by_category, o.categories).map((n) => n.row)
+  const rows = (withLimits.length ? withLimits : top).slice(0, 6)
   const max = Math.max(1, ...m.by_category.map((c) => c.spent_cents))
   const monthParam = m.start.slice(0, 7)
   return (
@@ -135,6 +138,7 @@ export function MonthCard({ o }: { o: Overview }) {
                 <span>
                   <CategoryMark c={cat} fallback="var(--dash)" />
                   {cat?.name ?? "Uncategorized"}
+                  {limit != null && cat && parentsOf(cat, o.categories).length > 0 && <span className="muted"> in {listed(parentsOf(cat, o.categories).map((p) => p.name))}</span>}
                 </span>
                 <span className="muted num">
                   <b>{money(c.spent_cents)}</b>

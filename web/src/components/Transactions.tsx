@@ -1,6 +1,7 @@
 import { ReviewByMerchant } from "./ReviewByMerchant"
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
-import { CategoryMark, categoryLabel } from "./CategoryMark"
+import { CategoryMark } from "./CategoryMark"
+import { listed, optionLabel, parentsOf, pickerOrder } from "../categories"
 import { api, type Account, type Category, type Msg, type Trip, type Txn, type TxnPage } from "../api"
 import { money, signed, txnDate } from "../format"
 import { AddTransaction } from "./AddTransaction"
@@ -33,9 +34,10 @@ export function CategoryPill({ t, cats }: { t: Txn; cats: Category[] }) {
   if (!cat && t.kind === "investment" && !t.needs_review) return null
   if (!cat) return <span className="pill-empty">{t.needs_review ? "Choose category" : "No category"}</span>
   const also = cats.filter((c) => t.also_category_ids?.includes(c.id)).map((c) => c.name)
+  const parents = parentsOf(cat, cats).map((p) => p.name)
   return (
     <>
-      <span className="pill">
+      <span className="pill" title={parents.length ? `Counts in ${listed(parents)} too` : undefined}>
         <CategoryMark c={cat} />
         <span className="pill-name">{cat.name}</span>
       </span>
@@ -56,11 +58,11 @@ export function CategorySelect({ cats, value, onChange, label, placeholder = "Ch
       </option>
       {(["expense", "income", "transfer"] as const).map((kind) => (
         <optgroup key={kind} label={kind === "expense" ? "Spending" : kind === "income" ? "Income" : "Other"}>
-          {cats
+          {pickerOrder(cats)
             .filter((c) => c.kind === kind && (!c.archived || c.id === value))
             .map((c) => (
               <option key={c.id} value={c.id}>
-                {categoryLabel(c)}
+                {optionLabel(c, cats)}
               </option>
             ))}
         </optgroup>

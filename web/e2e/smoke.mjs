@@ -279,6 +279,19 @@ await step("spending: set a soft limit, see it, remove it", async () => {
   await toast(/Removed/)
 })
 
+await step("spending: leave a category out, and bring it back", async () => {
+  await open("#/spending")
+  const spent = page.locator(".kpi", { hasText: "Spent" }).locator(".value")
+  const before = await spent.innerText()
+  const name = await page.locator(".cat-row .t").first().innerText()
+  await page.getByRole("button", { name: /^Categories:/ }).click()
+  await page.locator(".filter-pop label", { hasText: name }).first().click()
+  await page.getByRole("button", { name: `Categories: Without ${name}` }).waitFor()
+  await page.waitForFunction((b) => document.querySelector(".kpi .value").textContent !== b, before)
+  await page.locator(".filter-pop").getByRole("button", { name: "Show all" }).click()
+  await page.waitForFunction((b) => document.querySelector(".kpi .value").textContent === b, before)
+})
+
 await step("spending: open a category and step through months", async () => {
   await open("#/spending")
   await page.locator(".cat-row a").first().click()
@@ -353,7 +366,7 @@ await step("recurring: add a bill, pause it, delete it", async () => {
   const form = page.locator(".card", { hasText: "New recurring item" })
   await form.getByLabel("Name").fill(`${tag} gym`)
   await form.getByPlaceholder("15.49").fill("45")
-  await form.getByRole("button", { name: "Add" }).click()
+  await form.getByRole("button", { name: "Add", exact: true }).click()
   await toast(/Tracking/)
   const row = page.locator(".rec", { hasText: `${tag} gym` })
   await row.getByRole("button", { name: "Pause" }).click()
@@ -404,7 +417,7 @@ await step("categories: rename one and back; duplicates are refused", async () =
   await page.getByRole("button", { name: "Save" }).click()
   await page.locator(".rec .t", { hasText: "Entertainment" }).waitFor()
   await page.getByPlaceholder("Pets").fill("groceries")
-  await page.getByRole("button", { name: "Add" }).click()
+  await page.getByRole("button", { name: "Add", exact: true }).click()
   await toast(/already exists/)
 })
 

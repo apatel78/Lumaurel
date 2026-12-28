@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react"
 import { api, type Year } from "../api"
 import { MonthBars, PageHead, Stat } from "../components/Bits"
-import { CategoryMark } from "../components/CategoryMark"
+import { nest } from "../categories"
+import { CategoryRows } from "../components/CategoryRows"
 import { Card, FoldCard } from "../components/Fold"
 import { INext, IPrev } from "../components/Icons"
 import { useLoad } from "../components/load"
@@ -57,12 +58,7 @@ export function YearPage({ kind, o, version }: PageProps & { kind: keyof typeof 
   const at = d.years.indexOf(Number(year ?? d.year))
   const now = at < 0 ? d.years.indexOf(d.year) : at
   const cat = (id: number | null) => o.categories.find((c) => c.id === id)
-  const byCategory = new Map<number | null, { total: number; count: number }>()
-  for (const l of d.lines) {
-    const c = byCategory.get(l.category_id) ?? { total: 0, count: 0 }
-    byCategory.set(l.category_id, { total: c.total + l.total_cents, count: c.count + l.count })
-  }
-  const cats = [...byCategory].sort((a, b) => b[1].total - a[1].total)
+  const listOf = (category: number | string) => `#/transactions?category=${category}&show=all&counts=${kind}&from=${d.year}-01-01&to=${d.year}-12-31`
   const payers = new Set(d.lines.map((l) => l.payee)).size
   // Months before your history starts are missing, not zero, so the average leaves them out.
   const from = d.history_from && d.history_from > `${d.year}-01-07` && d.history_from <= `${d.year}-12-31` ? d.history_from : null
@@ -96,23 +92,8 @@ export function YearPage({ kind, o, version }: PageProps & { kind: keyof typeof 
         <MonthBars solid points={d.months} onPick={(m) => m <= o.today.slice(0, 7) && (location.hash = `#/${kind}?month=${m}`)} color={k.color} label={`${k.title} by month in ${d.year}`} />
       </Card>
       <FoldCard id={`${kind}-year-categories`} title="By category">
-        {cats.length === 0 && <div className="empty">No {kind} in {d.year}</div>}
-        <ul className="cat-list">
-          {cats.map(([id, c]) => (
-            <li key={id ?? "none"} className="cat-row">
-              <a className="cat-main" href={`#/transactions?category=${id ?? "none"}&show=all&counts=${kind}&from=${d.year}-01-01&to=${d.year}-12-31`}>
-                <CategoryMark c={cat(id)} />
-                <span className="grow">
-                  <span className="t">{cat(id)?.name ?? "Uncategorized"}</span>
-                  <span className="s">
-                    {c.count} {c.total < 0 ? "refund" : k.one}{c.count === 1 ? "" : "s"}
-                  </span>
-                </span>
-                <span className="num amt">{c.total < 0 ? signed(c.total) : money(c.total)}</span>
-              </a>
-            </li>
-          ))}
-        </ul>
+        {d.by_category.length === 0 && <div className="empty">No {kind} in {d.year}</div>}
+        <CategoryRows rows={nest(d.by_category, o.categories)} cats={o.categories} one={k.one} href={(id) => listOf(id ?? "none")} alone={(id) => listOf(`${id}x`)} />
       </FoldCard>
       <FoldCard id={`${kind}-year-names`} title={k.by}>
         {d.lines.length === 0 && <div className="empty">No {kind} in {d.year}</div>}

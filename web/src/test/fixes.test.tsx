@@ -489,7 +489,7 @@ describe("a transaction's categories", () => {
     const set = vi.spyOn(api, "setAlso").mockResolvedValue({ message: "" })
     await show({})
     const add = document.querySelector<HTMLSelectElement>("[aria-label='Add another category']")!
-    expect([...add.options].map((x) => x.textContent!.trim())).toEqual(["+ Add another category", "Travel"])
+    expect([...add.options].map((x) => x.textContent!.trim())).toEqual(["+ Also list in…", "Travel"])
     await show({ also_category_ids: [2] })
     expect(document.querySelector("dialog")!.textContent).toContain("The money counts in Dining")
     await act(async () => document.querySelector<HTMLButtonElement>("[aria-label='Remove Travel']")!.click())

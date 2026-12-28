@@ -118,7 +118,7 @@ pub async fn overview(State(st): State<AppState>, ctx: Ctx, Query(q): Query<Over
 
     // Month: income, spending by category, soft limits.
     let spend = spending::by_category(&mut conn, month).await?;
-    let spent: i64 = spend.iter().map(|s| s.spent_cents).sum();
+    let spent: i64 = spend.iter().map(|s| s.own_cents).sum();
     let earned = income::sources::monthly(&mut conn, month, 1).await?.first().map(|m| m.total).unwrap_or(0);
     let limits = spending::limits_for(&mut conn, month).await?;
     let by_category: Vec<Value> = spend
@@ -180,7 +180,7 @@ pub async fn overview(State(st): State<AppState>, ctx: Ctx, Query(q): Query<Over
             group_label: crate::models::group_label(a.group()), type_label: a.type_label(), balance_cents: a.display_cents(), stale: a.stale(chrono::Utc::now()), is_manual: a.is_manual,
             connected: a.provider.is_some() || a.other_provider.is_some(),
         }).collect::<Vec<_>>(),
-        "categories": cats.iter().map(|c| json!({ "id": c.id, "key": c.key, "name": c.name, "kind": c.kind, "color": c.color, "icon": c.icon, "archived": c.archived })).collect::<Vec<_>>(),
+        "categories": cats.iter().map(|c| json!({ "id": c.id, "key": c.key, "name": c.name, "kind": c.kind, "color": c.color, "icon": c.icon, "archived": c.archived, "parent_ids": c.parent_ids })).collect::<Vec<_>>(),
         "net_worth": net_worth.iter().map(|(d, c)| json!([d, c])).collect::<Vec<_>>(),
         // Before this day some of it is an assumption (investments held flat), so changes are counted from here.
         "net_worth_since": net_worth_since,
@@ -226,7 +226,7 @@ pub async fn sidebar(State(st): State<AppState>, ctx: Ctx) -> Res {
 /// GET /api/v1/transactions — same filters as the Transactions page.
 pub async fn transactions(State(st): State<AppState>, Query(p): Query<Params>) -> Res {
     let mut conn = st.db.acquire().await?;
-    let search = Search::new(&p);
+    let search = Search::with_children(&mut conn, &p).await?;
     let (rows, more) = search.rows(&mut conn).await?;
     let totals = search.totals(&mut conn).await?;
     Ok(Json(json!({

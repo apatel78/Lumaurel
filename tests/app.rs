@@ -637,14 +637,15 @@ async fn soft_limits_from_the_app(db: PgPool) {
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
     assert!(r.json()["message"].as_str().unwrap().contains("Groceries"));
     let v = a.get_api("/api/v1/spending").await;
-    assert_eq!(v["budgeted_cents"], 45000);
+    let limit = |v: &Value| v["rows"].as_array().unwrap().iter().find(|r| r["category_id"] == groceries).map(|r| r["limit_cents"].clone());
+    assert_eq!(limit(&v), Some(json!(45000)));
     let one = a.get_api(&format!("/api/v1/spending/{groceries}")).await;
     assert_eq!(one["limit_cents"], 45000);
     let bad = a.post_api("/spending/limits", &[("category_id", groceries.to_string()), ("month", month.clone()), ("limit", "-5".into())]).await;
     assert_eq!(bad.status, StatusCode::UNPROCESSABLE_ENTITY);
     assert!(bad.json()["error"].is_string());
     a.post_api("/spending/limits", &[("category_id", groceries.to_string()), ("month", month), ("limit", "".into())]).await;
-    assert_eq!(a.get_api("/api/v1/spending").await["budgeted_cents"], 0, "an empty limit removes it");
+    assert!(limit(&a.get_api("/api/v1/spending").await).is_none_or(|l| l.is_null()), "an empty limit removes it");
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -3678,6 +3679,138 @@ async fn a_years_spending_adds_up_by_merchant_and_month(db: PgPool) {
     assert_eq!(y["months"][2], json!(["2025-03-01", 7_000]));
     let lines: Vec<(&str, i64, i64)> = y["lines"].as_array().unwrap().iter().map(|l| (l["payee"].as_str().unwrap(), l["total_cents"].as_i64().unwrap(), l["count"].as_i64().unwrap())).collect();
     assert_eq!(lines, [("SHOP ONE", 13_000, 3), ("SHOP TWO", 4_000, 1)]);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn categories_count_in_every_category_theyre_under(db: PgPool) {
+    let mut a = app(db);
+    a.sign_in().await;
+    let card = plain_account(&a, "Card", "credit_card").await;
+    for (name, kind) in [("Food", "expense"), ("Going out", "expense"), ("Work", "income")] {
+        a.post_api("/settings/categories", &[("name", name.into()), ("kind", kind.into()), ("color", "#4f9cf0".into())]).await;
+    }
+    let (food, out, work) = (a.category_id("Food").await, a.category_id("Going out").await, a.category_id("Work").await);
+    let (dining, groceries, travel, pay) = (a.category_id("Dining").await, a.category_id("Groceries").await, a.category_id("Travel").await, a.category_id("Paycheck").await);
+    let under = |id: i64, name: &'static str, parents: String| {
+        let a = &a;
+        async move { a.post_api(&format!("/settings/categories/{id}"), &[("name", name.into()), ("color", "#4f9cf0".into()), ("parents", parents)]).await.status }
+    };
+    let (ok, no) = (StatusCode::OK, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(under(dining, "Dining", format!("{food},{out}")).await, ok);
+    assert_eq!(under(groceries, "Groceries", food.to_string()).await, ok);
+    assert_eq!(under(pay, "Paycheck", work.to_string()).await, ok);
+    assert_eq!(under(food, "Food", out.to_string()).await, no, "a parent can't go under another");
+    assert_eq!(under(travel, "Travel", dining.to_string()).await, no, "nor anything under a subcategory");
+    assert_eq!(under(travel, "Travel", travel.to_string()).await, no, "itself");
+    assert_eq!(under(travel, "Travel", work.to_string()).await, no, "income isn't spending");
+    assert_eq!(under(travel, "Travel", "999999".into()).await, no, "no such category");
+    // A change that says nothing about parents leaves them.
+    a.post_api(&format!("/settings/categories/{dining}"), &[("name", "Dining".into()), ("color", "#4f9cf0".into())]).await;
+    let parents = |v: &Value, id: i64| v["categories"].as_array().unwrap().iter().find(|c| c["id"] == id).unwrap()["parent_ids"].clone();
+    assert_eq!(parents(&a.get_api("/api/v1/categories").await, dining), json!([food, out]));
+
+    let file = |id: Uuid, c: i64| {
+        let a = &a;
+        async move { assert_eq!(a.post_api(&format!("/transactions/{id}/category"), &[("category_id", c.to_string())]).await.status, StatusCode::OK) }
+    };
+    file(plain_txn(&a, card, 0, -5_000, "BISTRO", "expense").await, dining).await;
+    file(plain_txn(&a, card, 0, 1_000, "BISTRO BACK", "refund").await, dining).await;
+    file(plain_txn(&a, card, 0, -300, "SNACK", "expense").await, food).await;
+    // Split between two categories under the same one.
+    let split = plain_txn(&a, card, 0, -2_000, "BIG STORE", "expense").await;
+    let r = a
+        .post_api(
+            &format!("/transactions/{split}/splits"),
+            &[("lines[0][category_id]", dining.to_string()), ("lines[0][amount]", "5".into()), ("lines[1][category_id]", groceries.to_string()), ("lines[1][amount]", "15".into())],
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    // Filed under Dining too, but its money is Travel's.
+    let flight = plain_txn(&a, card, 0, -9_000, "AIRLINE", "expense").await;
+    file(flight, travel).await;
+    a.post_api(&format!("/transactions/{flight}/also"), &[("ids", dining.to_string())]).await;
+
+    let month = lumaurel::util::month_key(a.state.cfg.today());
+    a.post_api("/spending/limits", &[("category_id", food.to_string()), ("month", month), ("limit", "50".into())]).await;
+    let v = a.get_api("/api/v1/spending").await;
+    let row = |v: &Value, id: i64| v["rows"].as_array().unwrap().iter().find(|r| r["category_id"] == id).cloned().unwrap();
+    assert_eq!(v["total_cents"], 15_300, "each counted once");
+    let f = row(&v, food);
+    assert_eq!((&f["spent_cents"], &f["count"], &f["own_cents"], &f["limit_cents"]), (&json!(6_300), &json!(4), &json!(300), &json!(5_000)), "the split is one purchase");
+    assert_eq!(row(&v, out)["spent_cents"], 4_500);
+    assert_eq!(row(&v, dining)["spent_cents"], 4_500);
+    assert_eq!(a.get_api("/api/v1/overview").await["month"]["spent_cents"], 15_300);
+    let y = a.get_api("/api/v1/spending/year").await;
+    let yf = y["by_category"].as_array().unwrap().iter().find(|r| r["category_id"] == food).unwrap();
+    assert!(yf["total_cents"].as_i64().unwrap() >= 6_300 - 2_000);
+
+    // Leaving Dining out takes its money out everywhere on the page, but limits and the budget still see it.
+    let h = a.get_api(&format!("/api/v1/spending?hide={dining}")).await;
+    assert_eq!((&h["total_cents"], &h["trend"][11][1], &h["budget_spent_cents"]), (&json!(10_800), &json!(10_800), &json!(15_300)));
+    let f = row(&h, food);
+    assert_eq!((&f["spent_cents"], &f["limit_spent_cents"], &f["limit_cents"]), (&json!(1_800), &json!(6_300), &json!(5_000)));
+    assert!(!h["rows"].as_array().unwrap().iter().any(|r| r["category_id"] == dining || r["category_id"] == out));
+    let odd = plain_txn(&a, card, 0, -700, "WHO KNOWS", "expense").await;
+    assert_eq!(a.get_api("/api/v1/spending?hide=none").await["total_cents"], 15_300);
+    sqlx::query("DELETE FROM transactions WHERE id = $1").bind(odd).execute(&a.state.db).await.unwrap();
+
+    let page = a.get_api(&format!("/api/v1/spending/{food}")).await;
+    assert_eq!((&page["spent_cents"], &page["own_cents"], page["rows"].as_array().unwrap().len()), (&json!(6_300), &json!(300), 5));
+    let kid = |id: i64| page["children"].as_array().unwrap().iter().find(|c| c["category_id"] == id).unwrap()["spent_cents"].clone();
+    assert_eq!((kid(dining), kid(groceries)), (json!(4_500), json!(1_500)));
+    let line = |id: Uuid| page["rows"].as_array().unwrap().iter().find(|r| r["id"] == id.to_string()).unwrap()["in_category_cents"].clone();
+    assert_eq!((line(split), line(flight)), (json!(-2_000), json!(0)));
+
+    // The list: a parent brings what's under it, and two that share one count it once.
+    let t = a.get_api(&format!("/api/v1/transactions?category={food},{out}")).await;
+    assert_eq!((&t["count"], &t["outflow_cents"], &t["inflow_cents"], &t["elsewhere"]), (&json!(5), &json!(-7_300), &json!(1_000), &json!(1)));
+
+    // "x": without the ones under it.
+    assert_eq!(a.get_api(&format!("/api/v1/transactions?category={food}x,{groceries}")).await["outflow_cents"], -1_800);
+
+    // From the parent's side: which ones are under it.
+    let has = |id: i64, name: &'static str, parents: &'static str, children: String| {
+        let a = &a;
+        async move { a.post_api(&format!("/settings/categories/{id}"), &[("name", name.into()), ("color", "#4f9cf0".into()), ("parents", parents.into()), ("children", children)]).await.status }
+    };
+    assert_eq!(has(out, "Going out", "", format!("{dining},{travel}")).await, ok);
+    assert_eq!(has(out, "Going out", "", food.to_string()).await, no, "a parent can't go under it");
+    assert_eq!(has(out, "Going out", "", pay.to_string()).await, no, "income isn't spending");
+    assert_eq!(a.post_api(&format!("/settings/categories/{dining}"), &[("name", "Dining".into()), ("color", "#4f9cf0".into()), ("children", travel.to_string())]).await.status, no, "nothing under a subcategory");
+    let v = a.get_api("/api/v1/categories").await;
+    assert_eq!((parents(&v, dining), parents(&v, travel)), (json!([food, out]), json!([out])), "refused changes change nothing");
+    assert_eq!(has(out, "Going out", "", dining.to_string()).await, ok);
+
+    // A limit on one with nothing spent still brings its parent.
+    let pets = a.category_id("Gifts").await;
+    a.post_api("/settings/categories", &[("name", "Family".into()), ("kind", "expense".into()), ("color", "#4f9cf0".into()), ("children", pets.to_string())]).await;
+    let family = a.category_id("Family").await;
+    a.post_api("/spending/limits", &[("category_id", pets.to_string()), ("month", lumaurel::util::month_key(a.state.cfg.today())), ("limit", "50".into())]).await;
+    assert_eq!(row(&a.get_api("/api/v1/spending").await, family)["spent_cents"], 0);
+
+    // Income works the same way.
+    let checking = plain_account(&a, "Checking", "checking").await;
+    file(plain_txn(&a, checking, 0, 100_000, "EMPLOYER", "income").await, pay).await;
+    let i = a.get_api(&format!("/api/v1/income/{work}")).await;
+    assert_eq!((&i["spent_cents"], &i["children"][0]["spent_cents"]), (&json!(100_000), &json!(100_000)));
+
+    // A backup keeps them.
+    let mut conn = a.state.db.acquire().await.unwrap();
+    let file = lumaurel::backup::make(&mut conn, chrono::Utc::now()).await.unwrap();
+    sqlx::query("DELETE FROM category_parents").execute(&mut *conn).await.unwrap();
+    lumaurel::backup::restore(&mut conn, &file).await.map_err(|_| "restore").unwrap();
+    drop(conn);
+    assert_eq!(parents(&a.get_api("/api/v1/categories").await, dining), json!([food, out]));
+
+    // Archiving a parent changes nothing under it; deleting it only takes them out of it.
+    a.post_api(&format!("/settings/categories/{food}/archive"), &[("archived", "1".into())]).await;
+    assert_eq!(row(&a.get_api("/api/v1/spending").await, food)["spent_cents"], 6_300);
+    assert_eq!(under(travel, "Travel", food.to_string()).await, no, "an archived one takes nothing new");
+    assert_eq!(under(dining, "Dining", format!("{food},{out}")).await, ok, "but keeps what it has");
+    assert_eq!(a.post_api(&format!("/settings/categories/{food}/delete"), &[]).await.status, ok);
+    let v = a.get_api("/api/v1/categories").await;
+    assert_eq!((parents(&v, dining), parents(&v, groceries)), (json!([out]), json!([])));
+    assert_eq!(row(&a.get_api("/api/v1/spending").await, dining)["spent_cents"], 4_500);
 }
 
 #[sqlx::test(migrations = "./migrations")]

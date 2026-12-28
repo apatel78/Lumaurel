@@ -4,7 +4,8 @@ import { EditByHand } from "./AddTransaction"
 import { PendingTag } from "./Bits"
 import { txnDate, money, signed, looksLikeCardPayment } from "../format"
 import { SplitEditor } from "./SplitEditor"
-import { CategoryMark, categoryLabel } from "./CategoryMark"
+import { CategoryMark } from "./CategoryMark"
+import { listed, optionLabel, parentsOf, pickerOrder } from "../categories"
 import { PANEL_CHANGE } from "./Toast"
 import { CategorySelect } from "./Transactions"
 
@@ -314,8 +315,10 @@ function AlsoIn({ t, categories, run }: Pick<Props, "t" | "categories" | "run">)
   const main = categories.find((c) => c.id === t.category_id)
   if (!main) return null
   const also = t.also_category_ids ?? []
-  const rest = categories.filter((c) => c.kind === main.kind && !c.archived && c.id !== main.id && !also.includes(c.id))
-  if (!also.length && !rest.length) return null
+  const parents = parentsOf(main, categories)
+  // It counts in the ones its category is under already, so they aren't offered.
+  const rest = pickerOrder(categories).filter((c) => c.kind === main.kind && !c.archived && c.id !== main.id && !also.includes(c.id) && !main.parent_ids?.includes(c.id))
+  if (!also.length && !rest.length && !parents.length) return null
   return (
     <>
       <div className="also-in">
@@ -336,17 +339,21 @@ function AlsoIn({ t, categories, run }: Pick<Props, "t" | "categories" | "run">)
         {rest.length > 0 && (
           <select className="also-add" aria-label="Add another category" value="" onChange={(e) => run(api.setAlso(t.id, [...also, Number(e.target.value)]))}>
             <option value="" disabled>
-              + Add another category
+              + Also list in…
             </option>
             {rest.map((c) => (
               <option key={c.id} value={c.id}>
-                {categoryLabel(c)}
+                {optionLabel(c, categories)}
               </option>
             ))}
           </select>
         )}
       </div>
-      {also.length > 0 && <div className="hint">The money counts in {main.name}. It's listed in the others too</div>}
+      {(also.length > 0 || parents.length > 0) && (
+        <div className="hint">
+          The money counts in {listed([main, ...parents].map((c) => c.name))}{also.length > 0 && ". The others only list it"}
+        </div>
+      )}
     </>
   )
 }

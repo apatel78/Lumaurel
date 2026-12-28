@@ -16,6 +16,85 @@ pub struct CategoryForm {
     color: Option<String>,
     /// An emoji or short symbol shown in place of the color dot. Empty clears it.
     icon: Option<String>,
+    /// The categories to put it under, "3,12". Empty takes it out of them all; left out, they stay as they are.
+    parents: Option<String>,
+    /// The categories to have under it, the same way.
+    children: Option<String>,
+}
+
+fn ids_in(raw: &str) -> Vec<i64> {
+    let mut ids: Vec<i64> = raw.split(',').filter_map(|p| p.trim().parse().ok()).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    ids
+}
+
+/// Saves what the form says about both. One that stops being a parent does so before it goes under another.
+async fn set_family(tx: &mut sqlx::PgConnection, id: i64, f: &CategoryForm) -> Result<Option<String>, AppError> {
+    let emptied = f.children.as_deref().is_some_and(|c| ids_in(c).is_empty());
+    if emptied {
+        sqlx::query("DELETE FROM category_parents WHERE parent_id = $1").bind(id).execute(&mut *tx).await?;
+    }
+    if let Some(raw) = &f.parents
+        && let Some(p) = set_parents(tx, id, raw).await?
+    {
+        return Ok(Some(p));
+    }
+    match &f.children {
+        Some(raw) if !emptied => set_children(tx, id, raw).await,
+        _ => Ok(None),
+    }
+}
+
+/// Puts these categories, and no others, under this one. The same rules as set_parents, from the other side.
+async fn set_children(tx: &mut sqlx::PgConnection, id: i64, raw: &str) -> Result<Option<String>, AppError> {
+    let ids = ids_in(raw);
+    sqlx::query("LOCK TABLE category_parents IN SHARE ROW EXCLUSIVE MODE").execute(&mut *tx).await?;
+    let all = Category::all(&mut *tx).await?;
+    let c = all.iter().find(|c| c.id == id).or_404()?;
+    if !c.parent_ids.is_empty() {
+        return Ok(Some(format!("{} is a subcategory, so nothing can go under it", c.name)));
+    }
+    for child in &ids {
+        let Some(child) = all.iter().find(|x| x.id == *child && x.id != id && x.kind == c.kind && x.kind != "transfer") else {
+            return Ok(Some("Pick subcategories of the same kind".into()));
+        };
+        if all.iter().any(|x| x.parent_ids.contains(&child.id)) {
+            return Ok(Some(format!("{} has subcategories, so it can't be a subcategory itself", child.name)));
+        }
+        if c.archived && !child.parent_ids.contains(&id) {
+            return Ok(Some(format!("{} is archived. Restore it first", c.name)));
+        }
+    }
+    sqlx::query("DELETE FROM category_parents WHERE parent_id = $1").bind(id).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO category_parents (category_id, parent_id) SELECT unnest($2::bigint[]), $1").bind(id).bind(&ids).execute(&mut *tx).await?;
+    Ok(None)
+}
+
+/// Puts a category under others. One level only: a parent has no parent, so nothing nests deeper or goes round in circles.
+async fn set_parents(tx: &mut sqlx::PgConnection, id: i64, raw: &str) -> Result<Option<String>, AppError> {
+    let ids = ids_in(raw);
+    // Two changes at once could each be fine and together nest two deep.
+    sqlx::query("LOCK TABLE category_parents IN SHARE ROW EXCLUSIVE MODE").execute(&mut *tx).await?;
+    let all = Category::all(&mut *tx).await?;
+    let c = all.iter().find(|c| c.id == id).or_404()?;
+    if !ids.is_empty() && all.iter().any(|x| x.parent_ids.contains(&id)) {
+        return Ok(Some(format!("{} has subcategories, so it can't be a subcategory itself", c.name)));
+    }
+    for p in &ids {
+        let Some(p) = all.iter().find(|x| x.id == *p && x.id != id && x.kind == c.kind && x.kind != "transfer") else {
+            return Ok(Some("Pick a parent of the same kind".into()));
+        };
+        if !p.parent_ids.is_empty() {
+            return Ok(Some(format!("{} is a subcategory, so nothing can go under it", p.name)));
+        }
+        if p.archived && !c.parent_ids.contains(&p.id) {
+            return Ok(Some(format!("{} is archived. Restore it first", p.name)));
+        }
+    }
+    sqlx::query("DELETE FROM category_parents WHERE category_id = $1").bind(id).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO category_parents (category_id, parent_id) SELECT $1, unnest($2::bigint[])").bind(id).bind(&ids).execute(&mut *tx).await?;
+    Ok(None)
 }
 
 /// The icon to save: None for blank, an error for anything that isn't a short symbol.
@@ -57,9 +136,9 @@ fn category_problem(name: &str, color: &str) -> Option<String> {
 }
 
 pub async fn create_category(State(st): State<AppState>, ctx: Ctx, Form(f): Form<CategoryForm>) -> Res {
-    let name = f.name.unwrap_or_default().trim().to_string();
-    let color = f.color.unwrap_or_default().to_lowercase();
-    let kind = f.kind.unwrap_or_default();
+    let name = f.name.as_deref().unwrap_or_default().trim().to_string();
+    let color = f.color.as_deref().unwrap_or_default().to_lowercase();
+    let kind = f.kind.clone().unwrap_or_default();
     let to = "/settings/categories";
     if let Some(p) = category_problem(&name, &color) {
         return Ok(ctx.redirect_alert(to, &p));
@@ -72,26 +151,30 @@ pub async fn create_category(State(st): State<AppState>, ctx: Ctx, Form(f): Form
         Ok(i) => i,
         Err(e) => return Ok(ctx.redirect_alert(to, e)),
     };
-    let mut conn = st.db.acquire().await?;
-    if name_taken(&mut conn, &name, None).await? {
+    let mut tx = st.db.begin().await?;
+    if name_taken(&mut tx, &name, None).await? {
         return Ok(ctx.redirect_alert(to, &format!("“{name}” already exists")));
     }
-    sqlx::query(
+    let id: i64 = sqlx::query_scalar(
         "INSERT INTO categories (name, kind, color, icon, sort_order)
-         VALUES ($1, $2, $3, $4, (SELECT coalesce(max(sort_order), 0) + 10 FROM categories))",
+         VALUES ($1, $2, $3, $4, (SELECT coalesce(max(sort_order), 0) + 10 FROM categories)) RETURNING id",
     )
         .bind(&name)
         .bind(&kind)
         .bind(&color)
         .bind(&icon)
-        .execute(&mut *conn)
+        .fetch_one(&mut *tx)
         .await?;
+    if let Some(p) = set_family(&mut tx, id, &f).await? {
+        return Ok(ctx.redirect_alert(to, &p));
+    }
+    tx.commit().await?;
     Ok(ctx.redirect_notice(to, &format!("Added {name}")))
 }
 
 pub async fn update_category(State(st): State<AppState>, ctx: Ctx, Path(id): Path<i64>, Form(f): Form<CategoryForm>) -> Res {
-    let name = f.name.unwrap_or_default().trim().to_string();
-    let color = f.color.unwrap_or_default().to_lowercase();
+    let name = f.name.as_deref().unwrap_or_default().trim().to_string();
+    let color = f.color.as_deref().unwrap_or_default().to_lowercase();
     let to = "/settings/categories";
     if let Some(p) = category_problem(&name, &color) {
         return Ok(ctx.redirect_alert(to, &p));
@@ -100,9 +183,9 @@ pub async fn update_category(State(st): State<AppState>, ctx: Ctx, Path(id): Pat
         Ok(i) => i,
         Err(e) => return Ok(ctx.redirect_alert(to, e)),
     };
-    let mut conn = st.db.acquire().await?;
-    let c = Category::find(&mut conn, id).await?.or_404()?;
-    if name_taken(&mut conn, &name, Some(id)).await? {
+    let mut tx = st.db.begin().await?;
+    let c = Category::find(&mut tx, id).await?.or_404()?;
+    if name_taken(&mut tx, &name, Some(id)).await? {
         return Ok(ctx.redirect_alert(to, &format!("“{name}” already exists")));
     }
     // No icon field at all (an older form) leaves the icon as it was.
@@ -112,8 +195,12 @@ pub async fn update_category(State(st): State<AppState>, ctx: Ctx, Path(id): Pat
         .bind(&name)
         .bind(&color)
         .bind(&icon)
-        .execute(&mut *conn)
+        .execute(&mut *tx)
         .await?;
+    if let Some(p) = set_family(&mut tx, id, &f).await? {
+        return Ok(ctx.redirect_alert(to, &p));
+    }
+    tx.commit().await?;
     Ok(ctx.redirect_notice(to, "Saved"))
 }
 
@@ -154,6 +241,7 @@ pub async fn archive_category(State(st): State<AppState>, ctx: Ctx, Path(id): Pa
 
 /// Deletes an archived category for good. Its transactions become uncategorized (and are
 /// re-filed by your rules and the built-in matching); its rules, budgets and limits go with it.
+/// Categories under it stay, just no longer under it.
 pub async fn delete_category(State(st): State<AppState>, ctx: Ctx, Path(id): Path<i64>) -> Res {
     let to = "/settings/categories";
     let mut tx = st.db.begin().await?;
