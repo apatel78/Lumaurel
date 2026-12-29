@@ -844,3 +844,97 @@ async fn one_bank_linked_twice_in_simplefin_counts_once(db: PgPool) {
     let shown: i64 = sqlx::query_scalar("SELECT count(*) FROM accounts WHERE NOT hidden").fetch_one(&db).await.unwrap();
     assert_eq!(shown, 2);
 }
+
+// ---- The same transaction sent again under a new id -----------------------------
+
+/// Plaid investment activity as it's sent: an id, and the moment it happened.
+fn activity(id: &str, date: NaiveDate, cents: i64, what: &str, at: &str) -> lumaurel::providers::Txn {
+    let raw = serde_json::json!({ "investment_transaction_id": id, "transaction_datetime": at, "quantity": 1.5 });
+    lumaurel::providers::Txn { raw: Some(raw), ..bank_txn(&format!("inv:{id}"), date, cents, what, false) }
+}
+
+async fn plaid_sync(db: &PgPool, account: Uuid, txns: &[lumaurel::providers::Txn], from: i64) -> (i64, i64) {
+    let mut conn = db.acquire().await.unwrap();
+    let r = lumaurel::sync::txn_ingest::ingest(&mut conn, account, "plaid", txns, day(from), day(0), true, day(0), Utc::now()).await.unwrap();
+    (r.added, r.updated)
+}
+
+async fn ids(db: &PgPool, account: Uuid) -> Vec<String> {
+    sqlx::query_scalar("SELECT source_txn_id FROM transactions WHERE account_id = $1 ORDER BY source_txn_id").bind(account).fetch_all(db).await.unwrap()
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_transaction_sent_again_under_a_new_id_counts_once_and_keeps_your_edits(db: PgPool) {
+    let plaid = connection(&db, "plaid").await;
+    let ira = account(&db, plaid, "IRA", "retirement").await;
+    let buy = |id: &str| activity(id, day(-3), -10_000, "buy 1.5 shares of AAA", "2026-12-18T15:00:00Z");
+    assert_eq!(plaid_sync(&db, ira, &[buy("a")], -10).await, (1, 0));
+    let first: Uuid = sqlx::query_scalar("UPDATE transactions SET note = 'mine' RETURNING id").fetch_one(&db).await.unwrap();
+    assert_eq!(plaid_sync(&db, ira, &[buy("b")], -10).await, (0, 1), "not new");
+    let now: Vec<(Uuid, String, Option<String>)> = sqlx::query_as("SELECT id, source_txn_id, note FROM transactions").fetch_all(&db).await.unwrap();
+    assert_eq!(now, [(first, "inv:b".to_string(), Some("mine".to_string()))]);
+    // Again and again, and back to the first id.
+    for id in ["b", "c", "a", "a"] {
+        plaid_sync(&db, ira, &[buy(id)], -10).await;
+        assert_eq!(ids(&db, ira).await, [format!("inv:{id}")]);
+    }
+    // Two copies stored before this was caught become one at the next sync that covers them.
+    sqlx::query("INSERT INTO transactions (account_id, source, source_txn_id, posted_date, amount_cents, description_raw, kind, created_at) VALUES ($1, 'plaid', 'inv:old', $2, -10000, 'buy 1.5 shares of AAA', 'investment', now() - interval '3 days')")
+        .bind(ira).bind(day(-3)).execute(&db).await.unwrap();
+    plaid_sync(&db, ira, &[buy("a")], -10).await;
+    assert_eq!(ids(&db, ira).await, ["inv:a"]);
+    let kept: i64 = sqlx::query_scalar("SELECT count(*) FROM archived_transactions WHERE reason = 'sent_again'").fetch_one(&db).await.unwrap();
+    assert_eq!(kept, 1);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn look_alike_transactions_that_are_both_still_listed_stay_two(db: PgPool) {
+    let plaid = connection(&db, "plaid").await;
+    let acct = account(&db, plaid, "Brokerage", "brokerage").await;
+    let t = |id: &str| activity(id, day(-3), 100, "Stock Lending", "2026-12-18T00:00:00Z");
+    // Two in one sync; a third a sync later.
+    plaid_sync(&db, acct, &[t("a"), t("b")], -10).await;
+    plaid_sync(&db, acct, &[t("a"), t("b"), t("c")], -10).await;
+    assert_eq!(ids(&db, acct).await, ["inv:a", "inv:b", "inv:c"]);
+    // All three under new ids are still three.
+    plaid_sync(&db, acct, &[t("x"), t("y"), t("z")], -10).await;
+    assert_eq!(ids(&db, acct).await, ["inv:x", "inv:y", "inv:z"]);
+    // Days that weren't asked about, an empty answer, and another moment that day say nothing.
+    plaid_sync(&db, acct, &[t("new")], -2).await;
+    plaid_sync(&db, acct, &[], -10).await;
+    assert_eq!(ids(&db, acct).await.len(), 4);
+    let other = account(&db, plaid, "Other", "brokerage").await;
+    plaid_sync(&db, other, &[activity("m", day(-3), -500, "buy AAA", "2026-12-18T15:00:00Z")], -10).await;
+    plaid_sync(&db, other, &[activity("n", day(-3), -500, "buy AAA", "2026-12-18T16:00:00Z")], -10).await;
+    assert_eq!(ids(&db, other).await, ["inv:m", "inv:n"]);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn copies_already_stored_are_joined_once_when_the_app_updates(db: PgPool) {
+    let plaid = connection(&db, "plaid").await;
+    let acct = account(&db, plaid, "IRA", "retirement").await;
+    // (id, days since it was stored, moment)
+    for (id, stored, at) in [("a", 5, "T1"), ("b", 5, "T1"), ("c", 3, "T1"), ("d", 1, "T1"), ("e", 5, "T2"), ("f", 3, "T3")] {
+        sqlx::query("INSERT INTO transactions (account_id, source, source_txn_id, posted_date, amount_cents, description_raw, kind, raw, created_at)
+                     VALUES ($1, 'plaid', 'inv:' || $2, $3, 100, 'Interest', 'interest', jsonb_build_object('transaction_datetime', $4::text, 'quantity', 0), date_trunc('day', now()) - make_interval(days => $5))")
+            .bind(acct).bind(id).bind(day(-6)).bind(at).bind(stored).execute(&db).await.unwrap();
+    }
+    let mut tx = db.begin().await.unwrap();
+    sqlx::query("UPDATE transactions SET note = 'mine', trip_id = NULL WHERE source_txn_id = 'inv:c'").execute(&mut *tx).await.unwrap();
+    sqlx::query("INSERT INTO transaction_splits (transaction_id, amount_cents, category_id, position) SELECT t.id, 50, (SELECT min(id) FROM categories), p FROM transactions t, generate_series(0, 1) p WHERE t.source_txn_id = 'inv:d'")
+        .execute(&mut *tx).await.unwrap();
+    tx.commit().await.unwrap();
+    for _ in 0..2 {
+        let mut tx = db.begin().await.unwrap();
+        sqlx::raw_sql(include_str!("../migrations/0039_sent_again.sql")).execute(&mut *tx).await.unwrap();
+        tx.commit().await.unwrap();
+        // a and b came together: two. c and d are one of them sent again.
+        let left = ids(&db, acct).await;
+        assert_eq!(left.len(), 4, "{left:?}");
+        assert!(left.contains(&"inv:d".to_string()) && left.contains(&"inv:e".to_string()) && left.contains(&"inv:f".to_string()), "{left:?}");
+        let mine: (Option<String>, i64) = sqlx::query_as("SELECT note, (SELECT count(*) FROM transaction_splits s WHERE s.transaction_id = t.id) FROM transactions t WHERE source_txn_id = 'inv:d'").fetch_one(&db).await.unwrap();
+        assert_eq!(mine, (Some("mine".into()), 2));
+        let archived: i64 = sqlx::query_scalar("SELECT count(*) FROM archived_transactions WHERE reason = 'sent_again'").fetch_one(&db).await.unwrap();
+        assert_eq!(archived, 2);
+    }
+}

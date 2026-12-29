@@ -282,7 +282,8 @@ async fn net_worth_series(conn: &mut sqlx::PgConnection, accounts: &[Account], c
     let flows: HashMap<NaiveDate, i64> = daily.into_iter().collect();
     let series_by = report::value_series(&mut *conn, invest_ids).await?;
     // An account that already had money when it was first seen didn't grow by it that day: hold its first balance flat
-    // before. One you'd just put that money in (from an account that shows it leaving) starts at nothing.
+    // before. One you'd just put that money in (from an account that shows it leaving) starts at nothing. Money rolled over
+    // from an institution that isn't here was already yours, so that isn't new.
     let put_in = report::contributions(&mut *conn, invest_ids).await?;
     let mut padded: Vec<performance::Series> = vec![];
     for (id, s) in &series_by {
@@ -300,7 +301,8 @@ async fn net_worth_series(conn: &mut sqlx::PgConnection, accounts: &[Account], c
             .bind(first)
             .fetch_one(&mut *conn)
             .await?;
-            s.insert(0, (start, if funded * 2 >= opening || left_elsewhere { 0 } else { opening }));
+            let rolled: i64 = if funded * 2 >= opening { rolled_over(&mut *conn, *id, first, closed).await? } else { 0 };
+            s.insert(0, (start, if (funded - rolled) * 2 >= opening || left_elsewhere { 0 } else { opening }));
         }
         padded.push(s);
     }
@@ -342,6 +344,41 @@ async fn net_worth_series(conn: &mut sqlx::PgConnection, accounts: &[Account], c
     let held: Vec<(NaiveDate, i64)> = series_by.values().filter_map(|s| Some((s.first()?.0, s.last()?.1.abs()))).collect();
     let since = mostly_known_from(held).map_or(start, |d| d.max(start));
     Ok((out, since))
+}
+
+/// Money that came into an investment account around `first` from an account somewhere else that isn't in the app: a
+/// rollover or a transfer between institutions. Not what another account here shows leaving, or one closed about then
+/// held: those are on the chart already.
+async fn rolled_over(conn: &mut sqlx::PgConnection, account: Uuid, first: NaiveDate, closed: &[Account]) -> sqlx::Result<i64> {
+    let arrived: Vec<(NaiveDate, i64)> = sqlx::query_as(
+        r"SELECT t.posted_date, t.amount_cents FROM transactions t
+          WHERE t.account_id = $1 AND NOT t.pending AND t.amount_cents > 0 AND t.posted_date BETWEEN $2::date - 7 AND $2::date + 7
+            AND t.description_raw ~* '(ROLL ?OVER|\mACATS?\M|\mDTCC?\M|TRANSFER OF ASSETS|(ASSET|ACCOUNT|TRUSTEE|INCOMING|RESIDUAL) TRANSFER)'
+            AND t.description_raw !~* '(\mACH\M|\mEFT\M|\mWIRE\M|\mCHECKING\M|\mSAVINGS\M|PAYROLL)'
+            AND NOT EXISTS (SELECT 1 FROM transactions o JOIN accounts a ON a.id = o.account_id
+              WHERE o.account_id <> t.account_id AND NOT a.hidden AND NOT o.pending AND o.amount_cents = -t.amount_cents
+                AND o.posted_date BETWEEN t.posted_date - 14 AND t.posted_date + 7)",
+    )
+    .bind(account)
+    .bind(first)
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut sum = 0;
+    for (date, cents) in arrived {
+        let mut here = false;
+        for a in closed.iter().filter(|a| a.id != account && a.closed_on.is_some_and(|c| (c - date).num_days().abs() <= 31)) {
+            // Its last balance that wasn't nothing, give or take what the market did on the way.
+            let held: Option<i64> = sqlx::query_scalar("SELECT balance_cents FROM balance_snapshots WHERE account_id = $1 AND balance_cents <> 0 ORDER BY as_of_date DESC LIMIT 1")
+                .bind(a.id)
+                .fetch_optional(&mut *conn)
+                .await?;
+            here |= held.is_some_and(|h| (h - cents).abs() * 10 <= cents);
+        }
+        if !here {
+            sum += cents;
+        }
+    }
+    Ok(sum)
 }
 
 /// One account's balance on each day, newest first, from the balances on record. Between two of them its transactions say

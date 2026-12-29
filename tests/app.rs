@@ -4526,6 +4526,41 @@ async fn an_investment_account_you_add_is_not_growth(db: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn a_rollover_from_somewhere_else_was_already_yours(db: PgPool) {
+    let mut a = app(db);
+    a.sign_in().await;
+    let today = a.state.cfg.today();
+    let cash = plain_account(&a, "Checking", "checking").await;
+    plain_txn(&a, cash, 60, 1_000, "ZORBLAT", "income").await;
+    let ira = plain_account(&a, "IRA", "retirement").await;
+    for (acct, cents) in [(cash, 100_000i64), (ira, 5_000_000)] {
+        sqlx::query("INSERT INTO balance_snapshots (account_id, as_of_date, balance_cents, source) VALUES ($1, $2, $3, 'manual') ON CONFLICT (account_id, as_of_date) DO UPDATE SET balance_cents = excluded.balance_cents")
+            .bind(acct).bind(today).bind(cents).execute(&a.state.db).await.unwrap();
+    }
+    let lowest = async || a.get_api("/api/v1/overview").await["net_worth"].as_array().unwrap().iter().map(|p| p[1].as_i64().unwrap()).min().unwrap();
+    let moved = plain_txn(&a, ira, 3, 4_500_000, "Completed incoming transfer of $45000 from Old Broker DTCC 0000 - TRANSFER", "investment").await;
+    assert!(lowest().await >= 5_000_000, "it was there all along: {}", lowest().await);
+    // A plain deposit is new money.
+    let say = async |text: &str| {
+        sqlx::query("UPDATE transactions SET description_raw = $2 WHERE id = $1").bind(moved).bind(text).execute(&a.state.db).await.unwrap();
+    };
+    say("ACH deposit into IRA - TRANSFER").await;
+    assert!(lowest().await < 1_000_000);
+    // So is nothing that another account here shows leaving, or that a closed one held.
+    say("ROLLOVER FROM 401K").await;
+    let old = plain_account(&a, "Old 401k", "retirement").await;
+    let out = plain_txn(&a, old, 4, -4_500_000, "ROLLOVER OUT", "transfer").await;
+    assert!(lowest().await < 1_000_000);
+    sqlx::query("DELETE FROM transactions WHERE id = $1").bind(out).execute(&a.state.db).await.unwrap();
+    assert!(lowest().await >= 5_000_000);
+    sqlx::query("DELETE FROM balance_snapshots WHERE account_id = $1").bind(old).execute(&a.state.db).await.unwrap();
+    sqlx::query("INSERT INTO balance_snapshots (account_id, as_of_date, balance_cents, source) VALUES ($1, $2, 4400000, 'manual')").bind(old).bind(today - chrono::Duration::days(20)).execute(&a.state.db).await.unwrap();
+    sqlx::query("UPDATE accounts SET closed_on = $2 WHERE id = $1").bind(old).bind(today - chrono::Duration::days(3)).execute(&a.state.db).await.unwrap();
+    let line: Vec<i64> = a.get_api("/api/v1/overview").await["net_worth"].as_array().unwrap().iter().map(|p| p[1].as_i64().unwrap()).collect();
+    assert!(line.iter().max().unwrap() < &6_000_000, "not on the chart twice: {line:?}");
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn parting_two_copies_takes_the_type_and_interest_back(db: PgPool) {
     let a = app(db);
     let main = plain_account(&a, "Everyday", "hysa").await;

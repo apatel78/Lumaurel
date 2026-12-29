@@ -191,6 +191,10 @@ pub async fn ingest(
         }
     }
 
+    let (joined, new) = join_sent_again(&mut *db, account_id, source, &seen, window_start, window_end, now).await?;
+    r.added -= new;
+    r.updated += joined;
+
     if !with_pending {
         return Ok(r);
     }
@@ -269,6 +273,64 @@ pub async fn ingest(
         }
     }
     Ok(r)
+}
+
+/// Sources (Plaid's investment activity above all) now and then send a transaction again under a new id and stop sending
+/// the old one. The row you had takes the new id over, with everything you set on it. Only when the source was asked about
+/// that day and no longer lists the old id: two purchases that are really the same twice are both still listed.
+/// Returns how many, and how many of those had only just been added.
+async fn join_sent_again(db: &mut PgConnection, account: Uuid, source: &str, seen: &[String], from: NaiveDate, to: NaiveDate, now: DateTime<Utc>) -> sqlx::Result<(i64, i64)> {
+    if seen.is_empty() {
+        return Ok((0, 0));
+    }
+    // Rows that arrived in one sync are separate purchases. Newest first, so a twin that just came is taken before one you had.
+    let pairs: Vec<(Uuid, DateTime<Utc>, Uuid, DateTime<Utc>)> = sqlx::query_as(
+        "SELECT g.id, g.created_at, s.id, s.created_at FROM transactions g
+         JOIN transactions s ON s.account_id = g.account_id AND s.source = g.source AND s.posted_date = g.posted_date
+           AND s.amount_cents = g.amount_cents AND s.description_raw = g.description_raw AND s.created_at <> g.created_at
+         WHERE g.account_id = $1 AND g.source = $2 AND g.posted_date BETWEEN $3 AND $4
+           AND NOT g.pending AND NOT s.pending AND g.merged_from IS NULL AND s.merged_from IS NULL
+           AND g.source_txn_id NOT LIKE 'by-hand:%' AND NOT (g.source_txn_id = ANY($5)) AND s.source_txn_id = ANY($5)
+           AND coalesce(g.raw->>'transaction_datetime' = s.raw->>'transaction_datetime', true)
+         ORDER BY s.created_at DESC, g.created_at, g.id, s.id",
+    )
+    .bind(account)
+    .bind(source)
+    .bind(from)
+    .bind(to)
+    .bind(seen)
+    .fetch_all(&mut *db)
+    .await?;
+    // Postgres keeps microseconds.
+    let just_came = |at: DateTime<Utc>| at.timestamp_micros() == now.timestamp_micros();
+    let mut used: HashSet<Uuid> = HashSet::new();
+    let (mut joined, mut new) = (0, 0);
+    for (gone, gone_at, sent, sent_at) in pairs {
+        if used.contains(&gone) || used.contains(&sent) {
+            continue;
+        }
+        used.extend([gone, sent]);
+        // The one you've had longest stays, under the id the source uses now.
+        let (keep, drop) = if gone_at <= sent_at { (gone, sent) } else { (sent, gone) };
+        super::dedupe::carry_edits(&mut *db, drop, keep).await?;
+        let (sid, raw): (String, Option<serde_json::Value>) = sqlx::query_as("SELECT source_txn_id, raw FROM transactions WHERE id = $1").bind(sent).fetch_one(&mut *db).await?;
+        sqlx::query(
+            "UPDATE transactions k SET transfer_group_id = d.transfer_group_id, kind = CASE WHEN k.kind_locked THEN k.kind ELSE d.kind END
+             FROM transactions d WHERE k.id = $1 AND d.id = $2 AND k.transfer_group_id IS NULL AND d.transfer_group_id IS NOT NULL",
+        )
+        .bind(keep)
+        .bind(drop)
+        .execute(&mut *db)
+        .await?;
+        if !just_came(sent_at) {
+            archive(&mut *db, drop, "sent_again", Some(&sid)).await?;
+        }
+        sqlx::query("DELETE FROM transactions WHERE id = $1").bind(drop).execute(&mut *db).await?;
+        sqlx::query("UPDATE transactions SET source_txn_id = $2, raw = $3, updated_at = now() WHERE id = $1").bind(keep).bind(&sid).bind(&raw).execute(&mut *db).await?;
+        joined += 1;
+        new += i64::from(just_came(sent_at));
+    }
+    Ok((joined, new))
 }
 
 /// Makes a transaction's splits add up again after its amount changed (a tip): the largest part takes the difference.
