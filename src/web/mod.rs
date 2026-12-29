@@ -172,6 +172,7 @@ fn owner_routes() -> Router<AppState> {
         .route("/api/v1/trips/{id}/delete", post(organize::delete_trip))
         .route("/api/v1/recurring", get(organize::recurring_list).post(organize::create_recurring))
         .route("/api/v1/recurring/dismiss", post(organize::dismiss_recurring))
+        .route("/api/v1/recurring/dismiss/undo", post(organize::undo_dismiss_recurring))
         .route("/api/v1/recurring/interest", post(organize::create_interest))
         .route("/api/v1/recurring/{id}", post(organize::update_recurring))
         .route("/api/v1/recurring/{id}/delete", post(organize::delete_recurring))

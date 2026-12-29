@@ -1,6 +1,7 @@
 import { within } from "../format"
 import { api, type Account } from "../api"
 import { useEffect, useRef, useState } from "react"
+import { useCloseOnBack } from "../back"
 import { getTheme, setTheme, type Theme } from "../theme"
 import { IBank, IEye, IIncome, IList, IOverview, IPie, IPlane, IRepeat, ISettings, ISync, ITrend, IMoon, ISun, Logo } from "./Icons"
 
@@ -37,13 +38,14 @@ interface Props {
 export function Sidebar({ page, accounts, uncategorized, lastSync, syncing, onSync, demo, onToggleDemo, attention = [], base = "" }: Props) {
   const [theme, setThemeState] = useState<Theme>(getTheme)
   const nextTheme: Theme = theme === "light" ? "dark" : "light"
-  const stale = accounts.filter((a) => a.stale)
-  const trouble = stale.length > 0 || attention.length > 0
+  // Which accounts have had nothing new is on Accounts; here only what you have to do something about.
+  const trouble = attention.length > 0
   const institutions = new Set(accounts.map((a) => a.institution ?? a.name)).size
   const [more, setMore] = useState(false)
   const menu = useRef<HTMLDivElement>(null)
   const moreButton = useRef<HTMLButtonElement>(null)
   useEffect(() => setMore(false), [page])
+  useCloseOnBack(() => setMore(false), more)
   useEffect(() => {
     if (!more) return
     const box = menu.current!
@@ -105,7 +107,7 @@ export function Sidebar({ page, accounts, uncategorized, lastSync, syncing, onSy
           <a key={href} href={base + href} className={PHONE.includes(p) ? "nv" : "nv extra"} onClick={() => setMore(false)} aria-current={p === page || also?.includes(page) ? "page" : undefined}>
             <Icon />
             <span className="grow">{label}</span>
-            {badge && uncategorized > 0 && <span className="badge">{uncategorized}</span>}
+            {badge && uncategorized > 0 && <span className="badge">{uncategorized.toLocaleString()}</span>}
           </a>
         ))}
         <button ref={moreButton} type="button" className={inMore ? "nv more-btn here" : "nv more-btn"} aria-expanded={more} onClick={() => setMore((m) => !m)}>
@@ -116,6 +118,17 @@ export function Sidebar({ page, accounts, uncategorized, lastSync, syncing, onSy
       </nav>
 
       <div className="sync">
+        <button
+          type="button"
+          className="theme-row"
+          onClick={() => {
+            setTheme(nextTheme)
+            setThemeState(nextTheme)
+          }}
+        >
+          {theme === "light" ? <IMoon /> : <ISun />}
+          {nextTheme === "dark" ? "Dark mode" : "Light mode"}
+        </button>
         <label className="demo-toggle" title="Show made-up amounts so you can show the app to someone (⌘⇧H)">
           <IEye />
           <span className="grow">Demo mode</span>
@@ -140,7 +153,6 @@ export function Sidebar({ page, accounts, uncategorized, lastSync, syncing, onSy
         </div>
         <div className="muted" style={{ fontSize: 12 }}>
           {institutions} institution{institutions === 1 ? "" : "s"} · {accounts.length} account{accounts.length === 1 ? "" : "s"}
-            {!trouble && lastSync && lastSync !== "never" ? " · All current" : ""}
         </div>
         {attention.length > 0 && (
           <div className="attention">
@@ -149,21 +161,6 @@ export function Sidebar({ page, accounts, uncategorized, lastSync, syncing, onSy
                 {t}
               </a>
             ))}
-          </div>
-        )}
-        {stale.length > 0 && (
-          <div className="attention">
-            <div>No new data in 3+ days:</div>
-            {stale.slice(0, stale.length > 3 ? 2 : 3).map((a) => (
-              <a key={a.id} href={`${base}#/accounts/${a.id}`} onClick={() => setMore(false)}>
-                {a.name}
-              </a>
-            ))}
-            {stale.length > 3 && (
-              <a href={`${base}#/accounts`} onClick={() => setMore(false)}>
-                and {stale.length - 2} more
-              </a>
-            )}
           </div>
         )}
         <button className="btn-outline" onClick={onSync} disabled={syncing || locked} title={locked ? "Locked in demo mode" : undefined} aria-busy={syncing || undefined}>

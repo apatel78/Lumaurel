@@ -6,7 +6,7 @@ import { CategoryRows } from "../components/CategoryRows"
 import { Card, FoldCard } from "../components/Fold"
 import { INext, IPrev } from "../components/Icons"
 import { useLoad } from "../components/load"
-import { money, shortDate, signed } from "../format"
+import { money, shortDate, signed, within } from "../format"
 import type { PageProps } from "./types"
 
 /** What differs between the two pages. */
@@ -72,11 +72,11 @@ export function YearPage({ kind, o, version }: PageProps & { kind: keyof typeof 
     <>
       <PageHead title={`${k.title} by year`} back={{ href: `#/${kind}`, label: k.title }}>
         <div className="month-switch">
-          <button className="icon-btn" aria-label="Previous year" disabled={now < 0 || now >= d.years.length - 1} onClick={() => pick(d.years[now + 1])}>
+          <button className="icon-btn" aria-label="Previous year" aria-disabled={now < 0 || now >= d.years.length - 1} onClick={() => now >= 0 && now < d.years.length - 1 && pick(d.years[now + 1])}>
             <IPrev />
           </button>
           <span>{d.year}</span>
-          <button className="icon-btn" aria-label="Next year" disabled={now <= 0} onClick={() => pick(d.years[now - 1])}>
+          <button className="icon-btn" aria-label="Next year" aria-disabled={now <= 0} onClick={() => now > 0 && pick(d.years[now - 1])}>
             <INext />
           </button>
         </div>
@@ -84,10 +84,10 @@ export function YearPage({ kind, o, version }: PageProps & { kind: keyof typeof 
       {trouble}
       <div className="kpis">
         <Stat label={k.amount} value={money(d.total_cents)} tone={kind === "income" ? "good" : undefined} sub={sub} />
-        <Stat label="Monthly average" value={money(counted.reduce((s, m) => s + m[1], 0) / Math.max(1, months))} sub={`Over ${months} ${whole.length ? "full " : ""}month${months === 1 ? "" : "s"}`} />
+        <Stat label="Monthly average" value={money(counted.reduce((s, m) => s + m[1], 0) / Math.max(1, months))} sub={!d.total_cents && !d.lines.length ? "Not enough history yet" : `Over ${months} ${whole.length ? "full " : ""}month${months === 1 ? "" : "s"}`} />
         <Stat label={k.who} value={payers.toLocaleString()} sub={`In ${d.year}`} />
       </div>
-      {from && <p className="hint">{k.missing(shortDate(from))}</p>}
+      {from && <p className="hint">{k.missing(within(shortDate(from)))}</p>}
       <Card title="By month">
         <MonthBars solid points={d.months} onPick={(m) => m <= o.today.slice(0, 7) && (location.hash = `#/${kind}?month=${m}`)} color={k.color} label={`${k.title} by month in ${d.year}`} />
       </Card>
@@ -103,7 +103,7 @@ export function YearPage({ kind, o, version }: PageProps & { kind: keyof typeof 
               <div className="grow">
                 <div className="t">{l.name}</div>
                 <div className="s">
-                  {cat(l.category_id)?.name ?? "Uncategorized"} · {l.count} {l.total_cents < 0 ? "refund" : k.one}{l.count === 1 ? "" : "s"}
+                  {cat(l.category_id)?.name ?? "Uncategorized"} · {l.count} {l.total_cents < 0 ? "transaction" : k.one}{l.count === 1 ? "" : "s"}
                 </div>
               </div>
               <div className="num amt">{l.total_cents < 0 ? signed(l.total_cents) : money(l.total_cents)}</div>

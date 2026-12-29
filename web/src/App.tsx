@@ -4,12 +4,14 @@ import { api, tabCache, type Msg, type Overview } from "./api"
 import { InvestmentsCard, Kpis, MonthCard, NetWorthCard, GetStarted, UpcomingCard } from "./components/Cards"
 import { Failed } from "./components/Bits"
 import { INext, IPrev, ISearch } from "./components/Icons"
+import { usePhone } from "./components/Phone"
 import { Sidebar } from "./components/Sidebar"
 import { Toast, type ToastMessage } from "./components/Toast"
 import { Transactions } from "./components/Transactions"
-import { addMonths, isDemo, monthKey, setDemo } from "./format"
+import { addMonths, isDemo, monthKey, nameTab, setDemo } from "./format"
 import { SAMPLE_HELP, SAMPLE_TEXT, mayLeaveDemo, mayStartDemo, syncLockedDemo } from "./demo"
 import { keepFocus } from "./focus"
+import { keepPlaces } from "./back"
 import { useSync } from "./syncStatus"
 import { RecurringPage } from "./pages/Recurring"
 import { RulesPage } from "./pages/Rules"
@@ -32,6 +34,7 @@ const searchOf = () => {
 }
 
 export default function App() {
+  const phone = usePhone()
   // visit: one more each time the address changes, by a link or Back (not when a page notes its own filters in it).
   const [{ route, visit }, setRoute] = useState(() => ({ route: routeOf(), visit: 0 }))
   const [month, setMonth] = useState<string | undefined>(() => new URLSearchParams(location.search).get("month")?.match(/^\d{4}-\d\d$/)?.[0])
@@ -46,6 +49,7 @@ export default function App() {
   const search = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
+    const places = keepPlaces()
     const on = () => {
       setRoute((r) => ({ route: routeOf(), visit: r.visit + 1 }))
       const q = searchOf()
@@ -53,10 +57,17 @@ export default function App() {
         setQuery(q)
         setDebounced(q)
       }
-      window.scrollTo(0, 0)
+      places.arrive()
+      // The link you followed went away with its page: read on from the top of the new one.
+      setTimeout(() => {
+        if (!document.activeElement || document.activeElement === document.body) document.getElementById("content")?.focus({ preventScroll: true })
+      }, 50)
     }
     window.addEventListener("hashchange", on)
-    return () => window.removeEventListener("hashchange", on)
+    return () => {
+      window.removeEventListener("hashchange", on)
+      places.stop()
+    }
   }, [])
 
   useEffect(() => {
@@ -147,8 +158,8 @@ export default function App() {
   const section = route[0] ?? ""
   const last = useRef(section)
   useEffect(() => {
-    const name = section ? (section === "hsa" ? "HSA" : section[0].toUpperCase() + section.slice(1)) : "Overview"
-    document.title = `${demo ? "DEMO · " : ""}${name} · Lumaurel`
+    // A page that says its own name (PageHead) has already.
+    nameTab(document.querySelector(".main h1")?.textContent || (section ? (section === "hsa" ? "HSA" : section[0].toUpperCase() + section.slice(1)) : "Overview"))
     if (last.current !== section && (last.current === "rules" || section === "rules")) setQuery("")
     last.current = section
   }, [section, demo])
@@ -197,7 +208,7 @@ export default function App() {
     return (
       <div className="main">
         <h1>Couldn't load your overview</h1>
-        <p className="muted">{error}. Is the Rust server running on port 3000?</p>
+        <p className="muted">{error}. If you run Lumaurel yourself, check that its server is on.</p>
         <button className="btn-accent" onClick={() => refresh()}>
           Try again
         </button>
@@ -239,6 +250,10 @@ export default function App() {
       <kbd>⌘K</kbd>
     </label>
   )
+
+  const upcoming = <UpcomingCard o={data} />
+  const investments = <InvestmentsCard o={data} />
+  const latest = data.accounts.length > 0 && <Transactions accounts={data.accounts} categories={data.categories} uncategorized={data.uncategorized} query={debounced} onClearSearch={clearSearch} version={version} onChanged={refresh} />
 
   let body: React.ReactNode
   if (page === "transactions") {
@@ -304,8 +319,9 @@ export default function App() {
               <button
                 className="icon-btn"
                 aria-label="Next month"
-                disabled={current >= thisMonth}
+                aria-disabled={current >= thisMonth}
                 onClick={() => {
+                  if (current >= thisMonth) return
                   const next = addMonths(current, 1)
                   setMonth(next >= thisMonth ? undefined : next)
                 }}
@@ -315,11 +331,12 @@ export default function App() {
             </div>
             )}
           </div>
-          <div className="head-right">
+          {/* On a phone, search and To review are a tap away under Transactions. */}
+          <div className="head-right wide-only">
             {data.accounts.length > 0 && searchBox}
             {data.uncategorized > 0 && (
               <a className="btn-accent" href="#/transactions?category=none" onClick={() => setQuery("")}>
-                Review {data.uncategorized} uncategorized
+                Review {data.uncategorized.toLocaleString()} uncategorized
               </a>
             )}
           </div>
@@ -342,13 +359,21 @@ export default function App() {
               <NetWorthCard o={data} />
               <MonthCard o={data} />
             </div>
-            <div className="row">
-              <InvestmentsCard o={data} />
-              <UpcomingCard o={data} />
-            </div>
+            {phone ? (
+              <>
+                {upcoming}
+                {latest}
+                {investments}
+              </>
+            ) : (
+              <div className="row">
+                {investments}
+                {upcoming}
+              </div>
+            )}
           </>
         )}
-        {data.accounts.length > 0 && <Transactions accounts={data.accounts} categories={data.categories} uncategorized={data.uncategorized} query={debounced} onClearSearch={clearSearch} version={version} onChanged={refresh} />}
+        {(!phone || query.trim()) && latest}
       </>
     )
   }
@@ -385,6 +410,9 @@ export default function App() {
         )}
         {body}
       </main>
+      {/* Always here, so a screen reader hears what's put into it. */}
+      <div className="sr-only" role="status">{toast && !toast.bad ? toast.text : ""}</div>
+      <div className="sr-only" role="alert">{toast?.bad ? toast.text : ""}</div>
       {toast && <Toast toast={toast} onDone={hideToast} onUndo={undo} />}
     </div>
   )

@@ -8,6 +8,8 @@ use regex::Regex;
 use crate::util::delimit;
 
 static DOLLARS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\A([+-])?(\d+)?(?:\.(\d{0,2}))?\z").unwrap());
+/// Commas only where they group thousands: "1,234.50", not "12,50" (which would be read as 1,250).
+static GROUPED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\A[+-]?\d{1,3}(,\d{3})+(\.\d*)?\z").unwrap());
 static DECIMAL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\A\s*([+-])?(\d*)(?:\.(\d*))?\s*\z").unwrap());
 
 /// Largest amount accepted from a file or provider ($100 billion). Anything bigger is bad
@@ -16,8 +18,12 @@ pub const MAX_CENTS: i64 = 10_000_000_000_000;
 
 /// "12.34", "-1,234.5", "$0.07" to cents. At most 2 decimals.
 pub fn parse_dollars(input: &str) -> Result<i64, String> {
-    let cleaned: String = input.trim().chars().filter(|c| !matches!(c, '$' | ',') && !c.is_whitespace()).collect();
     let bad = || format!("Not a dollar amount: \"{input}\"");
+    let typed: String = input.chars().filter(|c| *c != '$' && !c.is_whitespace()).map(|c| if c == '−' { '-' } else { c }).collect();
+    if typed.contains(',') && !GROUPED.is_match(&typed) {
+        return Err(bad());
+    }
+    let cleaned = typed.replace(',', "");
     let m = DOLLARS.captures(&cleaned).ok_or_else(bad)?;
     let whole = m.get(2).map(|g| g.as_str()).unwrap_or("");
     let frac = m.get(3).map(|g| g.as_str()).unwrap_or("");
@@ -94,7 +100,10 @@ mod tests {
         assert_eq!(parse_dollars("-$5"), Ok(-500));
         assert_eq!(parse_dollars("0.7"), Ok(70));
         assert_eq!(parse_dollars(".07"), Ok(7));
-        assert!(parse_dollars("abc").is_err());
+        assert_eq!(parse_dollars("−$1,234,567.8"), Ok(-123_456_780));
+        for bad in ["abc", "12,50", "1,2,3", "1234,567", ",500", "1,234,56", "1,234.5,6"] {
+            assert!(parse_dollars(bad).is_err(), "{bad}");
+        }
         assert!(parse_dollars("1.234").is_err());
         assert!(parse_dollars("").is_err());
         assert_eq!(format(-123_456), "-$1,234.56");

@@ -1,3 +1,4 @@
+import { fullFrom } from "./Spending"
 import { useState } from "react"
 import { useLoad } from "../components/load"
 import { api, type IncomePage as Data, type IncomeSource } from "../api"
@@ -130,7 +131,7 @@ export function IncomePage({ o, version, run }: PageProps) {
   const pick = (k: string | undefined) => setMonth(k && k >= o.today.slice(0, 7) ? undefined : k)
   const total = sel?.total_cents ?? 0
   const monthName = monthTitle(d.month.key, o.today)
-  const change = d.previous_cents > 0 ? total - d.previous_cents : null
+  const change = d.previous_cents > 0 && fullFrom(d.previous_until.slice(0, 7), d.history_from) ? total - d.previous_cents : null
   // Worded like the Investments cards: "Since ...", "Over the last ...".
   const lastMonth = monthTitle(d.previous_until.slice(0, 7), o.today)
   const averageRate = d.average_months > 1 ? growth(d.average_cents, d.average_before_cents) : null
@@ -147,13 +148,14 @@ export function IncomePage({ o, version, run }: PageProps) {
         <Stat label="Income" value={money(total)} tone="good" sub={d.month.current ? `Since ${txnDate(d.month.start)}` : `Over ${monthName}`} />
         <Stat
           label="Change"
-          rate={growth(total, d.previous_cents)}
+          rate={change == null ? null : growth(total, d.previous_cents)}
           value={change == null ? "—" : signed(change)}
           tone={!change ? undefined : change > 0 ? "good" : "bad"}
           sub={change == null ? "Not enough history yet" : d.month.current ? <span title={`Compared with ${lastMonth} 1–${Number(d.previous_until.slice(8))}`}>Since last month</span> : `Since ${lastMonth}`}
         />
         <Stat
           label="Average"
+          rateTitle="Compared with your average a month ago"
           rate={averageRate}
           rateTone={(averageRate ?? 0) >= 0 ? "good" : "bad"}
           value={money(d.average_cents)}

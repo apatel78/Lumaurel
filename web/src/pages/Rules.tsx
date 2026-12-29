@@ -1,3 +1,5 @@
+import { FormCard, usePhone } from "../components/Phone"
+import { RowMenu } from "../components/Popover"
 import { useState } from "react"
 import { useLoad } from "../components/load"
 import { CategoryMark } from "../components/CategoryMark"
@@ -134,6 +136,7 @@ function RuleForm({ draft, data, o, submit, onSave, onCancel }: { draft: Draft; 
 }
 
 export function RulesPage({ o, version, run, query, search }: PageProps & { query: string; search?: React.ReactNode }) {
+  const phone = usePhone()
   const { d: data, trouble, waiting } = useLoad<Data>(() => api.rules(), [version])
   // "Make a rule" on a transaction: its merchant and the categories it's in.
   const asked = new URLSearchParams(location.hash.split("?")[1] ?? "")
@@ -192,21 +195,24 @@ export function RulesPage({ o, version, run, query, search }: PageProps & { quer
           <h1>Autocategorize</h1>
         </div>
         <div className="head-right">
-          {search}
-          <button className="btn-outline" onClick={() => run(api.rerunRules())}>
-            Re-run all rules
-          </button>
+          {!phone && search}
+          {!phone && (
+            <button className="btn-outline" onClick={() => run(api.rerunRules())}>
+              Re-run all rules
+            </button>
+          )}
           <button className="btn-accent" onClick={() => setEditing("new")}>
             New rule
           </button>
+          {phone && <RowMenu label="More for rules" items={[{ label: "Re-run all rules", onPick: () => run(api.rerunRules()) }]} />}
         </div>
       </header>
+      {phone && data.rules.length > 5 && search}
       {trouble}
       {editing === "new" && (
-        <section className="card">
-          <h2>{own ? "Change this merchant's rule" : "New rule"}</h2>
+        <FormCard title={own ? "Change this merchant's rule" : "New rule"} onClose={cancelNew}>
           <RuleForm draft={start()} data={data} o={o} submit="Save rule" onSave={save(own?.id ?? null)} onCancel={cancelNew} />
-        </section>
+        </FormCard>
       )}
       <FoldCard id="ru-rules" title={`${rules.length} rule${rules.length === 1 ? "" : "s"}`}>
         {rules.length === 0 && <div className="empty">No rules yet. Pick a category on a transaction with “Always use this” checked, or make one here</div>}
@@ -240,12 +246,24 @@ export function RulesPage({ o, version, run, query, search }: PageProps & { quer
                     <input type="checkbox" role="switch" aria-label={`Rule ${r.pattern} on`} checked={r.enabled} onChange={() => run(api.toggleRule(r.id))} />
                     <span />
                   </label>
-                  <button className="btn-outline" onClick={() => setEditing(r.id)}>
-                    Edit
-                  </button>
-                  <button className="btn-ghost bad" onClick={() => remove(r)}>
-                    Delete
-                  </button>
+                  {phone ? (
+                    <RowMenu
+                      label={`More for ${r.pattern}`}
+                      items={[
+                        { label: "Edit", onPick: () => setEditing(r.id) },
+                        { label: "Delete", bad: true, onPick: () => remove(r) },
+                      ]}
+                    />
+                  ) : (
+                    <>
+                      <button className="btn-outline" aria-label={`Edit ${r.pattern}`} onClick={() => setEditing(r.id)}>
+                        Edit
+                      </button>
+                      <button className="btn-ghost bad" aria-label={`Delete ${r.pattern}`} onClick={() => remove(r)}>
+                        Delete
+                      </button>
+                    </>
+                  )}
                 </div>
               </li>
             )

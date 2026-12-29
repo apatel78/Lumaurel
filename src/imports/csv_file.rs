@@ -204,7 +204,8 @@ pub fn parse_date(cell: &str, order: &str) -> Option<NaiveDate> {
 /// Reads "$1,234.56", "-12.3", "(45.00)", "45.00-", "12.00 CR" (credit, +) and "12.00 DR"
 /// (debit, -) as cents. Empty cells are None; anything else unreadable is an error.
 pub fn parse_money(cell: &str) -> Result<Option<i64>, String> {
-    let mut s = cell.trim().to_string();
+    // A true minus sign (−), like the ones this app shows.
+    let mut s = cell.trim().replace('−', "-");
     if s.is_empty() || s == "-" || s == "--" {
         return Ok(None);
     }

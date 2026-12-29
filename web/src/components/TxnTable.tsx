@@ -2,6 +2,7 @@ import type { ReactNode } from "react"
 import type { Category, Txn } from "../api"
 import { txnDate } from "../format"
 import { PendingTag } from "./Bits"
+import { PhoneRows, usePhone } from "./Phone"
 import { CategoryPill } from "./Transactions"
 
 interface Props<T extends Txn> {
@@ -12,10 +13,15 @@ interface Props<T extends Txn> {
   under: (t: T) => ReactNode
   /** The amount, and its color. */
   amount: (t: T) => { tone: string; text: ReactNode }
+  /** On a phone, what follows the category. */
+  where?: (t: T) => string | null | undefined
+  /** The category the page is about. */
+  about?: number
 }
 
 /** The short list of transactions on an account's or category's page. Click one to open it. */
-export function TxnTable<T extends Txn>({ rows, cats, onOpen, under, amount }: Props<T>) {
+export function TxnTable<T extends Txn>({ rows, cats, onOpen, under, amount, where, about }: Props<T>) {
+  if (usePhone()) return <PhoneRows rows={rows} cats={cats} onOpen={onOpen} amount={amount} where={where} about={about} />
   return (
     <table className="tx tx-mini">
       <tbody>

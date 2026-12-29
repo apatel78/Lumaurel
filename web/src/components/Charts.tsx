@@ -91,8 +91,13 @@ export function AreaChart({ points, label }: { points: Point[]; label: string })
       }}
       onBlur={() => setHover(null)}
       viewBox={`0 0 ${W} ${H}`}
-      role="img"
+      // Read with the arrow keys, a day at a time.
+      role="slider"
       aria-label={label}
+      aria-valuemin={0}
+      aria-valuemax={points.length - 1}
+      aria-valuenow={h}
+      aria-valuetext={`${parseDate(hp[0]).toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric" })}, ${money(hp[1])}`}
       style={{ width: "100%", height: "auto", display: "block", touchAction: "pan-y" }}
       onPointerMove={onMove}
       onPointerLeave={() => setHover(null)}

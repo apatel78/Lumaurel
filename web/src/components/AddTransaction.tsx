@@ -2,6 +2,7 @@ import { useRef, useState } from "react"
 import { api, type Account, type Category, type Txn } from "../api"
 import { toInput } from "../format"
 import { Chips, useReturnFocus } from "./Bits"
+import { FormCard } from "./Phone"
 import { lineCents } from "./SplitEditor"
 import { CategorySelect } from "./CategorySelect"
 
@@ -62,7 +63,7 @@ export function AddTransaction({ accounts, categories, today, run, onDone }: { a
   const synced = accounts.filter((a) => !a.is_manual)
   const cash = byHand.find((a) => a.name.toLowerCase() === "cash")
   const [f, setF] = useState<Entry>({ name: "", amount: "", direction: "out", date: today })
-  const [account, setAccount] = useState(cash?.id ?? "cash")
+  const [account, setAccount] = useState(cash?.id ?? "")
   const [category, setCategory] = useState<number | null>(null)
   const [note, setNote] = useState("")
   const amount = useAmount()
@@ -70,8 +71,7 @@ export function AddTransaction({ accounts, categories, today, run, onDone }: { a
   const picked = accounts.find((a) => a.id === account)
   const keepsBalance = !!picked?.is_manual && picked.balance_cents != null && picked.group !== "investments" && picked.group !== "hsa"
   return (
-    <section className="card">
-      <h2>Add a transaction</h2>
+    <FormCard title="Add a transaction" onClose={onDone}>
       <form
         className="form-grid"
         onKeyDown={(e) => e.key === "Escape" && onDone()}
@@ -84,7 +84,8 @@ export function AddTransaction({ accounts, categories, today, run, onDone }: { a
         <Fields f={f} set={(p) => setF({ ...f, ...p })} today={today} amount={amount} named />
         <label>
           Account
-          <select className="select" value={account} onChange={(e) => setAccount(e.target.value)}>
+          <select className="select" required value={account} onChange={(e) => setAccount(e.target.value)}>
+            {!account && <option value="">Choose account</option>}
             {!cash && <option value="cash">Cash (a new account)</option>}
             {byHand.length > 0 && (
               <optgroup label="Kept by hand">
@@ -130,7 +131,7 @@ export function AddTransaction({ accounts, categories, today, run, onDone }: { a
           </button>
         </div>
       </form>
-    </section>
+    </FormCard>
   )
 }
 

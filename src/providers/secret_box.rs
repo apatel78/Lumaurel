@@ -33,7 +33,7 @@ pub fn encrypt(encryption_key: Option<&str>, plaintext: &str, aad: &str) -> Resu
 
 pub fn decrypt(encryption_key: Option<&str>, boxed: &str, aad: &str) -> Result<String, String> {
     let cipher = key(encryption_key)?;
-    let bad = || "Could not decrypt a stored credential (wrong ENCRYPTION_KEY?)".to_string();
+    let bad = || "The saved bank keys can't be read. ENCRYPTION_KEY has changed since they were saved: put the old one back, or connect again".to_string();
     let parts: Vec<&str> = boxed.split('.').collect();
     if parts.len() != 4 || parts[0] != "v1" {
         return Err("Unrecognized encrypted value".into());

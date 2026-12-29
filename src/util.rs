@@ -31,12 +31,42 @@ pub fn parse_month(s: &str) -> Option<NaiveDate> {
     NaiveDate::parse_from_str(&format!("{s}-01"), "%Y-%m-%d").ok()
 }
 
+/// "2026-12-31". Not a year nobody means: a date box takes "12/20/26" for the year 26.
 pub fn parse_iso_date(s: &str) -> Option<NaiveDate> {
     let s = s.trim();
     if s.len() != 10 {
         return None;
     }
-    NaiveDate::parse_from_str(s, "%Y-%m-%d").ok()
+    NaiveDate::parse_from_str(s, "%Y-%m-%d").ok().filter(|d| (1900..=2200).contains(&d.year()))
+}
+
+/// What a form's date box needs when `parse_iso_date` finds no date in it.
+pub fn date_problem(raw: &str) -> &'static str {
+    if raw.trim().is_empty() { "Pick a date" } else { "Check the date: type the year in full, like 2026" }
+}
+
+/// A typed name without spaces around it, or nothing when all of it is invisible (a zero-width space).
+pub fn typed_name(raw: &str) -> &str {
+    let unseen = |c: char| c.is_whitespace() || c.is_control() || matches!(c, '\u{ad}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{3164}' | '\u{feff}');
+    if raw.chars().all(unseen) { "" } else { raw.trim() }
+}
+
+/// The day your history starts, from the days with something on record and how many. A few old ones on their own (one
+/// mistyped or imported from years ago) aren't months of history with nothing in them, so those are passed over.
+pub fn history_start(days: &[(NaiveDate, i64)]) -> Option<NaiveDate> {
+    let total: i64 = days.iter().map(|d| d.1).sum();
+    let mut start = 0;
+    let mut before = 0;
+    for i in 1..days.len() {
+        before += days[i - 1].1;
+        if before > 3 || (total - before) < 10 {
+            break;
+        }
+        if (days[i].0 - days[i - 1].0).num_days() > 60 {
+            start = i;
+        }
+    }
+    days.get(start).map(|d| d.0)
 }
 
 pub fn month_key(d: NaiveDate) -> String {
@@ -90,6 +120,23 @@ pub fn sentences<S: AsRef<str>>(parts: &[S]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stray_old_transaction_does_not_start_your_history() {
+        let d = |s: &str| NaiveDate::parse_from_str(s, "%Y-%m-%d").unwrap();
+        let (stray, first, next) = ((d("2019-03-01"), 1), (d("2026-10-05"), 20), (d("2026-11-05"), 20));
+        assert_eq!(history_start(&[stray, first, next]), Some(first.0));
+        assert_eq!(history_start(&[(d("2019-03-01"), 12), first, next]), Some(d("2019-03-01")), "a real month, then a gap");
+        assert_eq!(history_start(&[stray, (d("2026-10-05"), 2)]), Some(stray.0), "hardly anything on record at all");
+        assert_eq!(history_start(&[]), None);
+    }
+
+    #[test]
+    fn unlikely_years_and_invisible_names_are_not_taken() {
+        assert_eq!(parse_iso_date("0026-12-20"), None);
+        assert!(parse_iso_date("2026-12-20").is_some());
+        assert_eq!((typed_name("\u{200b} "), typed_name(" Cash ")), ("", "Cash"));
+    }
 
     #[test]
     fn month_math() {

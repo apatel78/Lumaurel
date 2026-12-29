@@ -15,7 +15,7 @@ use crate::ledger::edits::{self, EditError, Reach};
 use crate::models::Account;
 use crate::money;
 use crate::state::AppState;
-use crate::util::parse_iso_date;
+use crate::util::{date_problem, parse_iso_date, typed_name};
 
 type Pairs = Form<Vec<(String, String)>>;
 
@@ -32,7 +32,7 @@ struct Entry {
 
 fn entry(p: &[(String, String)], today: NaiveDate) -> Result<Entry, &'static str> {
     let get = |k: &str| first_value(p, k).unwrap_or_default().trim().to_string();
-    let name = get("name").split_whitespace().collect::<Vec<_>>().join(" ");
+    let name = typed_name(&get("name")).split_whitespace().collect::<Vec<_>>().join(" ");
     if name.is_empty() {
         return Err("Say who it was, like Farmers Market");
     }
@@ -43,7 +43,7 @@ fn entry(p: &[(String, String)], today: NaiveDate) -> Result<Entry, &'static str
     if cents == 0 {
         return Err("Enter an amount above zero");
     }
-    let date = parse_iso_date(&get("date")).ok_or("Pick a date")?;
+    let date = parse_iso_date(&get("date")).ok_or_else(|| date_problem(&get("date")))?;
     if date > today {
         return Err("A transaction can't be dated in the future");
     }
@@ -136,11 +136,17 @@ pub async fn create(State(st): State<AppState>, ctx: Ctx, Form(p): Pairs) -> Res
     };
     let mut tx = st.db.begin().await?;
     let wanted = first_value(&p, "account_id").unwrap_or_default();
+    let mut made = false;
     let account = if wanted == "cash" {
+        // Two at the same moment would each make one.
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtext('lumaurel:cash'))").execute(&mut *tx).await?;
         let have = Account::visible(&mut tx).await?.into_iter().find(|a| a.is_manual && a.name().eq_ignore_ascii_case("cash"));
         match have {
             Some(a) => a.id,
-            None => super::accounts::insert_manual(&mut tx, "Cash", "On hand", "other").await?,
+            None => {
+                made = true;
+                super::accounts::insert_manual(&mut tx, "Cash", "On hand", "checking").await?
+            }
         }
     } else {
         let Ok(id) = Uuid::parse_str(wanted.trim()) else { return failed(&ctx, "Pick an account") };
@@ -178,6 +184,8 @@ pub async fn create(State(st): State<AppState>, ctx: Ctx, Form(p): Pairs) -> Res
         ". The balance moved with it"
     } else if moves {
         ". The balance stays, since the last one on record is newer"
+    } else if made {
+        " and made a Cash account for it"
     } else {
         ""
     });

@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react"
 import type { Series } from "../api"
-import { addMonths, money, parseDate, pct } from "../format"
+import { addMonths, money, nameTab, parseDate, pct } from "../format"
 import { INext, IPrev } from "./Icons"
 
 /** ‹ December 2026 › — never past the current month. */
@@ -11,7 +11,7 @@ export function MonthSwitch({ monthKey, label, current, onChange }: { monthKey: 
         <IPrev />
       </button>
       <span>{label}</span>
-      <button className="icon-btn" aria-label="Next month" disabled={current} onClick={() => onChange(addMonths(monthKey, 1))}>
+      <button className="icon-btn" aria-label="Next month" aria-disabled={current} onClick={() => !current && onChange(addMonths(monthKey, 1))}>
         <INext />
       </button>
     </div>
@@ -54,12 +54,12 @@ export function MonthBars({ points, selected, onPick, color = "var(--accent)", l
 
 /** `rate` is the same figure as a percentage (0.05 = 5%), in a small pill in the card's corner. */
 /** A top card. The pill takes the value's colour, or `rateTone` when the value itself is plain. */
-export function Stat({ label, value, sub, tone, rate, rateTone = tone }: { label: string; value: React.ReactNode; sub?: React.ReactNode; tone?: "good" | "bad"; rate?: number | null; rateTone?: "good" | "bad" }) {
+export function Stat({ label, value, sub, tone, rate, rateTone = tone, rateTitle }: { /** What the percentage is of, on hover. */ rateTitle?: string; label: string; value: React.ReactNode; sub?: React.ReactNode; tone?: "good" | "bad"; rate?: number | null; rateTone?: "good" | "bad" }) {
   return (
     <div className="kpi">
       <span className="label">{label}</span>
-      {rate != null && <span className={`rate num ${pct(rate) === "0.0%" ? "" : (rateTone ?? "")}`}>{pct(rate)}</span>}
-      <span className={`value num ${tone ?? ""}`}>{value}</span>
+      {rate != null && <span title={rateTitle} className={`rate num ${pct(rate) === "0.0%" ? "" : (rateTone ?? "")}`}>{pct(rate)}</span>}
+      <span className={`value num ${tone ?? ""} ${typeof value === "string" && value.length > 11 ? "long" : ""}`}>{value}</span>
       {sub != null && <span className="sub">{sub}</span>}
     </div>
   )
@@ -77,6 +77,7 @@ export function BackLink({ href, label }: { href: string; label: string }) {
 }
 
 export function PageHead({ title, sub, children, back }: { title: string; sub?: React.ReactNode; children?: React.ReactNode; back?: { href: string; label: string } }) {
+  useEffect(() => nameTab(title), [title])
   return (
     <header className="head">
       <div className="head-left">
@@ -100,6 +101,16 @@ export function Loading() {
 }
 
 export function Failed({ error, retry }: { error: string; retry: () => void }) {
+  // Trying again can't bring back what isn't there.
+  if (/^(404|400)\b/.test(error))
+    return (
+      <div className="card failed" role="alert">
+        <span>This isn't here. It may have been deleted, or the address is wrong.</span>
+        <a className="btn-outline" href={location.hash.replace(/^(#\/[^/?]+).*$/, "$1") || "#/"}>
+          Go to the list
+        </a>
+      </div>
+    )
   return (
     <div className="card failed" role="alert">
       <span className="bad">Couldn't load this: {error}</span>

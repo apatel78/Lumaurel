@@ -542,7 +542,6 @@ pub async fn upcoming(conn: &mut PgConnection, today: NaiveDate, tz: chrono_tz::
         }
     }
     out.sort_by(|a, b| a.date.cmp(&b.date).then(a.name.cmp(&b.name)));
-    out.truncate(8);
     Ok(out)
 }
 

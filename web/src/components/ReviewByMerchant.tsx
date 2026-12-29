@@ -4,6 +4,8 @@ import { api, type Category, type ReviewGroup } from "../api"
 import { dateRange, signed, txnDate } from "../format"
 import { AlsoPicker, fitting } from "./AlsoPicker"
 import { CategorySelect } from "./CategorySelect"
+import { usePhone } from "./Phone"
+import { RowMenu } from "./Popover"
 
 interface Actions {
   onSave: (ids: string[], category: number, always: boolean, also: number[]) => Promise<boolean>
@@ -28,6 +30,7 @@ function Group({ g, cats, onSave, onIgnore, onRestore, onNewOnes }: { g: ReviewG
   const all = ids.length === g.rows.length
   // What Save would file: the ticked ones.
   const total = g.rows.reduce((s, r) => (skip.has(r.id) ? s - r.amount_cents : s), g.total_cents)
+  const phone = usePhone()
   const busy = async (p: Promise<boolean>) => {
     setSaving(true)
     await p
@@ -65,7 +68,7 @@ function Group({ g, cats, onSave, onIgnore, onRestore, onNewOnes }: { g: ReviewG
         ) : (
         <div className="review-pick">
           <CategorySelect cats={cats} value={cat} label={`Category for ${g.name}`} none="No category" onChange={(c) => (setCat(c), setAlso(c == null ? [] : fitting(also, c, cats)))} />
-          {g.payee && (
+          {g.payee && (!phone || (always && all)) && (
             <label className="check" title={all ? "Save makes an Autocategorize rule for this merchant; Ignore stops asking about it" : "This covers the whole merchant, so none can be left out"}>
               <input type="checkbox" checked={always && all} disabled={!all} onChange={(e) => setAlways(e.target.checked)} /> Also new ones
             </label>
@@ -78,9 +81,20 @@ function Group({ g, cats, onSave, onIgnore, onRestore, onNewOnes }: { g: ReviewG
           >
             {all ? "Save" : `Save ${ids.length}`}
           </button>
+          {phone ? (
+            <RowMenu
+              label={`More for ${g.name}`}
+              items={ids.length && !saving ? [
+                ...(g.payee && all ? [{ label: always ? "Save for these only" : "Save for new ones too", onPick: () => setAlways(!always) }] : []),
+                { label: all ? "Ignore" : `Ignore ${ids.length}`, onPick: () => busy(onIgnore(ids, false)) },
+                ...(g.payee && all ? [{ label: "Ignore new ones too", onPick: () => busy(onIgnore(ids, true)) }] : []),
+              ] : []}
+            />
+          ) : (
           <button type="button" className="btn-outline" title="Leave without a category and stop asking" disabled={!ids.length || saving} onClick={() => busy(onIgnore(ids, always && all))}>
             {all ? "Ignore" : `Ignore ${ids.length}`}
           </button>
+          )}
         </div>
         )}
       </div>

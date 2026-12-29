@@ -117,6 +117,14 @@ impl AccountFacts {
     pub fn by_hand(&self) -> bool {
         self.source == "manual / CSV"
     }
+    /// The balance as the app shows it: what you owe on a card or a loan is above zero.
+    pub fn shown_cents(&self) -> Option<i64> {
+        self.balance_cents.map(|c| crate::models::display_balance(&self.account_type, c))
+    }
+    /// A card or loan with something left to pay.
+    pub fn owed(&self) -> bool {
+        self.balance_cents != self.shown_cents() && self.shown_cents() > Some(0)
+    }
     /// Where its data comes from, as a name.
     pub fn source_label(&self) -> &'static str {
         match self.source.as_str() {

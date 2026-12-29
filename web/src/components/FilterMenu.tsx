@@ -5,7 +5,7 @@ import { childrenOf, hiddenText, isPicked, isShown, partlyPicked, partlyShown, p
 import { categoryLabel } from "./CategoryMark"
 
 /** A button that opens a list of choices. `on`: it's leaving something out, which shows on the button. `clear` puts it back to showing everything. */
-export function FilterMenu({ label, text, disabled, clear, on = !!clear, note, done, children }: { /** Shown above the choices. */ note?: string; /** A button that closes it. */ done?: boolean; label: string; text: string; disabled?: boolean; clear?: () => void; on?: boolean; children: ReactNode }) {
+export function FilterMenu({ label, text, disabled, clear, on = !!clear, note, done, children }: { /** Shown above the choices. */ note?: string; /** A button that closes it. */ done?: boolean; label: string; text: string; disabled?: boolean; clear?: () => void; on?: boolean; children: ReactNode | ((close: () => void) => ReactNode) }) {
   const [open, setOpen] = useState(false)
   const box = useRef<HTMLDivElement>(null)
   const pop = useRef<HTMLDivElement>(null)
@@ -20,7 +20,16 @@ export function FilterMenu({ label, text, disabled, clear, on = !!clear, note, d
     const away = (e: Event) => {
       const [to, me] = [e.target as Node, box.current]
       // Clicking a label's text focuses the page around the menu; that isn't leaving it.
-      if (me && !me.contains(to) && !(e.type === "focusin" && to.contains(me))) setOpen(false)
+      if (!me || me.contains(to) || (e.type === "focusin" && to.contains(me))) return
+      setOpen(false)
+      // The tap that puts the menu away does only that, not what's under it (a transaction, say). Another menu opens.
+      if (e.type !== "mousedown" || (to instanceof Element && to.closest(".filter-menu, .sheet-foot, .sheet-head, dialog.panel"))) return
+      const swallow = (c: Event) => {
+        c.stopPropagation()
+        c.preventDefault()
+      }
+      window.addEventListener("click", swallow, { capture: true, once: true })
+      window.addEventListener("mouseup", () => setTimeout(() => window.removeEventListener("click", swallow, true)), { once: true })
     }
     const esc = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return
@@ -57,7 +66,14 @@ export function FilterMenu({ label, text, disabled, clear, on = !!clear, note, d
           }}
         >
           {note && <p className="hint">{note}</p>}
-          <div className="filter-list">{children}</div>
+          <div className="filter-list">
+            {typeof children === "function"
+              ? children(() => {
+                  setOpen(false)
+                  focusButton()
+                })
+              : children}
+          </div>
           {done && (
             <button
               type="button"
@@ -239,7 +255,9 @@ const AMOUNTS = [
 
 /** "$1,250.50" as "1250.50"; "" for what isn't an amount. */
 const plain = (s?: string) => {
-  const v = (s ?? "").replace(/[$,\s]/g, "")
+  const typed = (s ?? "").replace(/[$\s]/g, "")
+  if (typed.includes(",") && !/^\d{1,3}(,\d{3})+(\.\d*)?$/.test(typed)) return ""
+  const v = typed.replace(/,/g, "")
   return /^(\d+\.?\d{0,2}|\.\d{1,2})$/.test(v) ? v : ""
 }
 const isBad = (s?: string) => !!s?.trim() && !plain(s)
@@ -309,8 +327,11 @@ export function DateFilter({ value, onChange }: { value: When; onChange: (w: Whe
   const text = value.key === "custom" ? own : (WHENS.find((w) => w.key === value.key)?.label ?? "Any date")
   return (
     <FilterMenu label="Dates" text={text} on={!!value.key}>
+      {(close) => (
+        <>
       {WHENS.map((w) => (
-        <label key={w.key}>
+        // A tap picks it and is done; the arrow keys go through them with the menu open.
+        <label key={w.key} onClick={(e) => e.detail > 0 && w.key !== "custom" && (e.preventDefault(), onChange({ ...value, key: w.key }), close())}>
           <input type="radio" name="dates" checked={value.key === w.key} onChange={() => onChange({ ...value, key: w.key })} />
           <span>{w.label}</span>
         </label>
@@ -321,6 +342,8 @@ export function DateFilter({ value, onChange }: { value: When; onChange: (w: Whe
           <span className="muted">to</span>
           <input className="input" type="date" aria-label="To" min={from || undefined} value={to ?? ""} onChange={(e) => onChange({ ...value, to: e.target.value })} />
         </div>
+      )}
+        </>
       )}
     </FilterMenu>
   )

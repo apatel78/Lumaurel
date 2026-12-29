@@ -1658,6 +1658,13 @@ async fn archived_categories_can_be_deleted_and_transfer_is_built_in(db: PgPool)
         assert_eq!(a.post_api(&path, &[("archived", "1".into())]).await.status, StatusCode::UNPROCESSABLE_ENTITY, "{path}");
     }
     assert_eq!(txn_cat(pay).await, (Some(transfer), "transfer".into()));
+    // Filing one half of a transfer under a category changes the other too, and it says so.
+    let r = a.post_api(&format!("/transactions/{pay}/category"), &[("category_id", gifts.to_string())]).await;
+    assert!(r.body.contains("other half isn't a transfer now either"), "{}", r.body);
+    assert_ne!(txn_cat(card).await.1, "transfer");
+    let r = a.post_api(&format!("/transactions/{coffee}/category"), &[("category_id", gifts.to_string())]).await;
+    assert!(r.status == StatusCode::OK && !r.body.contains("other half"), "{}", r.body);
+    sqlx::query("UPDATE transactions SET category_locked = false WHERE id = ANY($1)").bind(vec![pay, card, coffee]).execute(&a.state.db).await.unwrap();
     let r = a.post_api("/settings/categories", &[("name", "Moves".into()), ("kind", "transfer".into()), ("color", "#94a3b8".into())]).await;
     assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY);
     // Transfers are still found automatically.
@@ -2761,13 +2768,11 @@ async fn an_import_can_make_its_own_account_and_works_out_what_the_file_holds(db
 }
 
 #[sqlx::test(migrations = "./migrations")]
-async fn export_starts_with_the_last_month_and_leaves_out_duplicate_accounts(db: PgPool) {
+async fn export_covers_everything_by_default_and_leaves_out_duplicate_accounts(db: PgPool) {
     let a = signed_in_with_bank(db).await;
     let page = a.get("/settings/export").await.body;
-    let today = a.state.cfg.today();
-    let month_ago = today.checked_sub_months(chrono::Months::new(1)).unwrap();
-    assert!(page.contains(&format!(r#"name="from" value="{month_ago}""#)) && page.contains(&format!(r#"name="to" value="{today}""#)), "{page}");
-    assert!(page.contains("Download a backup") && page.contains("CSV files to open in"));
+    assert!(page.contains(r#"name="from">"#), "no dates means everything: {page}");
+    assert!(page.contains("Download a backup") && page.contains("/settings/export/balances") && page.contains("/settings/export/holdings"));
 
     let all = a.get("/settings/export/transactions").await.body;
     let before = all.lines().count();
@@ -4720,4 +4725,123 @@ async fn saving_the_order_twice_at_once_takes_turns(db: PgPool) {
         let (x, y, z) = tokio::join!(send(&ids), send(&back), send(&ids));
         assert!([x.status, y.status, z.status].iter().all(|s| *s == StatusCode::OK));
     }
+}
+
+// ---- What the testers found ---------------------------------------------------------
+
+#[sqlx::test(migrations = "./migrations")]
+async fn amounts_dates_and_names_that_would_be_misread_are_refused(db: PgPool) {
+    let mut a = app(db);
+    a.sign_in().await;
+    let today = a.state.cfg.today().to_string();
+    let add = async |name: &str, amount: &str, date: &str| {
+        a.post_api("/api/v1/transactions", &[("account_id", "cash".into()), ("name", name.to_string()), ("amount", amount.to_string()), ("direction", "out".into()), ("date", date.to_string())]).await
+    };
+    assert_eq!(add("Market", "12,50", &today).await.status, StatusCode::UNPROCESSABLE_ENTITY, "not $1,250");
+    let r = add("Market", "12.50", "0026-12-20").await;
+    assert!(r.body.contains("year in full"), "{}", r.body);
+    assert_eq!(add("\u{200b}", "12.50", &today).await.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(add("Market", "1,250.50", &today).await.status, StatusCode::OK);
+    assert_eq!(a.scalar::<i64>("SELECT sum(amount_cents)::bigint FROM transactions").await, -125_050);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_paycheck_you_split_stays_income_when_sorted_again(db: PgPool) {
+    let mut a = app(db);
+    a.sign_in().await;
+    let acct = plain_account(&a, "Checking", "checking").await;
+    let pay = plain_txn(&a, acct, 3, 200_000, "ZORBLAT DEPOSIT", "income").await;
+    let (salary, food) = (a.scalar::<i64>("SELECT id FROM categories WHERE kind = 'income' ORDER BY id LIMIT 1").await, a.category_id("Groceries").await);
+    let lines = [
+        ("lines[0][category_id]", salary.to_string()),
+        ("lines[0][amount]", "1900".into()),
+        ("lines[1][category_id]", food.to_string()),
+        ("lines[1][amount]", "100".into()),
+    ];
+    assert_eq!(a.post_api(&format!("/transactions/{pay}/splits"), &lines).await.status, StatusCode::OK);
+    let mut conn = a.state.db.acquire().await.unwrap();
+    lumaurel::categorize::classifier::classify_range(&mut conn, None, None).await.unwrap();
+    assert_eq!(a.scalar::<String>("SELECT kind FROM transactions").await, "income");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_loan_you_close_keeps_its_payments(db: PgPool) {
+    let mut a = app(db);
+    a.sign_in().await;
+    let (open, paid) = (manual_account(&a, "loan", "Car loan").await, manual_account(&a, "loan", "Old loan").await);
+    balance_on(&a, open, 20, -900_000).await;
+    balance_on(&a, paid, 20, -100_000).await;
+    plain_txn(&a, paid, 10, 100_000, "PAYMENT", "transfer").await;
+    let day = (a.state.cfg.today() - chrono::Duration::days(5)).to_string();
+    a.post_api(&format!("/accounts/{paid}/close"), &[("closed_on", day)]).await;
+    let d = a.get_api("/api/v1/loans").await;
+    assert_eq!((d["loans"].as_array().unwrap().len(), d["paid_12_cents"].as_i64(), d["owed_cents"].as_i64()), (1, Some(100_000), Some(900_000)));
+    let owed = d["owed_series"].as_array().unwrap();
+    assert_eq!((owed.first().unwrap()[1].as_i64(), owed.last().unwrap()[1].as_i64()), (Some(1_000_000), Some(900_000)), "{owed:?}");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn an_emptied_investment_account_holds_nothing(db: PgPool) {
+    let mut a = app(db);
+    a.sign_in().await;
+    let acct = manual_account(&a, "brokerage", "Broker").await;
+    let sec: i64 = sqlx::query_scalar("INSERT INTO securities (source_key, symbol, name, security_type) VALUES ('ZZT', 'ZZT', 'Zed Fund', 'etf') RETURNING id").fetch_one(&a.state.db).await.unwrap();
+    sqlx::query("INSERT INTO holding_snapshots (account_id, security_id, as_of_date, quantity, price_cents, market_value_cents, cost_basis_cents, source) VALUES ($1, $2, $3, 10, 1000, 10000, 8000, 'manual')")
+        .bind(acct).bind(sec).bind(a.state.cfg.today() - chrono::Duration::days(10)).execute(&a.state.db).await.unwrap();
+    balance_on(&a, acct, 10, 10_000).await;
+    let held = async || a.get_api("/api/v1/investments").await["holdings"].as_array().map_or(0, Vec::len);
+    assert_eq!(held().await, 1);
+    balance_on(&a, acct, 2, 0).await;
+    assert_eq!(held().await, 0);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn bills_past_the_eighth_are_still_set_aside(db: PgPool) {
+    let mut a = app(db);
+    a.sign_in().await;
+    let today = a.state.cfg.today();
+    for i in 0..12 {
+        sqlx::query("INSERT INTO recurring (name, payee_normalized, amount_cents, cadence, next_date, active) VALUES ($1, '', -1000, 'monthly', $2, true)")
+            .bind(format!("Bill {i}")).bind(today + chrono::Duration::days(1)).execute(&a.state.db).await.unwrap();
+    }
+    let mut conn = a.state.db.acquire().await.unwrap();
+    assert_eq!(lumaurel::recurring::upcoming(&mut conn, today, a.state.cfg.tz).await.unwrap().len(), 12);
+    assert_eq!(a.get_api("/api/v1/overview").await["upcoming"].as_array().unwrap().len(), 8, "the card stays short");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn trips_cost_what_you_spent_and_a_dismissed_suggestion_comes_back(db: PgPool) {
+    let mut a = app(db);
+    a.sign_in().await;
+    let acct = plain_account(&a, "Checking", "checking").await;
+    let out = plain_txn(&a, acct, 3, -30_000, "ZORBLAT INN", "expense").await;
+    let paid = plain_txn(&a, acct, 2, 200_000, "ZORBLAT PAY", "income").await;
+    let trip: i64 = sqlx::query_scalar("INSERT INTO trips (name) VALUES ('Coast') RETURNING id").fetch_one(&a.state.db).await.unwrap();
+    sqlx::query("UPDATE transactions SET trip_id = $1 WHERE id = ANY($2)").bind(trip).bind(vec![out, paid]).execute(&a.state.db).await.unwrap();
+    assert_eq!(a.get_api("/api/v1/trips").await["trips"][0]["total_cents"], 30_000);
+
+    a.post_api("/api/v1/recurring/dismiss", &[("payee", "ZORBLAT".into()), ("name", "Zorblat".into())]).await;
+    assert_eq!(a.scalar::<i64>("SELECT count(*) FROM recurring WHERE hidden").await, 1);
+    a.post_api("/api/v1/recurring/dismiss/undo", &[("payee", "ZORBLAT".into())]).await;
+    assert_eq!(a.scalar::<i64>("SELECT count(*) FROM recurring").await, 0);
+
+    // A hidden account's own page still lists what's in it; the lists and exports leave it out.
+    sqlx::query("UPDATE accounts SET hidden = true WHERE id = $1").bind(acct).execute(&a.state.db).await.unwrap();
+    assert_eq!(a.get_api(&format!("/api/v1/transactions?account={acct}")).await["rows"].as_array().unwrap().len(), 2);
+    assert_eq!(a.get_api("/api/v1/transactions").await["rows"].as_array().unwrap().len(), 0);
+    assert!(!a.get("/settings/export/transactions").await.body.contains("ZORBLAT"));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn net_worth_follows_a_synced_accounts_recorded_balances(db: PgPool) {
+    let mut a = app(db);
+    a.sign_in().await;
+    let acct = plain_account(&a, "Savings", "savings").await;
+    plain_txn(&a, acct, 30, 1_000, "ZORBLAT", "income").await;
+    // The bank's balance rose by more than its transactions say (some never came).
+    balance_on(&a, acct, 20, 500_000).await;
+    balance_on(&a, acct, 0, 800_000).await;
+    let o = a.get_api("/api/v1/overview").await;
+    let day = (a.state.cfg.today() - chrono::Duration::days(20)).to_string();
+    assert_eq!(o["net_worth"].as_array().unwrap().iter().find(|p| p[0] == day).unwrap()[1], 500_000);
 }

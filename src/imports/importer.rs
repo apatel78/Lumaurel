@@ -264,6 +264,12 @@ fn warnings(account_type: &str, t: &Table, m: &mappings::TxnMapping, txns: &[Txn
             out.push("These dates could be month/day or day/month. Check the preview shows the right months".into());
         }
     }
+    // A day ahead can be a time zone; a month or a year ahead is a mistake in the file.
+    let ahead = Utc::now().date_naive() + chrono::Duration::days(2);
+    let future = txns.iter().filter(|x| x.posted_date.is_some_and(|d| d > ahead)).count();
+    if future > 0 {
+        out.push(format!("{future} {} dated in the future. Check the dates in the file", if future == 1 { "row is" } else { "rows are" }));
+    }
     let payments = txns.iter().filter(|x| (card == (x.amount_cents > 0)) && CARD_PAYMENT.is_match(&x.description)).count();
     if payments > 0 {
         let what = if payments == 1 { "row looks like a card payment" } else { "rows look like card payments" };

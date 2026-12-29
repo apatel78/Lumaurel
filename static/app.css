@@ -100,16 +100,12 @@ small, .muted { color: var(--muted-fg); }
 /* The sidebar is the React app's (web/src/shell.tsx, styled by web/src/sidebar.css). */
 .shell { display: flex; }
 .main { flex: 1; min-width: 0; align-content: start; gap: 24px; }
-.export { gap: 12px; }
-.export-row { display: grid; grid-template-columns: 130px minmax(0, 170px) minmax(0, 170px) auto 1fr; gap: 10px; align-items: center; justify-items: start; }
-.export-row input { width: 100%; }
-.export-labels { font-size: 12px; font-weight: 600; color: var(--muted-fg); text-transform: uppercase; margin-bottom: -6px; }
-@media (max-width: 560px) { .export-row { grid-template-columns: repeat(2, minmax(0, 1fr)); } .export-row strong { grid-column: 1 / -1; } .export-labels span:first-child, .export-labels span:last-child { display: none; } .export-row input { min-width: 0; } }
+.export-dates { display: grid; grid-template-columns: repeat(2, minmax(0, 200px)); gap: 12px; }
 #side-root:empty { width: 260px; flex: none; background: #101114; border-right: 1px solid #1f2126; }
 :root[data-theme="light"] #side-root:empty { background: #ffffff; border-right-color: #e9ebef; }
 @media (min-width: 901px) { .main { padding: 24px 32px 48px; } }
 @media (max-width: 900px) { .shell { flex-direction: column; } #side-root:empty { width: auto; height: 96px; } }
-@media (max-width: 640px) { #side-root:empty { height: 52px; } .main { padding-bottom: calc(84px + env(safe-area-inset-bottom)); } }
+@media (max-width: 640px) { #side-root:empty { height: 0; border: 0; } .main { padding-bottom: calc(84px + env(safe-area-inset-bottom)); } }
 .main > p > .btn { white-space: normal; text-align: center; padding-block: 8px; }
 
 /* ---- Cards and lists */
@@ -143,7 +139,7 @@ a.item:hover { background: var(--accent); }
 }
 a.btn:hover { color: var(--fg); }
 .btn:hover { background: var(--accent); }
-.btn.primary { background: var(--primary); color: var(--primary-fg); border-color: transparent; padding: 0 14px; font-size: 14px; }
+.btn.primary { background: var(--primary); color: var(--primary-fg); border-color: transparent; padding: 0 14px; }
 .btn.primary:hover, a.btn.primary:hover { background: var(--primary-hover); color: var(--primary-fg); opacity: 1; }
 .btn.danger { color: var(--danger); }
 .btn.ghost { border-color: var(--control); color: var(--fg); font-weight: 400; }
@@ -171,7 +167,7 @@ a:focus-visible, button:focus-visible, .btn:focus-visible { outline: 2px solid v
 .form-grid { display: grid; gap: 12px; }
 @media (min-width: 560px) { .form-grid.two { grid-template-columns: 1fr 1fr; } }
 /* A button beside a field is as tall as the field. */
-.row:has(> input) > .btn, .item:has(input[type="text"]) .btn, .export-row .btn { height: 38px; min-height: 38px; }
+.row:has(> input) > .btn, .item:has(input[type="text"]) .btn { height: 38px; min-height: 38px; }
 /* An error line with nothing to say takes no space (it stays in the page for screen readers). */
 .card p.danger:empty { position: absolute; }
 select {
@@ -247,7 +243,8 @@ html { -webkit-tap-highlight-color: transparent; overscroll-behavior-y: none; }
 .qr svg { width: 220px; height: 220px; }
 
 /* Demo mode (cookie lumaurel_demo=1): amounts are made up; this is the note saying so. */
-.demo-note { margin: 0 0 12px; padding: 8px 14px; border: 1px solid rgba(160, 200, 70, 0.35); border-radius: 10px; background: rgba(200, 241, 105, 0.12); font-size: 13px; }
+.demo-note { margin: 0 0 12px; padding: 8px 14px; border: 1px solid #3c4a1c; border-radius: 10px; background: #1d2410; color: #dff5a6; font-size: 13px; }
+:root[data-theme="light"] .demo-note { border-color: #cfe6a3; background: #f2f9e3; color: #3f6212; }
 
 /* Links and inputs in the dark theme. */
 a:hover { color: var(--primary); }
@@ -289,14 +286,15 @@ input, select, textarea { background-color: var(--input-bg); color: var(--fg); b
 .collapsible > summary::-webkit-details-marker { display: none; }
 .collapsible > summary h2 { display: flex; align-items: center; gap: 12px; margin: 0; }
 /* The fold button: the same bordered chevron the React app uses on its cards (pointing down open, right shut). */
-.collapsible > summary h2::before, .conn-accounts > summary::before {
+.collapsible > summary h2::before, .conn-accounts > summary::before, details.separate > summary::before {
   content: ""; width: 28px; height: 28px; flex: none; box-sizing: border-box; border: 1px solid var(--border); border-radius: 8px;
   background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 14 14' fill='none' stroke='%238b8f97' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 5.25 7 9l4-3.75'/%3E%3C/svg%3E") center / 14px no-repeat;
   transform: rotate(-90deg); transition: transform 150ms;
 }
-.collapsible[open] > summary h2::before, .conn-accounts[open] > summary::before { transform: none; }
+.collapsible[open] > summary h2::before, .conn-accounts[open] > summary::before, details.separate[open] > summary::before { transform: none; }
 .collapsible > summary h2:hover::before, .conn-accounts > summary:hover::before { border-color: var(--muted-fg); }
-.conn-accounts > summary { display: flex; align-items: center; gap: 12px; list-style: none; }
+.conn-accounts > summary, details.separate > summary { display: flex; align-items: center; gap: 12px; list-style: none; }
+details.separate > summary::-webkit-details-marker { display: none; }
 .conn-accounts > summary::-webkit-details-marker { display: none; }
 .collapsible[open] > summary { margin-bottom: 8px; }
 
@@ -315,6 +313,7 @@ input, select, textarea { background-color: var(--input-bg); color: var(--fg); b
 @media (max-width: 640px) { .bank-body { margin-left: 0; } .bank-name { flex-basis: 120px; } summary.bank-head > .btn, summary.bank-head > [data-plaid] { margin-left: 40px; } }
 .bank .conn-accounts[open] > summary { margin-bottom: 8px; }
 .bank-wait { border-top: 1px solid var(--border); padding-top: 14px; }
+@media (min-width: 641px) { .bank-wait > :not(summary) { margin-left: 40px; } }
 .bank [data-plaid-error]:empty, .way [data-plaid-error]:empty { display: none; }
 .ways { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr)); gap: 24px 32px; margin: 16px 0; }
 .way { display: flex; flex-direction: column; gap: 10px; align-items: flex-start; }
@@ -409,10 +408,9 @@ details.separate > summary { cursor: pointer; font-size: 13px; color: var(--mute
   height: 38px; padding: 0 12px; border: 1px solid var(--input-line); background: transparent; color: var(--fg); border-radius: 8px;
   font: inherit; font-size: 13px; font-weight: 600; display: flex; align-items: center; justify-content: center; gap: 8px; white-space: nowrap; cursor: pointer; margin-top: 4px;
 }
-#side-root .btn-outline:hover:not(:disabled) { background: var(--accent); }
+#side-root .btn-outline:hover:not(:disabled) { background: color-mix(in srgb, var(--fg) 8%, transparent); }
 #side-root .btn-outline:disabled { opacity: 0.6; cursor: default; }
 
-#side-root .sync { align-items: stretch; }
 /* Phones: an institution's count and status drop under its name instead of squeezing it into a few letters. */
 @media (max-width: 640px) {
   .coverage-table form.inline { margin-left: 0; }
@@ -424,5 +422,19 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--primary); }
 .collapsible > summary + p.muted { margin-bottom: 8px; }
 
 
-/* Small phones: a date needs a line of its own to show its year. */
-@media (max-width: 379px) { .export-row:not(.export-labels) input[type="date"] { grid-column: 1 / -1; } .export-labels { display: none; } }
+
+/* Phones: the same page as the React app's (web/src/phone.css): one header row that stays, tighter cards. */
+@media (max-width: 640px) {
+  .main { padding: 0 12px calc(76px + env(safe-area-inset-bottom)); gap: 12px; }
+  .page-head {
+    position: sticky; top: 0; z-index: 9; flex-wrap: nowrap; align-items: center; gap: 8px; min-height: 52px; margin: 0 -12px; padding: 4px 12px;
+    background: color-mix(in srgb, var(--bg) 88%, transparent); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+  }
+  .page-head h1 { font-size: 21px; line-height: 1.15; }
+  .page-head .btn { height: 36px; min-height: 36px; }
+  .page-head .back-link { margin-left: -10px; width: 36px; height: 36px; }
+  .card { padding: 14px 16px; gap: 12px; }
+  .demo-note { margin: 8px 0 0; }
+}
+@media (display-mode: standalone) and (max-width: 640px) { .main { padding-top: 0; } .shell { padding-top: env(safe-area-inset-top); } }
+@media (max-width: 359px) { .page-head h1 { font-size: 17px; } .page-head { gap: 6px; } .page-head .btn { padding: 0 8px; font-size: 12px; } .page-head .row { gap: 6px; } }

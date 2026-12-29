@@ -364,7 +364,7 @@ function CategoryRow({ c, parent, cats, run, grip }: { c: CategoryFull; /** The 
               + Sub
             </button>
           )}
-          <button className="btn-outline" data-opens="edit" onClick={() => setOpen("edit")}>
+          <button className="btn-outline" data-opens="edit" aria-label={`Edit ${c.name}`} onClick={() => setOpen("edit")}>
             Edit
           </button>
           {parent && (
@@ -372,7 +372,7 @@ function CategoryRow({ c, parent, cats, run, grip }: { c: CategoryFull; /** The 
               Take out
             </button>
           )}
-          <button className="btn-outline" title={c.archived ? undefined : "Stops new transactions going here"} onClick={archive}>
+          <button className="btn-outline" aria-label={`${c.archived ? "Restore" : "Archive"} ${c.name}`} title={c.archived ? undefined : "Stops new transactions going here"} onClick={archive}>
             {c.archived ? "Restore" : "Archive"}
           </button>
           {c.archived && (

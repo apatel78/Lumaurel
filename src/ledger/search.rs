@@ -149,7 +149,8 @@ impl Search {
     }
 
     fn where_clause<'a>(&'a self, b: &mut QueryBuilder<'a, Postgres>) {
-        b.push(" WHERE NOT a.hidden");
+        // A hidden account's own page (or filtering by it) still lists what's in it.
+        b.push(" WHERE (NOT a.hidden OR t.account_id = ANY(").push_bind(&self.accounts).push("))");
         if let Some(id) = self.id {
             b.push(" AND t.id = ").push_bind(id);
         }

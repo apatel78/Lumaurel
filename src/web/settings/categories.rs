@@ -161,7 +161,7 @@ fn category_problem(name: &str, color: &str) -> Option<String> {
 }
 
 pub async fn create_category(State(st): State<AppState>, ctx: Ctx, Form(f): Form<CategoryForm>) -> Res {
-    let name = f.name.as_deref().unwrap_or_default().trim().to_string();
+    let name = crate::util::typed_name(f.name.as_deref().unwrap_or_default()).to_string();
     let color = f.color.as_deref().unwrap_or_default().to_lowercase();
     let kind = f.kind.clone().unwrap_or_default();
     let to = "/settings/categories";
@@ -202,7 +202,7 @@ pub async fn create_category(State(st): State<AppState>, ctx: Ctx, Form(f): Form
 }
 
 pub async fn update_category(State(st): State<AppState>, ctx: Ctx, Path(id): Path<i64>, Form(f): Form<CategoryForm>) -> Res {
-    let name = f.name.as_deref().unwrap_or_default().trim().to_string();
+    let name = crate::util::typed_name(f.name.as_deref().unwrap_or_default()).to_string();
     let color = f.color.as_deref().unwrap_or_default().to_lowercase();
     let to = "/settings/categories";
     if let Some(p) = category_problem(&name, &color) {

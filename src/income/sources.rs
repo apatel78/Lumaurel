@@ -320,12 +320,13 @@ pub async fn monthly(db: &mut PgConnection, end_month: NaiveDate, n: i32) -> sql
 
 /// The day your bank history starts: income from before it isn't here.
 pub async fn history_from(db: &mut PgConnection) -> sqlx::Result<Option<NaiveDate>> {
-    sqlx::query_scalar(
-        "SELECT min(t.posted_date) FROM transactions t JOIN accounts a ON a.id = t.account_id
-         WHERE NOT a.hidden AND a.account_type IN ('checking', 'savings', 'hysa')",
+    let days: Vec<(NaiveDate, i64)> = sqlx::query_as(
+        "SELECT t.posted_date, count(*) FROM transactions t JOIN accounts a ON a.id = t.account_id
+         WHERE NOT a.hidden AND a.account_type IN ('checking', 'savings', 'hysa') GROUP BY 1 ORDER BY 1",
     )
-    .fetch_one(db)
-    .await
+    .fetch_all(db)
+    .await?;
+    Ok(crate::util::history_start(&days))
 }
 
 /// Average of complete months, and how many that was. A month your history (`since`) starts partway through isn't one.

@@ -53,7 +53,7 @@ fn user_error(e: &anyhow::Error) -> Option<&'static str> {
 impl IntoResponse for AppError {
     fn into_response(self) -> Response {
         let (status, title, text) = match &self {
-            AppError::NotFound => (StatusCode::NOT_FOUND, "Not found", "That page doesn't exist"),
+            AppError::NotFound => (StatusCode::NOT_FOUND, "Not found", "That isn't here. It may have been deleted"),
             AppError::Internal(e) => match user_error(e) {
                 Some(text) => {
                     tracing::warn!("request refused: {e:#}");

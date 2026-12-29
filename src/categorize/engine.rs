@@ -54,7 +54,8 @@ pub struct Txn {
     pub also: Vec<i64>,
     pub category_locked: bool,
     pub transfer_group_id: Option<Uuid>,
-    pub has_splits: bool,
+    /// The kind of each line's category, when you split it.
+    pub splits: Vec<String>,
     /// Just arrived (or you asked for it to be sorted again), so merchant memory may file it. It never files the ones
     /// already waiting for you.
     pub fresh: bool,
@@ -199,7 +200,7 @@ pub fn rule_matches(r: &Rule, t: &Txn, regexes: &HashMap<i64, Option<Regex>>) ->
 pub fn find_transfer_pairs(txns: &[Txn], is_transfer_category: &dyn Fn(Option<i64>) -> bool, kept: &dyn Fn(&Txn) -> bool) -> Vec<(Uuid, Uuid)> {
     let eligible: Vec<&Txn> = txns
         .iter()
-        .filter(|t| t.amount_cents != 0 && !t.has_splits)
+        .filter(|t| t.amount_cents != 0 && t.splits.is_empty())
         // A trade only happens to cost what some deposit was; it isn't where that money went.
         .filter(|t| !(is_in(&INVEST, &t.account_type) && defaults::TRADE.is_match(&t.description_raw.to_uppercase())))
         .filter(|t| !kept(t) || is_transfer_category(t.category_id))
@@ -386,14 +387,15 @@ pub fn classify_batch(txns: &[Txn], ctx: &Context, new_group_id: &mut dyn FnMut(
         if out.contains_key(&t.id) {
             continue;
         }
-        if kept(t) || t.has_splits {
+        if kept(t) || !t.splits.is_empty() {
             let cat = t.category_id.and_then(|i| ctx.categories.get(&i));
-            let kind = if t.has_splits {
-                if t.amount_cents > 0 { "refund".into() } else { "expense".into() }
+            let (kind, transfer) = if t.splits.is_empty() {
+                (derive_kind(cat, t.amount_cents, &t.account_type, &t.description_raw), cat.is_some_and(|c| c.kind == "transfer"))
             } else {
-                derive_kind(cat, t.amount_cents, &t.account_type, &t.description_raw)
+                let kind = crate::ledger::edits::split_kind(t.amount_cents, t.splits.iter().map(String::as_str));
+                (kind.to_string(), kind == "transfer")
             };
-            let group = if cat.is_some_and(|c| c.kind == "transfer") { t.transfer_group_id } else { None };
+            let group = if transfer { t.transfer_group_id } else { None };
             // A hand-set row a rule agrees with still counts as one of its matches ("Always use this").
             let rule_id = ctx.rules.iter().find(|r| Some(r.set_category_id) == t.category_id && rule_matches(r, t, &ctx.regexes)).map(|r| r.id);
             out.insert(t.id, Classification { category_id: t.category_id, also: t.also.clone(), kind, transfer_group_id: group, via: "locked", rule_id });
@@ -464,7 +466,7 @@ mod tests {
             also: vec![],
             category_locked: false,
             transfer_group_id: None,
-            has_splits: false,
+            splits: vec![],
             fresh: true,
         }
     }

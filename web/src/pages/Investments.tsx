@@ -1,3 +1,4 @@
+import { usePhone } from "../components/Phone"
 import { useLoad } from "../components/load"
 import { Fragment, useState, type ReactNode } from "react"
 import { api, type InvestPage, type LoanTerms, type LoansPage } from "../api"
@@ -134,8 +135,59 @@ function CostForm({ h, onSave, onDone }: { h: HoldingRow; onSave: (securityId: n
   )
 }
 
+const pctText = (v: number) => `${v >= 0 ? "+" : "−"}${Math.abs(v).toFixed(2)}%`
+
+/** One holding on a phone: what it is and what it's worth. A tap shows the rest of what the table has. */
+function PhoneHolding({ h, total, period, of, onCost, editing, onEdit }: { h: HoldingRow; total: number; period: boolean; of: string; onCost?: (securityId: number, cost: string) => Promise<boolean>; editing: boolean; onEdit: (on: boolean) => void }) {
+  const [open, setOpen] = useState(false)
+  const [gain, percent] = [gainOf(h), gainPct(h)]
+  const facts: [string, ReactNode][] = [
+    ["Type", securityTypeOne(h.type)],
+    ...(h.type === "cash" ? [] : ([["Shares", shares(Number(h.quantity))], ["Price", unitPrice(h) != null ? money(unitPrice(h)!) : "—"], ["Average cost", avgCost(h) != null ? about(h) + money(avgCost(h)!) : "—"]] as [string, ReactNode][])),
+    ["Cost basis", h.cost_basis_cents != null ? about(h) + money(h.cost_basis_cents) : "—"],
+    [`% of ${of}`, shareOf(h.value_cents, total)],
+    ...(period ? ([["This period", <span className={tone(h.period_change_cents)}>{h.period_change_cents == null ? "—" : signed(h.period_change_cents)}</span>]] as [string, ReactNode][]) : []),
+  ]
+  return (
+    <li>
+      <button type="button" className="prow" aria-expanded={open} onClick={() => setOpen(!open)}>
+        <span className="prow-what">
+          <span className="t">{h.name}</span>
+          <span className="s">
+            {h.symbol && <span className="ticker" style={{ "--type": typeColor(h.type), background: `${typeColor(h.type)}1f` } as React.CSSProperties}>{h.symbol}</span>}
+            {h.type !== "cash" && <span>{shares(Number(h.quantity))} shares</span>}
+          </span>
+        </span>
+        <span className="num prow-amt">
+          {money(h.value_cents)}
+          {gain != null && <span className={`s ${tone(gain)}`}>{signed(gain)}{percent != null && ` (${pctText(percent)})`}</span>}
+        </span>
+      </button>
+      {open && (
+        <div className="hold-more">
+          <dl>
+            {facts.map(([k, v]) => (
+              <div key={k}>
+                <dt>{k}</dt>
+                <dd className="num">{v}</dd>
+              </div>
+            ))}
+          </dl>
+          {onCost && canTypeCost(h) && (editing ? <CostForm h={h} onSave={onCost} onDone={() => onEdit(false)} /> : (
+            <button type="button" className="btn-outline" onClick={() => onEdit(true)}>
+              {h.cost_basis_cents != null ? "Change cost" : "Add cost"}
+            </button>
+          ))}
+        </div>
+      )}
+    </li>
+  )
+}
+
 /** `scope` "account" is one account's page: no account names under each holding, and shares are of that account. */
-export function Holdings({ d, period = true, scope = "all", onCost }: { d: Pick<InvestPage, "holdings" | "without_holdings"> & { selected?: string[] | null }; period?: boolean; scope?: "all" | "account"; onCost?: (securityId: number, cost: string) => Promise<boolean> }) {
+export function Holdings({ d, period: asked = true, scope = "all", onCost }: { d: Pick<InvestPage, "holdings" | "without_holdings"> & { selected?: string[] | null }; period?: boolean; scope?: "all" | "account"; onCost?: (securityId: number, cost: string) => Promise<boolean> }) {
+  // Nothing to say in it yet: too little history.
+  const period = asked && d.holdings.some((h) => h.period_change_cents != null)
   const total = d.holdings.reduce((s, h) => s + h.value_cents, 0) || 1
   const byType = new Map<string, number>()
   for (const h of d.holdings) byType.set(h.type, (byType.get(h.type) ?? 0) + h.value_cents)
@@ -144,6 +196,7 @@ export function Holdings({ d, period = true, scope = "all", onCost }: { d: Pick<
   const { isShut, toggle } = useCollapsed()
   const shut = isShut("holdings")
   const [costFor, setCostFor] = useState<number | null>(null)
+  const phone = usePhone()
   const oneAccount = scope === "account" || d.selected?.length === 1
   const [sort, setSort] = useState<{ key: SortKey; dir: 1 | -1 } | null>(null)
   // Words start A to Z, numbers biggest first; the same column again flips it.
@@ -183,6 +236,27 @@ export function Holdings({ d, period = true, scope = "all", onCost }: { d: Pick<
       )}
       {!shut && (
         <>
+          {phone ? (
+            <>
+              {d.holdings.length > 1 && (
+                <div className="hold-sort">
+                  <select className="select" aria-label="Sort holdings" value={sort?.key ?? ""} onChange={(e) => setSort(e.target.value ? { key: e.target.value as SortKey, dir: e.target.value === "holding" ? 1 : -1 } : null)}>
+                    <option value="">Sort by value</option>
+                    <option value="holding">Sort by name</option>
+                    <option value="gain">Sort by gain or loss</option>
+                    <option value="gainpct">Sort by % gain or loss</option>
+                    {period && <option value="period">Sort by this period</option>}
+                  </select>
+                </div>
+              )}
+              <ul className="holds">
+                {rows.map((h) => (
+                  <PhoneHolding key={`${h.id}-${h.accounts.join()}`} h={h} total={total} period={period} of={oneAccount ? "account" : "total"} onCost={onCost} editing={costFor === h.id} onEdit={(on) => setCostFor(on ? h.id : null)} />
+                ))}
+              </ul>
+              {d.holdings.length === 0 && <div className="empty">No holdings reported for these accounts</div>}
+            </>
+          ) : (
           <div className="tx-scroll">
             <table className={onCost ? "tx tx-hold" : "tx tx-hold no-cost"}>
               <thead>
@@ -239,6 +313,7 @@ export function Holdings({ d, period = true, scope = "all", onCost }: { d: Pick<
             </table>
             {d.holdings.length === 0 && <div className="empty">No holdings reported for these accounts</div>}
           </div>
+          )}
           {!!d.without_holdings?.length && <div className="tx-foot">No holdings detail from: {d.without_holdings.join(", ")}. Their balances still count.</div>}
         </>
       )}
@@ -431,7 +506,7 @@ export function LoansPage({ version }: PageProps) {
               )}
             </Card>
             <Card title="Payments by month" style={{ flex: "1 1 320px" }}>
-              <MonthBars points={d.payments} label="Loan payments by month" color="var(--good)" />
+              {d.payments.some((p) => p[1] > 0) && <MonthBars points={d.payments} label="Loan payments by month" color="var(--good)" />}
               <p className="note">
                 {d.source === "loan" ? "From the loan accounts' own transactions" : d.source === "category" ? "From payments to your loan servicer" : "No payments found yet"}
               </p>

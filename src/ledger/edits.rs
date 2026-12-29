@@ -271,6 +271,17 @@ pub async fn remember(db: &mut PgConnection) -> sqlx::Result<()> {
     Ok(())
 }
 
+/// How many you didn't pick stopped being transfers because their other half did. After `remember` and the change.
+pub async fn unpaired(db: &mut PgConnection, ids: &[Uuid]) -> sqlx::Result<i64> {
+    sqlx::query_scalar(
+        "SELECT count(*) FROM bulk_before b JOIN transactions t ON t.id = b.id
+         WHERE b.kind = 'transfer' AND b.transfer_group_id IS NOT NULL AND t.kind <> 'transfer' AND t.id <> ALL($1)",
+    )
+    .bind(ids)
+    .fetch_one(db)
+    .await
+}
+
 /// Keeps what the change touched, so it can be taken back: the picked rows, and any that
 /// were re-filed along with them (merchant memory, transfer pairs). Returns what `undo_bulk` takes to undo this one.
 pub async fn keep_changes(db: &mut PgConnection, ids: &[Uuid]) -> sqlx::Result<Uuid> {
@@ -527,18 +538,7 @@ pub async fn save_splits(db: &mut PgConnection, id: Uuid, lines: &[SplitLine]) -
             .execute(&mut *db)
             .await?;
     }
-    // The transaction's kind follows its lines: money in with a pay line is income; all
-    // transfer lines stay a transfer (and keep their pair); anything else is a purchase or refund.
-    let kind_of = |l: &SplitLine| ctx.categories.get(&l.category_id).map(|c| c.kind.as_str()).unwrap_or("expense");
-    let kind = if lines.iter().all(|l| kind_of(l) == "transfer") {
-        "transfer"
-    } else if amount > 0 && lines.iter().any(|l| kind_of(l) == "income") {
-        "income"
-    } else if amount > 0 {
-        "refund"
-    } else {
-        "expense"
-    };
+    let kind = split_kind(amount, lines.iter().map(|l| ctx.categories.get(&l.category_id).map_or("expense", |c| c.kind.as_str())));
     // Its other categories stay noted, unused, for when the split is taken off.
     sqlx::query(
         "UPDATE transactions SET category_locked = true, kind = $2, updated_at = now(),
@@ -549,6 +549,20 @@ pub async fn save_splits(db: &mut PgConnection, id: Uuid, lines: &[SplitLine]) -
     .execute(&mut *db)
     .await?;
     Ok(())
+}
+
+/// A split transaction's kind follows its lines' categories: money in with a pay line is income; all transfer lines stay
+/// a transfer (and keep their pair); anything else is a purchase or refund.
+pub fn split_kind<'a>(amount: i64, lines: impl Iterator<Item = &'a str> + Clone) -> &'static str {
+    if lines.clone().all(|k| k == "transfer") {
+        "transfer"
+    } else if amount > 0 && lines.clone().any(|k| k == "income") {
+        "income"
+    } else if amount > 0 {
+        "refund"
+    } else {
+        "expense"
+    }
 }
 
 pub async fn set_note(db: &mut PgConnection, id: Uuid, note: &str) -> Result<(), EditError> {

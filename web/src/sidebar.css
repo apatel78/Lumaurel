@@ -40,7 +40,7 @@
 .side .nv:hover { background: var(--hover); color: var(--text); }
 .side .nv[aria-current="page"] { background: var(--chip); color: var(--text); }
 .side .badge { font-size: 12px; font-weight: 600; background: var(--warn-bg); color: var(--warn); border-radius: 999px; padding: 1px 8px; }
-.side .sync { margin-top: auto; border-top: 1px solid var(--line-soft); padding: 14px 10px 0; display: flex; flex-direction: column; gap: 8px; }
+.side .sync { margin-top: auto; border-top: 1px solid var(--line-soft); padding: 14px 10px 0; display: flex; flex-direction: column; align-items: stretch; gap: 8px; }
 .side .sync button[aria-busy="true"] svg { animation: side-spin 1s linear infinite; }
 @keyframes side-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .side .sync button[aria-busy="true"] svg { animation: none; } }
@@ -70,34 +70,61 @@
   .side .nv .grow { flex: none; }
   .side .nv[aria-current="page"] { box-shadow: inset 0 -2px 0 var(--accent); }
   .side .nv .badge { position: absolute; top: 2px; left: calc(50% + 6px); font-size: 10px; padding: 0 5px; }
-  .side .sync { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 2px 12px; padding: 10px 6px 0; }
-  .side .demo-toggle { grid-column: 1 / -1; margin-bottom: 6px; padding-top: 0; }
-  .side .sync-status { grid-column: 1; }
-  .side .sync > .muted { grid-column: 1; }
-  .side .btn-outline { grid-column: 2; grid-row: 2 / span 2; margin-top: 0; padding: 0 14px; }
+  .side .sync { display: flex; flex-flow: row wrap; align-items: center; gap: 4px 18px; padding: 8px 6px 0; }
+  .side .demo-toggle { margin: 0; padding: 0; border: 0; order: 1; }
+  .side .demo-toggle .grow { flex: none; }
+  .side .sync-status, .side .sync > .muted { flex: none; margin: 0; align-self: center; }
+  .side .attention { flex: 1 1 100%; order: 3; }
+  .side .sync > .btn-outline { order: 2; }
+  .side .sync > .btn-outline { margin: 0 0 0 auto; padding: 0 14px; }
+}
+/* A phone on its side: just the links, so the page gets the screen. */
+@media (min-width: 641px) and (max-width: 950px) and (max-height: 480px) {
+  .side { width: auto; height: auto; position: static; border-right: 0; padding: 4px 12px; }
+  .side .brand, .side .sync { display: none; }
+  .side .nv { min-height: 40px; gap: 2px; font-size: 11px; padding: 3px 2px; }
 }
 
-/* Phones: a tab bar at the bottom. More opens the other pages, demo mode and sync above it. */
+/* Phones: only a tab bar at the bottom. More opens a list above it: the other pages, then sync, demo mode and the colors. */
+.side .theme-row { display: none; }
 @media (max-width: 640px) {
-  .side { padding: calc(10px + env(safe-area-inset-top)) 12px 10px; }
-  .side .theme-btn { width: 44px; height: 44px; margin: -7px 0; }
+  .side { padding: env(safe-area-inset-top) 0 0; border: 0; gap: 0; background: var(--page, var(--side)); }
+  .side .brand { display: none; }
   .side .side-menu {
     display: flex; flex-direction: column-reverse; position: fixed; left: 0; right: 0; bottom: 0; z-index: 15;
-    background: var(--side); border-top: 1px solid var(--line-soft); padding: 6px 8px calc(6px + env(safe-area-inset-bottom));
+    background: var(--side); border-top: 1px solid var(--line-soft); padding: 4px 8px calc(4px + env(safe-area-inset-bottom));
     max-height: 100dvh; overflow-y: auto;
   }
+  .side.more .side-menu { border-radius: 16px 16px 0 0; padding-top: 10px; }
   .side .nav { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+  .side .nv { font-size: 11px; }
+  .side .nv svg { width: 20px; height: 20px; }
+  .side .nv[aria-current="page"] { background: none; box-shadow: none; color: var(--accent); }
   .side button.nv { border: 0; background: transparent; }
   .side .more-btn { display: flex; }
-  .side .more-btn .dots { font-size: 20px; line-height: 16px; height: 16px; }
-  .side .more-btn.here, .side.more .more-btn { background: var(--chip); color: var(--text); }
+  .side .more-btn .dots { font-size: 22px; line-height: 20px; height: 20px; }
+  .side .more-btn.here, .side.more .more-btn { color: var(--accent); }
+  .side.more .nv:not(.more-btn)[aria-current="page"]:not(.extra) { color: var(--text-3); }
   .side .warn-dot { position: absolute; top: 6px; left: calc(50% + 10px); background: #d28e05; }
   .side .nv.extra, .side .sync { display: none; }
-  .side.more .nv.extra { display: flex; order: -1; }
-  /* The extras fill the row above; Overview starts the bottom row. */
+  .side.more .nv.extra {
+    display: flex; order: -1; grid-column: 1 / -1; flex-direction: row; justify-content: flex-start; gap: 14px;
+    min-height: 48px; padding: 0 12px; font-size: 15px; border-radius: 10px; color: var(--text);
+  }
+  .side.more .nv.extra[aria-current="page"] { background: var(--chip); }
+  /* The other pages fill the rows above; Overview starts the bottom row. */
   .side.more .nv:first-child { grid-column: 1; }
-  .side.more .sync { display: grid; border-top: 0; margin: 0; padding: 8px 6px 10px; }
-  .side.more .more-scrim { display: block; position: fixed; inset: 0; background: rgba(0, 0, 0, 0.45); z-index: 14; }
+  .side.more .sync { display: grid; border: 0; border-block: 1px solid var(--line-soft); margin: 6px 4px; padding: 10px 8px; gap: 2px 12px; order: 0; grid-template-columns: minmax(0, 1fr) auto; }
+  .side.more .theme-row { order: -2; }
+  .side.more .demo-toggle { order: -1; }
+  .side.more .demo-toggle .grow { flex: 1; }
+  .side.more .sync-status, .side.more .sync > .muted { grid-column: 1; justify-self: start; }
+  .side.more .sync > .btn-outline { grid-column: 2; grid-row: 3 / 5; align-self: center; }
+  .side.more .attention { grid-column: 1 / -1; order: 0; }
+  .side.more .theme-row, .side.more .demo-toggle {
+    grid-column: 1 / -1; display: flex; align-items: center; gap: 14px; min-height: 44px; padding: 0; margin: 0; border: 0; background: none; font-size: 15px; color: var(--text); text-align: left;
+  }
+  .side.more .more-scrim { display: block; position: fixed; inset: 0; background: rgba(0, 0, 0, 0.5); z-index: 14; }
 }
 @media (max-width: 359px) {
   .side .side-menu { padding-left: 2px; padding-right: 2px; }

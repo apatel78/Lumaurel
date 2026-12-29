@@ -61,7 +61,9 @@ describe("MonthSwitch", () => {
     const change = vi.fn()
     render(<MonthSwitch monthKey="2026-12" label="December 2026" current onChange={change} />)
     const [prev, next] = el.querySelectorAll("button")
-    expect(next.disabled).toBe(true)
+    expect(next.getAttribute("aria-disabled")).toBe("true")
+    act(() => next.click())
+    expect(change).not.toHaveBeenCalled()
     act(() => prev.click())
     expect(change).toHaveBeenCalledWith("2026-11")
   })
@@ -125,18 +127,18 @@ describe("SortableList", () => {
 })
 
 describe("Sidebar", () => {
-  it("names the accounts that need attention and links to them", () => {
+  it("names banks that need you, not accounts with nothing new", () => {
     const acct = (id: string, stale: boolean) => ({ id, name: `Acct ${id}`, institution: "Bank", group: "cash" as const, group_label: "", type_label: "", balance_cents: 1, stale })
-    const draw = (stale: number) =>
-      render(<Sidebar page="" accounts={[acct("ok", false), ...Array.from({ length: stale }, (_, i) => acct(String(i), true))]} uncategorized={0} lastSync="today" syncing={false} onSync={() => {}} demo={false} onToggleDemo={() => {}} />)
-    draw(1)
-    expect(el.querySelector(".attention")!.textContent).toContain("No new data in 3+ days:Acct 0")
-    expect(el.querySelector(".attention a")!.getAttribute("href")).toBe("#/accounts/0")
-    draw(5)
-    expect(el.querySelectorAll(".attention a").length).toBe(3)
-    expect(el.querySelector(".attention")!.textContent).toContain("and 3 more")
-    draw(0)
+    const draw = (stale: boolean, attention: string[] = []) =>
+      render(<Sidebar page="" accounts={[acct("0", stale)]} attention={attention} uncategorized={0} lastSync="today" syncing={false} onSync={() => {}} demo={false} onToggleDemo={() => {}} />)
+    const card = () => el.querySelector(".sync")!.textContent
+    draw(false)
+    expect(card()).toContain("1 institution · 1 account")
+    draw(true)
+    expect(card()).not.toMatch(/All current|No new data|Acct 0/)
     expect(el.querySelector(".attention")).toBeNull()
+    draw(true, ["Sign in to Bank again"])
+    expect(el.querySelector(".attention a")!.getAttribute("href")).toBe("/settings/connections")
   })
   const links = (base?: string) => {
     render(<Sidebar page="settings" accounts={[]} uncategorized={0} lastSync="today" syncing={false} onSync={() => {}} demo={false} onToggleDemo={() => {}} base={base} />)

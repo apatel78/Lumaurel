@@ -20,14 +20,11 @@ use crate::money;
 #[template(path = "export.html")]
 struct ExportPage {
     l: Layout,
-    /// Dates the boxes start with: a month back to today.
-    from: String,
-    to: String,
+    today: String,
 }
 
 pub async fn export_page(ctx: Ctx) -> Res {
-    let from = ctx.today.checked_sub_months(chrono::Months::new(1)).unwrap_or(ctx.today);
-    render(ExportPage { l: ctx.layout("Export Data"), from: from.to_string(), to: ctx.today.to_string() })
+    render(ExportPage { l: ctx.layout("Export Data"), today: ctx.today.to_string() })
 }
 
 #[derive(Deserialize)]
@@ -74,7 +71,7 @@ pub async fn export_download(State(st): State<AppState>, ctx: Ctx, Path(kind): P
                 "SELECT t.id, t.posted_date, a.institution, coalesce(a.display_name, a.source_name), t.payee_normalized, t.description_raw,
                    coalesce(s.amount_cents, t.amount_cents), c.name, t.kind, coalesce(s.note, t.note), t.pending, s.id IS NOT NULL, t.source, coalesce(t.display_name, al.display_name),
                    array_to_string(ARRAY(SELECT x.name FROM categories x WHERE s.id IS NULL AND x.id = ANY(t.also_category_ids) AND x.id IS DISTINCT FROM t.category_id ORDER BY x.name), ', ')
-                 FROM transactions t JOIN accounts a ON a.id = t.account_id AND a.duplicate_of IS NULL
+                 FROM transactions t JOIN accounts a ON a.id = t.account_id AND a.duplicate_of IS NULL AND NOT a.hidden
                  LEFT JOIN payee_aliases al ON al.payee_normalized = t.payee_normalized
                  LEFT JOIN transaction_splits s ON s.transaction_id = t.id
                  LEFT JOIN categories c ON c.id = coalesce(s.category_id, t.category_id)
@@ -110,7 +107,7 @@ pub async fn export_download(State(st): State<AppState>, ctx: Ctx, Path(kind): P
         "balances" => {
             let rows: Vec<(NaiveDate, String, String, String, i64, Option<i64>, String)> = sqlx::query_as(
                 "SELECT b.as_of_date, coalesce(a.display_name, a.source_name), a.institution, a.account_type, b.balance_cents, b.available_cents, b.source
-                 FROM balance_snapshots b JOIN accounts a ON a.id = b.account_id AND a.duplicate_of IS NULL
+                 FROM balance_snapshots b JOIN accounts a ON a.id = b.account_id AND a.duplicate_of IS NULL AND NOT a.hidden
                  WHERE ($1::date IS NULL OR b.as_of_date >= $1) AND ($2::date IS NULL OR b.as_of_date <= $2)
                  ORDER BY b.as_of_date, a.display_order",
             )
@@ -137,7 +134,7 @@ pub async fn export_download(State(st): State<AppState>, ctx: Ctx, Path(kind): P
             let rows: Vec<Row> = sqlx::query_as(
                 "SELECT h.as_of_date, coalesce(a.display_name, a.source_name), a.institution, s.symbol, s.name, s.security_type, h.quantity,
                    h.price_cents, h.market_value_cents, h.cost_basis_cents
-                 FROM holding_snapshots h JOIN accounts a ON a.id = h.account_id AND a.duplicate_of IS NULL JOIN securities s ON s.id = h.security_id
+                 FROM holding_snapshots h JOIN accounts a ON a.id = h.account_id AND a.duplicate_of IS NULL AND NOT a.hidden JOIN securities s ON s.id = h.security_id
                  WHERE ($1::date IS NULL OR h.as_of_date >= $1) AND ($2::date IS NULL OR h.as_of_date <= $2)
                  ORDER BY h.as_of_date, a.display_order, s.symbol NULLS LAST, s.name",
             )

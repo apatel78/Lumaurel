@@ -1,3 +1,5 @@
+import { usePhone } from "../components/Phone"
+import { RowMenu } from "../components/Popover"
 import { useEffect, useRef, useState, type ReactNode } from "react"
 import { useLoad } from "../components/load"
 import { api, type AccountFull, type AccountPage as One, type AccountsPage as Data, type LoanTerms, type Apy } from "../api"
@@ -114,6 +116,8 @@ function EditAccounts({ d, run, onDone }: { d: Data; run: PageProps["run"]; onDo
     ],
   )
   const [saving, setSaving] = useState(false)
+  const form = useRef<HTMLDivElement>(null)
+  useEffect(() => form.current?.querySelector<HTMLElement>("input")?.focus({ preventScroll: true }), [])
   const inGroup = (g: string) => rows.filter((r) => groupOf[r.account_type] === g)
   const update = (id: string, patch: Partial<Draft>) => setRows((rs) => rs.map((r) => (r.id === id ? { ...r, ...patch } : r)))
   // A new type puts the account at the end of its new group.
@@ -150,7 +154,7 @@ function EditAccounts({ d, run, onDone }: { d: Data; run: PageProps["run"]; onDo
     if (ok) onDone()
   }
   return (
-    <div style={{ display: "contents" }} onKeyDown={(e) => e.key === "Escape" && onDone()}>
+    <div className="edit-accounts" ref={form} onKeyDown={(e) => e.key === "Escape" && onDone()}>
       <Columns
         items={groups
           .filter((g) => inGroup(g.key).length)
@@ -199,7 +203,7 @@ function EditAccounts({ d, run, onDone }: { d: Data; run: PageProps["run"]; onDo
                             )}
                             <div className="s">
                               {r.institution || "—"}
-                              {r.hidden && (r.wasHidden ? " · Hidden, left out of all totals" : " · Will be hidden and left out of all totals")}
+                              {r.hidden && (r.wasHidden ? " · Hidden, left out of all totals" : " · Will be hidden, and its transactions leave Spending and Income too")}
                             </div>
                           </div>
                           <button type="button" className="btn-ghost" aria-pressed={r.hidden} aria-label={`${r.hidden ? (r.wasHidden ? "Show" : "Keep") : "Hide"} ${label}`} onClick={() => update(r.id, { hidden: !r.hidden })}>
@@ -326,13 +330,14 @@ function DuplicatePair({ x, run }: { x: AccountFull & { kept: AccountFull }; run
 /** What a synced account that fell behind says: since when, if its balance tells. */
 function staleNote(a: { balance_date: string | null }): string {
   const old = a.balance_date && Date.now() - parseDate(a.balance_date).getTime() > 3 * 86_400_000
-  return old ? `No new data since ${txnDate(a.balance_date!)}` : "No new data in 3+ days"
+  return old ? `No new data since ${txnDate(a.balance_date!)}` : "No balance yet"
 }
 
 function Row({ a, action, grip }: { a: AccountFull; action?: ReactNode; grip?: Handle }) {
+  const phone = usePhone()
   return (
     <li className="rec">
-      {grip && <Grip {...grip} />}
+      {grip && !phone && <Grip {...grip} />}
       <a className="grow acct-link" href={`#/accounts/${a.id}`}>
         <div className="t">
           {a.name} {a.is_manual && <span className="pending-tag">Manual</span>} {a.source === "Disconnected" && !a.closed_on ? <span className="pending-tag warn-tag">Disconnected</span> : a.stale && !a.closed_on && <span className="pending-tag warn-tag">{staleNote(a)}</span>}
@@ -340,7 +345,7 @@ function Row({ a, action, grip }: { a: AccountFull; action?: ReactNode; grip?: H
         <div className="s">
           {a.institution || "—"} · {a.type_label}
           {a.apy && ` · ${a.apy.percent.toFixed(2)}% ${a.account_type === "loan" ? "interest" : "APY"}${a.apy.source === "estimated" ? " (est.)" : ""}`}
-          {a.closed_on ? ` · Closed ${within(shortDate(a.closed_on))}` : a.updated_on && (!a.stale || a.source === "Disconnected") && ` · Updated ${within(shortDate(a.updated_on))}`}
+          {a.closed_on ? ` · Closed ${within(shortDate(a.closed_on))}` : a.updated_on && (!a.stale || a.source === "Disconnected") && !(phone && shortDate(a.updated_on) === "Today") && ` · Updated ${within(shortDate(a.updated_on))}`}
         </div>
       </a>
       <div className="num amt">{a.balance_cents == null ? "—" : money(a.balance_cents)}</div>
@@ -366,6 +371,7 @@ export function AccountsPage({ version, run }: PageProps) {
   }
   const [pair, setPair] = useState({ keep: "", duplicate: "" })
   const [linking, setLinking] = useState(false)
+  const phone = usePhone()
   if (!d) return waiting
   const total = (keys: string[]) => d.groups.filter((g) => keys.includes(g.key)).reduce((s, g) => s + g.total_cents, 0)
   const assets = total(["cash", "investments", "hsa", "other"])
@@ -373,10 +379,10 @@ export function AccountsPage({ version, run }: PageProps) {
   return (
     <>
       <PageHead title="Accounts" sub={`Synced ${within(d.last_sync_label)}`}>
-        <a className="btn-outline" href="/settings/connections">
+        <a className="btn-outline wide-only" href="/settings/connections">
           Connections
         </a>
-        {!editing && d.groups.length > 0 && (
+        {!phone && !editing && d.groups.length > 0 && (
           <button
             className="btn-outline"
             onClick={() => {
@@ -388,8 +394,17 @@ export function AccountsPage({ version, run }: PageProps) {
           </button>
         )}
         <button className="btn-accent" onClick={() => setAdding((a) => !a)}>
-          Add manual account
+          {phone ? "Add" : "Add manual account"}
         </button>
+        {phone && !editing && (
+          <RowMenu
+            label="More for Accounts"
+            items={[
+              ...(d.groups.length ? [{ label: "Edit and reorder", onPick: () => (setAdding(false), setEditing(true)) }] : []),
+              { label: "Connections", onPick: () => location.assign("/settings/connections") },
+            ]}
+          />
+        )}
       </PageHead>
       {trouble}
       {adding && <AddAccount types={d.types} today={d.today} run={run} onDone={() => setAdding(false)} />}
@@ -397,7 +412,7 @@ export function AccountsPage({ version, run }: PageProps) {
         <Stat label="Net worth" value={money(assets - owed)} />
         <Stat label="Assets" value={money(assets)} tone="good" />
         <Stat label="Owed" value={money(owed)} sub="Cards and loans" />
-        <Stat label="Accounts" value={String(d.groups.reduce((s, g) => s + g.accounts.length, 0))} sub={d.hidden.length ? `${d.hidden.length} hidden` : "none hidden"} />
+        <Stat label="Accounts" value={String(d.groups.reduce((s, g) => s + g.accounts.length, 0))} sub={d.hidden.length ? `${d.hidden.length} hidden` : "None hidden"} />
       </div>
       {!editing && !!d.same_maybe?.length && <SameMaybe pairs={d.same_maybe} run={run} />}
       {editing && <EditAccounts d={d} run={run} onDone={() => setEditing(false)} />}
@@ -433,12 +448,15 @@ export function AccountsPage({ version, run }: PageProps) {
           </FoldHead>
           {!isShut("duplicates") && (
             <>
-              <p className="hint" style={{ marginTop: -8 }}>
-                {sourcesNote(d.duplicates)} Transactions are combined between them and each one counts once. The one you had first is the main copy; to change it, pick the other and save.
-              </p>
+              {d.duplicates.length > 0 && (
+                <p className="hint" style={{ marginTop: -8 }}>
+                  {sourcesNote(d.duplicates)} Transactions are combined between them and each one counts once. The one you had first is the main copy; to change it, pick the other and save.
+                </p>
+              )}
               {linking && (
                 <form
                   className="inline-form link-form"
+                  onKeyDown={(e) => e.key === "Escape" && setLinking(false)}
                   onSubmit={async (e) => {
                     e.preventDefault()
                     if (await run(api.markDuplicate(pair.keep, pair.duplicate))) {
@@ -449,7 +467,7 @@ export function AccountsPage({ version, run }: PageProps) {
                 >
                   <label>
                     The account that counts
-                    <select className="select" value={pair.keep} onChange={(e) => setPair({ ...pair, keep: e.target.value })}>
+                    <select className="select" autoFocus value={pair.keep} onChange={(e) => setPair({ ...pair, keep: e.target.value })}>
                       <option value="">Choose…</option>
                       {d.groups.flatMap((g) => g.accounts).map((a) => (
                         <option key={a.id} value={a.id} disabled={a.id === pair.duplicate}>
@@ -474,7 +492,7 @@ export function AccountsPage({ version, run }: PageProps) {
                   </button>
                 </form>
               )}
-              {d.duplicates.length === 0 && !linking && <div className="empty">None yet. If the same account shows up twice, use Combine two accounts.</div>}
+              {d.duplicates.length === 0 && !linking && <div className="muted" style={{ fontSize: 13 }}>If the same account shows up twice, combine them so it counts once</div>}
               <ul className="rec-list">
                 {d.duplicates.map((x) => (
                   <DuplicatePair key={x.id} x={x} run={run} />
@@ -716,7 +734,7 @@ function SettingsCard({ d, run }: { d: One; run: PageProps["run"] }) {
         ) : (
           <label className="check">
             <input type="checkbox" checked={f.hidden} onChange={(e) => setEdits({ ...edits, hidden: e.target.checked })} />
-            Hide it (leaves totals and lists)
+            Hide it from lists and totals, Spending and Income included
           </label>
         )}
         <div className="btn-row">
@@ -868,8 +886,10 @@ export function AccountPage({ id, o, version, run }: PageProps & { id: string })
   const [month, setMonth] = useState<string | undefined>(undefined)
   const { d, trouble, waiting } = useLoad<One>(() => api.account(id, month), [id, version, month])
   const [open, setOpenId] = useOpenRow(d?.recent)
+  const phone = usePhone()
   if (!d) return waiting
   const a = d.account
+  const settings = <SettingsCard d={d} run={run} />
   // What the month moved the balance by (what's owed, for a card or loan).
   const change = d.month_change_cents
   const todayKey = d.today.slice(0, 7)
@@ -933,7 +953,7 @@ export function AccountPage({ id, o, version, run }: PageProps & { id: string })
             <div className="empty">Not enough balances in this range. Try a wider one.</div>
           )}
         </Card>
-        <SettingsCard d={d} run={run} />
+        {!phone && settings}
       </div>
       {a.is_manual && !!d.balances?.length && <PastBalances d={d} run={run} />}
       {a.account_type === "hysa" && <ApyCard key={`${a.id}-${d.apy?.percent}-${d.apy?.source}`} id={a.id} apy={d.apy ?? null} run={run} />}
@@ -969,6 +989,7 @@ export function AccountPage({ id, o, version, run }: PageProps & { id: string })
         </>
         )}
       </section>
+      {phone && settings}
       {open && <RowPanel t={open} categories={o.categories} run={run} onClose={() => setOpenId(null)} />}
     </>
   )

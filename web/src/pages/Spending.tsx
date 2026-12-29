@@ -1,3 +1,5 @@
+import { usePhone } from "../components/Phone"
+import { RowMenu } from "../components/Popover"
 import { Fragment, useEffect, useState, type ReactNode } from "react"
 import { useLoad } from "../components/load"
 import { CategoryMark, categoryLabel } from "../components/CategoryMark"
@@ -48,7 +50,7 @@ function LimitEditor({ category, month, limit, run, onDone }: { category: Catego
       }}
     >
       <span className="input-prefix">
-        $<input className="input" autoFocus inputMode="decimal" aria-label={`Monthly limit for ${category.name}`} placeholder="400" value={v} onChange={(e) => setV(e.target.value)} />
+        $<input className="input" autoFocus inputMode="decimal" aria-label={`Monthly limit for ${category.name}`} placeholder="400" value={v} onFocus={(e) => e.target.select()} onChange={(e) => setV(e.target.value)} />
       </span>
       <button className="btn-accent">Save</button>
       {limit != null && (
@@ -83,6 +85,8 @@ function useHidden(cats: Category[]): [string[], (hidden: string[]) => void] {
 }
 
 export function SpendingPage({ o, version, run }: PageProps) {
+  const phone = usePhone()
+  const [choosing, setChoosing] = useState(false)
   const [month, setMonth] = useHashMonth()
   const spendingCats = o.categories.filter((c) => c.kind === "expense")
   const [hidden, setHidden] = useHidden(spendingCats)
@@ -117,7 +121,7 @@ export function SpendingPage({ o, version, run }: PageProps) {
           <span className="grow">
             <span className="t">{c?.name ?? "Uncategorized"}</span>
             <span className="s">
-              {r.count} {r.spent_cents < 0 ? "refund" : "purchase"}{r.count === 1 ? "" : "s"}
+              {r.count} {r.spent_cents < 0 ? "transaction" : "purchase"}{r.count === 1 ? "" : "s"}
               {r.limit_cents != null && (over ? ` · ${money(toLimit - r.limit_cents)} over` : ` · ${money(r.limit_cents - toLimit)} left of ${money(r.limit_cents)}`)}
               {r.limit_cents != null && toLimit !== r.spent_cents && " with what's left out"}
               {parent != null && alsoIn(c, parent, o.categories)}
@@ -139,16 +143,34 @@ export function SpendingPage({ o, version, run }: PageProps) {
     )
   }
 
+  const months = (
+    <Card title="Last 12 months" head={<><span className="muted" style={{ fontSize: 12 }}>
+          Pick a month to open it
+        </span></>}>
+      <MonthBars points={d.trend} selected={d.month.key} onPick={(k) => setMonth(k >= o.today.slice(0, 7) ? undefined : k)} label="Spending by month" />
+    </Card>
+  )
+
   return (
     <>
       <PageHead title="Spending">
-        <CategoryHider cats={spendingCats} hidden={hidden} onChange={setHidden} />
-        <a className="btn-outline" href={`#/spending/year?year=${d.month.key.slice(0, 4)}`}>
+        {!phone && <CategoryHider cats={spendingCats} hidden={hidden} onChange={setHidden} />}
+        <a className="btn-outline wide-only" href={`#/spending/year?year=${d.month.key.slice(0, 4)}`}>
           By year
         </a>
         <MonthSwitch monthKey={month ?? d.month.key} label={d.month.label} current={!month || d.month.current} onChange={(k) => setMonth(k && k >= o.today.slice(0, 7) ? undefined : k)} />
+        {phone && (
+          <RowMenu
+            label="More for Spending"
+            items={[
+              { label: "By year", onPick: () => (location.hash = `#/spending/year?year=${d.month.key.slice(0, 4)}`) },
+              { label: "Choose categories", onPick: () => setChoosing(true) },
+            ]}
+          />
+        )}
       </PageHead>
       {trouble}
+      {phone && (choosing || hidden.length > 0) && <CategoryHider cats={spendingCats} hidden={hidden} onChange={setHidden} />}
       <div className="kpis">
         <Stat label="Spent" value={money(d.total_cents)} sub={`${d.month.current ? `Since ${txnDate(d.month.start)}` : `Over ${monthName}`}${hidden.length ? ` · Without ${hiddenText(hidden, spendingCats)}` : ""}`} />
         <Stat
@@ -158,15 +180,11 @@ export function SpendingPage({ o, version, run }: PageProps) {
           tone={!change ? undefined : change > 0 ? "bad" : "good"}
           sub={change == null ? "Not enough history yet" : d.month.current ? <span title={`Compared with the same days of ${lastMonth}`}>Since last month</span> : `Since ${lastMonth}`}
         />
-        <Stat label="Average" rate={average.rate} rateTone={(average.rate ?? 0) > 0 ? "bad" : "good"} value={money(average.cents)} sub={average.months ? `Over the last ${average.months === 1 ? "month" : `${average.months} months`}` : "Not enough history yet"} />
+        <Stat label="Average" rateTitle="Compared with your average a month ago" rate={average.rate} rateTone={(average.rate ?? 0) > 0 ? "bad" : "good"} value={money(average.cents)} sub={average.months ? `Over the last ${average.months === 1 ? "month" : `${average.months} months`}` : "Not enough history yet"} />
         <Stat label="Last 12 months" value={money(d.trend.reduce((s, p) => s + p[1], 0))} sub="" />
       </div>
-      <MonthlyBudget d={d} run={run} />
-      <Card title="Last 12 months" head={<><span className="muted" style={{ fontSize: 12 }}>
-            Pick a month to open it
-          </span></>}>
-        <MonthBars points={d.trend} selected={d.month.key} onPick={(k) => setMonth(k >= o.today.slice(0, 7) ? undefined : k)} label="Spending by month" />
-      </Card>
+      {(!phone || d.budget_cents != null) && <MonthlyBudget d={d} run={run} />}
+      {!phone && months}
       <FoldCard id="sp-categories" title="By category" head={<><span className="muted" style={{ fontSize: 12 }}>
             {limitsLine(d.rows)}<a href="#/rules">Autocategorize</a>
           </span></>}>
@@ -178,6 +196,8 @@ export function SpendingPage({ o, version, run }: PageProps) {
           own={(r) => <OwnRow cents={r.own_cents ?? 0} count={r.own_count ?? 0} one="purchase" href={listOf(`${r.category_id}x`)} />}
         />
       </FoldCard>
+      {phone && months}
+      {phone && d.budget_cents == null && <MonthlyBudget d={d} run={run} />}
       {others.length > 0 && (
         <FoldCard id="sp-nothing" title={d.month.current ? "Nothing spent yet" : "Nothing spent"}>
           <ul className="chip-list">
@@ -261,7 +281,7 @@ function BudgetForm({ start, removable, onSave, onCancel }: { start: string; rem
       }}
     >
       <span className="input-prefix">
-        $<input className="input" autoFocus inputMode="decimal" aria-label="Monthly budget" placeholder="3000" value={v} onChange={(e) => setV(e.target.value)} />
+        $<input className="input" autoFocus inputMode="decimal" aria-label="Monthly budget" placeholder="3000" value={v} onFocus={(e) => e.target.select()} onChange={(e) => setV(e.target.value)} />
       </span>
       <button className="btn-accent">Save</button>
       {removable && (
@@ -382,6 +402,8 @@ export function CategoryDetail({ id, o, version, run, kind }: PageProps & { id: 
           cats={o.categories}
           onOpen={setOpenId}
           under={(t) => <div className="raw">{t.account}</div>}
+          where={(t) => t.account}
+          about={id}
           amount={(t) =>
             elsewhere(t, family)
               ? { tone: "muted", text: <>{signed(t.amount_cents)}<div className="raw">Counted in {o.categories.find((x) => x.id === t.category_id)?.name ?? "another category"}</div></> }
@@ -401,7 +423,7 @@ const shown = (t: SpendingCategoryPage["rows"][number]) => t.in_category_cents ?
 const elsewhere = (t: Txn & { in_category_cents?: number }, family: Set<number>) => !t.in_category_cents && !family.has(t.category_id ?? 0) && !!t.also_category_ids?.some((x) => family.has(x))
 
 /** Whether your history covers a month from its start, so it can be compared with another. */
-const fullFrom = (month: string, from?: string | null) => !from || from.slice(0, 10) <= `${month}-07`
+export const fullFrom = (month: string, from?: string | null) => !from || from.slice(0, 10) <= `${month}-07`
 
 /**
  * The usual full month, and what it was before the latest one, to show where it's heading (Income's cards do the same).

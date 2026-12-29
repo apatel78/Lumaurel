@@ -1,6 +1,6 @@
 //! Rows the pages and logic share, with the small rules that belong to them.
 
-use chrono::{DateTime, Duration, NaiveDate, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use serde_json::Value;
 use sqlx::PgConnection;
 use uuid::Uuid;
@@ -193,12 +193,9 @@ impl Account {
     pub fn display_cents(&self) -> Option<i64> {
         self.balance_cents.map(|c| display_balance(&self.account_type, c))
     }
+    /// Its balance has stopped coming in. One that arrives every day without anything new in it is up to date.
     pub fn stale(&self, now: impl crate::ui::Num<DateTime<Utc>>) -> bool {
-        let now = now.get();
-        // A bank its aggregator can't reach keeps coming back with the same old balance, and sometimes a stray
-        // transaction, so the balance's own date counts too.
-        let old = self.balance_date.is_some_and(|d| (now.date_naive() - d).num_days() > STALE_DAYS);
-        !self.is_manual && (old || self.last_new_data_at.is_none_or(|t| now - t > Duration::days(STALE_DAYS)))
+        !self.is_manual && self.balance_date.is_none_or(|d| (now.get().date_naive() - d).num_days() > STALE_DAYS)
     }
 
     /// All accounts (with their newest balance), in display order. Not one still waiting for its first import to be confirmed.

@@ -130,13 +130,13 @@ async fn classify(db: &mut PgConnection, from: Option<NaiveDate>, to: Option<Nai
         category_locked: bool,
         transfer_group_id: Option<Uuid>,
         kind: String,
-        has_splits: bool,
+        splits: Vec<String>,
         fresh: bool,
     }
     let rows: Vec<Row> = sqlx::query_as(
         "SELECT t.id, t.account_id, a.account_type, t.amount_cents, t.posted_date, t.description_raw, t.payee_normalized, t.memo,
                 t.category_id, t.also_category_ids, t.category_locked, t.transfer_group_id, t.kind,
-                EXISTS (SELECT 1 FROM transaction_splits s WHERE s.transaction_id = t.id) AS has_splits,
+                ARRAY(SELECT coalesce(sc.kind, 'expense') FROM transaction_splits s LEFT JOIN categories sc ON sc.id = s.category_id WHERE s.transaction_id = t.id) AS splits,
                 -- Stored in this same database transaction: a sync or an import that is still running.
                 (t.created_at >= now() OR t.id = ANY($3)) AS fresh
          FROM transactions t JOIN accounts a ON a.id = t.account_id
@@ -163,7 +163,7 @@ async fn classify(db: &mut PgConnection, from: Option<NaiveDate>, to: Option<Nai
             also: r.also_category_ids,
             category_locked: r.category_locked,
             transfer_group_id: r.transfer_group_id,
-            has_splits: r.has_splits,
+            splits: r.splits,
             fresh: r.fresh,
         })
         .collect();

@@ -20,7 +20,9 @@ interface Draft {
 }
 
 const number = (s: string) => {
-  const v = s.replace(/[$,%\s]/g, "")
+  const typed = s.replace(/[$%\s]/g, "")
+  if (typed.includes(",") && !/^\d{1,3}(,\d{3})+(\.\d*)?$/.test(typed)) return null
+  const v = typed.replace(/,/g, "")
   return /^(\d+\.?\d*|\.\d+)$/.test(v) ? Number(v) : null
 }
 /** "12.5" or "12.5%", from 0 to 100. Not "12,5": it could be read as 125. */

@@ -10,7 +10,10 @@ interface Line {
 
 /** "12.50", "$1,200" → cents; NaN when it isn't an amount (the server takes the same ones). Blank is 0. */
 export function lineCents(amount: string): number {
-  const v = amount.replace(/[$,\s]/g, "")
+  const typed = amount.replace(/[$\s]/g, "").replace("−", "-")
+  // Commas only where they group thousands: "12,50" isn't 1,250.
+  if (typed.includes(",") && !/^[+-]?\d{1,3}(,\d{3})+(\.\d*)?$/.test(typed)) return NaN
+  const v = typed.replace(/,/g, "")
   if (v === "") return 0
   return /^[+-]?(\d+(\.\d{0,2})?|\.\d{1,2})$/.test(v) ? Math.round(Math.abs(Number(v)) * 100) : NaN
 }
@@ -89,7 +92,7 @@ export function SplitEditor({ t, categories, onCancel, run }: Props) {
     >
       {lines.map((l, i) => (
         <div className="split-row" key={i}>
-          <CategorySelect cats={categories} value={l.category_id} label={`Line ${i + 1} category`} onChange={(c) => set(i, { category_id: c ?? "" })} />
+          <CategorySelect cats={categories} value={l.category_id} label={`Line ${i + 1} category`} kinds={t.amount_cents < 0 ? ["expense", "transfer"] : undefined} onChange={(c) => set(i, { category_id: c ?? "" })} />
           <input
             className="input num"
             aria-label={`Line ${i + 1} amount`}

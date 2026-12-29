@@ -44,6 +44,8 @@ async function step(name, fn) {
 
 let loads = 0
 async function open(hash) {
+  // Something just closed steps back in the history a moment later: let it.
+  await page.waitForTimeout(80)
   // A fresh load each time (changing only the #hash wouldn't reset the page).
   await page.goto(`${BASE}/app/?load=${++loads}${hash}`)
   await page.locator(".main h1").first().waitFor()
@@ -376,8 +378,8 @@ await step("recurring: add a bill, pause it, delete it", async () => {
   await row.getByRole("button", { name: "Pause" }).click()
   await page.locator(".rec.paused", { hasText: `${tag} gym` }).waitFor()
   await page.locator(".rec", { hasText: `${tag} gym` }).getByRole("button", { name: /Delete/ }).click()
-  await confirm("Stop tracking")
-  await toast(/Stopped tracking/)
+  await confirm("Delete")
+  await toast(/Deleted/)
   // The list reloads just after the message.
   await page.locator(".rec", { hasText: `${tag} gym` }).waitFor({ state: "detached" })
 })

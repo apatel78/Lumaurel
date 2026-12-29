@@ -445,6 +445,8 @@ export interface IncomePage {
   /** The month before, up to the same day (`previous_until`) while this one is still going. */
   previous_cents: Cents
   previous_until: string
+  /** The day your bank history starts. */
+  history_from?: string | null
   /** People who have paid you but aren't in `sources`, newest first. */
   payers: { payee: string; name: string; count: number; last_seen: string }[]
   average_cents: Cents
@@ -707,7 +709,11 @@ export const api = {
   splitRecurring: (id: number, parts: { account_id: string; amount: string }[]) =>
     post<Msg>(`/api/v1/recurring/${id}/split`, parts.flatMap((p): [string, string][] => [["account_id", p.account_id], ["amount", p.amount]])),
   deleteRecurring: (id: number) => post<Msg>(`/api/v1/recurring/${id}/delete`, []),
-  dismissRecurring: (s: Suggestion) => post<Msg>("/api/v1/recurring/dismiss", pairs({ payee: s.payee, name: s.name, amount_cents: s.amount_cents })),
+  dismissRecurring: (s: Suggestion) =>
+    post<Msg>("/api/v1/recurring/dismiss", pairs({ payee: s.payee, name: s.name, amount_cents: s.amount_cents })).then((r): Msg => ({
+      ...r,
+      undo: () => post<Msg>("/api/v1/recurring/dismiss/undo", pairs({ payee: s.payee })),
+    })),
 
   rules: () => get<RulesPage>("/api/v1/rules"),
   saveRule: (id: number | null, f: Form) => post<Msg>(id == null ? "/settings/rules" : `/settings/rules/${id}`, pairs(f)),

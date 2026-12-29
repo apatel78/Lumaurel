@@ -149,7 +149,8 @@ async fn category_page(st: &AppState, ctx: &Ctx, id: i64, q: &MonthQuery, income
         )
     };
     let params = Params { category: Some(c.id.to_string()), from: Some(month.to_string()), to: Some(month_end(month).to_string()), ..Default::default() };
-    let (rows, more) = Search::with_children(&mut conn, &params).await?.rows(&mut conn).await?;
+    // The whole month: the list has to add up to the figure above it.
+    let rows = Search::with_children(&mut conn, &params).await?.all(&mut conn).await?;
     let rows: Vec<Value> = rows
         .iter()
         .filter_map(|r| {
@@ -189,7 +190,6 @@ async fn category_page(st: &AppState, ctx: &Ctx, id: i64, q: &MonthQuery, income
         "history_from": history_from,
         "merchants": merchants,
         "rows": rows,
-        "more": more,
     }))
     .into_response())
 }
@@ -461,12 +461,22 @@ pub async fn hsa(State(st): State<AppState>, ctx: Ctx, Query(q): Query<InvestQue
 pub async fn loans(State(st): State<AppState>, ctx: Ctx) -> Res {
     let mut conn = st.db.acquire().await?;
     let month = month_start(ctx.today);
-    let loans: Vec<Account> = Account::visible(&mut conn).await?.into_iter().filter(|a| a.account_type == "loan").collect();
+    let (closed, loans): (Vec<Account>, Vec<Account>) =
+        Account::all(&mut conn).await?.into_iter().filter(|a| a.account_type == "loan" && !a.hidden).partition(|a| a.closed_on.is_some());
     if loans.is_empty() {
         return Ok(Json(json!({ "loans": [], "owed_cents": 0, "paid_12_cents": 0, "paid_total_cents": 0, "owed_series": [], "payments": [], "source": "none" })).into_response());
     }
-    let ids: Vec<Uuid> = loans.iter().map(|a| a.id).collect();
-    let by_account = report::value_series(&mut conn, &ids).await?;
+    // One you paid off and closed still counts for what you owed and paid until then.
+    let ids: Vec<Uuid> = loans.iter().chain(&closed).map(|a| a.id).collect();
+    let mut by_account = report::value_series(&mut conn, &ids).await?;
+    for a in &closed {
+        if let (Some(s), Some(day)) = (by_account.get_mut(&a.id), a.closed_on)
+            && !s.is_empty()
+        {
+            s.retain(|(d, _)| *d < day);
+            s.push((day, 0));
+        }
+    }
     let lists: Vec<&Series> = by_account.values().collect();
     let owed_series: Series = performance::combine(&lists).into_iter().map(|(d, c)| (d, -c)).collect();
     let mut by: HashMap<String, i64> = sqlx::query_as::<_, (String, i64)>(

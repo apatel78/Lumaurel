@@ -75,6 +75,15 @@ fn saved_message(to: &str, others: Option<usize>) -> String {
     }
 }
 
+/// The other side of a card payment counts by itself once this one isn't a transfer any more: say so.
+fn unpaired_note(n: i64) -> String {
+    match n {
+        0 => String::new(),
+        1 => ". Its other half isn't a transfer now either".into(),
+        n => format!(". Their {n} other halves aren't transfers now either"),
+    }
+}
+
 async fn names(conn: &mut sqlx::PgConnection, ids: &[i64]) -> sqlx::Result<String> {
     let names: Vec<String> = sqlx::query_scalar("SELECT name FROM categories WHERE id = ANY($1) ORDER BY sort_order, id").bind(ids).fetch_all(conn).await?;
     Ok(names.join(", "))
@@ -104,6 +113,7 @@ pub async fn set_category(State(st): State<AppState>, ctx: Ctx, Path(id): Path<U
             let undo = edits::keep_changes(&mut tx, &[id]).await?;
             let matched = if others.is_some() { edits::matched_elsewhere(&mut tx, id, cat).await? } else { 0 };
             let mut said = saved_message(&names(&mut tx, &[cat]).await?, others);
+            said.push_str(&unpaired_note(edits::unpaired(&mut tx, &[id]).await?));
             tx.commit().await?;
             if matched > 0 {
                 said = format!("{said}. {} matched as a transfer, so {}", if matched == 1 { "1 other is".into() } else { format!("{matched} others are") }, if matched == 1 { "it stays one" } else { "they stay that way" });
@@ -167,6 +177,7 @@ pub async fn bulk_category(State(st): State<AppState>, ctx: Ctx, Form(pairs): Fo
                 Ok(cat) => format!("Moved {n} to {}", names(&mut tx, &[cat]).await?),
                 Err(_) => format!("Updated {n}"),
             };
+            said.push_str(&unpaired_note(edits::unpaired(&mut tx, &ids).await?));
             if splits > 0 {
                 said = format!("{said}. {} removed", pluralize(splits, "split"));
             }
@@ -187,6 +198,9 @@ pub async fn bulk_undo(State(st): State<AppState>, ctx: Ctx, Form(p): Form<Vec<(
     match edits::undo_bulk(&mut tx, change).await {
         Ok(edits::Undone { back, left, rule }) => {
             tx.commit().await?;
+            if back == 0 && left > 0 && !rule {
+                return Ok(error_reply(&ctx, if left == 1 { "Not undone: you've changed it since" } else { "Not undone: you've changed them since" }));
+            }
             let kept = if left > 0 { format!(", but not the {left} you changed since") } else { String::new() };
             let rows = pluralize(back as i64, "transaction");
             change_reply(&ctx, &if rule { format!("Put the rule and {rows} back{kept}") } else { format!("Put {rows} back{kept}") })

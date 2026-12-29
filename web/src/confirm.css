@@ -23,3 +23,4 @@
 .confirm-actions .confirm-ok.danger:hover { filter: brightness(1.15); }
 .confirm-actions button:focus-visible { outline: 2px solid #c8f169; outline-offset: 2px; }
 :root[data-theme="light"] .confirm-actions button:focus-visible { outline-color: #4d7c0f; }
+html:has(dialog.confirm-dialog[open]) { overflow: hidden; }

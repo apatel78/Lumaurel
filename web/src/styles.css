@@ -41,7 +41,7 @@
   --trip-text: #9fd8ea;
   --trip-line: #1f4a57;
   --trip-bg: #10262d;
-  --bar: #2a2d34;
+  --bar: #62666f;
   --warn-line: #5a3418;
   --chart-line: #c8f169;
   --chart-dot-ring: #15161a;
@@ -94,7 +94,7 @@
   --trip-text: #0e7490;
   --trip-line: #a5dbe8;
   --trip-bg: #ecf8fb;
-  --bar: #e3e5ea;
+  --bar: #949aa5;
   --warn-line: #f5c9a8;
   --chart-line: #4d7c0f;
   --chart-dot-ring: #ffffff;
@@ -135,7 +135,7 @@ button:disabled { cursor: not-allowed; opacity: 0.6; }
 .main { flex: 1; min-width: 0; padding: 24px 32px 40px; display: flex; flex-direction: column; gap: 24px; max-width: 1480px; }
 
 /* Header */
-.head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 16px; }
+.head { min-height: 38px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 16px; }
 .head-left, .head-right { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .head h1 { margin: 0; font-size: 24px; font-weight: 700; letter-spacing: -0.01em; }
 .month-switch { display: flex; align-items: center; gap: 2px; border: 1px solid var(--control); border-radius: 8px; padding: 2px; }
@@ -739,7 +739,6 @@ html:has(dialog.panel[open]) { overflow: hidden; }
   .rec.cat-link > .btn-row { width: 100%; justify-content: flex-end; }
   /* Small text links are easier to tap */
   .link-btn.small { padding-block: 8px; }
-  .save-bar { position: sticky; bottom: calc(64px + env(safe-area-inset-bottom)); background: var(--page); padding: 10px 0; z-index: 4; }
   /* Transaction rows: date and category share the second line */
   .tx-list tbody tr { grid-template-columns: 36px auto minmax(0, 1fr) auto; grid-template-areas: "c m m a" "c d p a"; align-items: center; }
   .tx-list td:nth-child(4) { justify-self: stretch; min-width: 0; }
@@ -877,7 +876,7 @@ tr.is-pending td.num { font-style: italic; opacity: 0.8; }
 /* Sortable table headings (holdings) */
 .sort-btn { display: inline-flex; align-items: center; gap: 4px; background: none; border: 0; padding: 0; font: inherit; color: inherit; text-transform: inherit; letter-spacing: inherit; cursor: pointer; }
 .sort-btn:hover { color: var(--text); }
-.r .sort-btn { justify-content: flex-end; text-align: right; }
+.r .sort-btn { flex-direction: row-reverse; justify-content: flex-start; text-align: right; }
 .sort-btn { text-align: left; }
 .sort-arrow { display: inline-block; width: 8px; font-size: 8px; color: var(--accent); }
 
@@ -1134,3 +1133,38 @@ button.also-add { width: auto; }
 .look-tabs button { justify-content: center; }
 .review-mode > .link-btn { padding-block: 0; align-self: center; }
 .kpi .inline-form :is(.btn-accent, .btn-ghost) { padding-inline: 7px; font-size: 13px; }
+
+/* Long bank texts and names without spaces wrap instead of pushing the amounts off the table. */
+.tx .raw, .tx .merchant, .rec .s, .kpi .sub { overflow-wrap: anywhere; }
+.tx-list td.muted { white-space: nowrap; }
+.tx-hold :is(th, td):first-child { padding-left: 16px; }
+.tx-hold :is(th, td):last-child { padding-right: 16px; }
+
+/* Top cards share their rows evenly: three across, or four as two and two until there's room for all. */
+@media (min-width: 641px) {
+  .kpis:has(> :nth-child(3):last-child) { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .kpis:has(> :nth-child(4):last-child) { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+@media (min-width: 641px) and (max-width: 1100px) { .kpis:has(> :nth-child(4):last-child) { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (min-width: 641px) and (max-width: 1280px) { .kpi .value { font-size: 22px; } .kpi:has(> .rate) .label { padding-right: 56px; } }
+
+/* Accounts → Edit: a name keeps its room in a narrow card, and Save stays in sight. */
+.edit-accounts { display: flex; flex-direction: column; gap: 16px; }
+.edit-accounts .card { container-type: inline-size; }
+@container (max-width: 520px) { .edit-fields { grid-template-columns: minmax(0, 1fr); } }
+.save-bar { position: sticky; bottom: 0; background: var(--page); padding: 12px 0; z-index: 4; }
+
+.toast-undo kbd { margin-left: 6px; font-size: 11px; color: var(--muted); }
+.icon-btn[aria-disabled="true"] { opacity: 0.35; cursor: default; }
+.icon-btn[aria-disabled="true"]:hover { background: transparent; }
+
+/* High contrast (Windows): colors are the system's, so what a color said gets an outline or a fill of its own. */
+@media (forced-colors: active) {
+  .mbar .col, .spend-bar > *, .bar > div, .alloc > div, .stack-bar > div, .legend .sw, .alloc-key .sw, .dot { forced-color-adjust: none; }
+  .mbar .col { background: GrayText; }
+  .mbar.on .col { background: Highlight !important; }
+  .spend-bar, .bar, .alloc, .stack-bar { outline: 1px solid CanvasText; }
+  .nv[aria-current="page"], .seg button[aria-pressed="true"], .seg a.on, .chip-choice[aria-checked="true"] { outline: 2px solid Highlight; outline-offset: -2px; }
+  .switch span { border: 1px solid CanvasText; }
+  .switch input:checked + span { background: Highlight; forced-color-adjust: none; }
+}

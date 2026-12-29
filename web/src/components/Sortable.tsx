@@ -1,4 +1,4 @@
-import { useRef, type ReactNode } from "react"
+import { useRef, useState, type ReactNode } from "react"
 import { flushSync } from "react-dom"
 
 export type Handle = React.ButtonHTMLAttributes<HTMLButtonElement>
@@ -6,7 +6,7 @@ export type Handle = React.ButtonHTMLAttributes<HTMLButtonElement>
 /** The three bars you drag a row by (or focus and press the arrow keys). */
 export function Grip(props: Handle) {
   return (
-    <button type="button" className="grip" title="Drag to reorder" {...props}>
+    <button type="button" className="grip" title="Drag to reorder, or use the arrow keys" {...props}>
       <svg width={14} height={14} viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2} strokeLinecap="round" aria-hidden="true">
         <path d="M4 6h16M4 12h16M4 18h16" />
       </svg>
@@ -100,6 +100,7 @@ export function SortableList<T extends { id: string | number }>({ items, label, 
   const now = useRef(items)
   now.current = items
 
+  const [said, setSaid] = useState("")
   const place = (id: T["id"], to: number) => {
     const from = now.current.findIndex((x) => x.id === id)
     if (from < 0 || from === to || to < 0 || to >= now.current.length) return
@@ -107,6 +108,7 @@ export function SortableList<T extends { id: string | number }>({ items, label, 
     next.splice(to, 0, ...next.splice(from, 1))
     // Draw the new order before the drag's transforms come off, so nothing flickers.
     flushSync(() => onOrder(next))
+    setSaid(`${label(next[to])}, ${to + 1} of ${next.length}`)
   }
   const grip = (item: T, i: number): Handle => ({
     "aria-label": `Move ${label(item)}`,
@@ -128,8 +130,11 @@ export function SortableList<T extends { id: string | number }>({ items, label, 
     },
   })
   return (
-    <ul className="rec-list" ref={list}>
-      {items.map((item, i) => children(item, grip(item, i), i))}
-    </ul>
+    <>
+      <ul className="rec-list" ref={list}>
+        {items.map((item, i) => children(item, grip(item, i), i))}
+      </ul>
+      <span className="sr-only" role="status">{said}</span>
+    </>
   )
 }

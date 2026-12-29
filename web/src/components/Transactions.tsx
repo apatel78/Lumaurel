@@ -9,6 +9,8 @@ import { AddTransaction } from "./AddTransaction"
 import { TxnPanel, useOpenRow } from "./TxnPanel"
 import { Failed, PendingTag, Stat } from "./Bits"
 import { FoldHead, useCollapsed } from "./Fold"
+import { setAddress } from "../back"
+import { PhoneRows, Sheet, usePhone } from "./Phone"
 import { AccountFilter, AmountFilter, CategoryFilter, DateFilter, TypeFilter, type When, amountsIn, categoriesIn, hiddenIn, rangesOf } from "./FilterMenu"
 
 type Show = "all" | "review" | "pending" | "trades"
@@ -50,6 +52,8 @@ export function CategoryPill({ t, cats }: { t: Txn; cats: Category[] }) {
     </>
   )
 }
+
+const amountOf = (t: Txn) => ({ tone: t.amount_cents > 0 ? "good" : "", text: signed(t.amount_cents) })
 
 const iso = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`
 
@@ -172,7 +176,7 @@ export function Transactions({ accounts, categories, uncategorized, query, onCle
   useEffect(() => {
     if (!full) return
     if (hash === location.hash) return
-    history.replaceState(history.state, "", hash)
+    setAddress(hash)
     window.lumaurelTrail?.record()
   }, [full, hash])
 
@@ -193,12 +197,17 @@ export function Transactions({ accounts, categories, uncategorized, query, onCle
       live = false
     }
   }, [params, version, reload, pages])
-  useEffect(() => setSelected(new Set()), [params])
+  useEffect(() => (setSelected(new Set()), setPicking(false)), [params])
   useEffect(() => {
     api.trips().then((t) => setTrips(t.trips), () => {})
   }, [version, reload])
 
-  const shown = full ? (rows ?? []) : (rows ?? []).slice(0, 25)
+  const phone = usePhone()
+  // Overview on a phone: just the latest. The rest, with its tabs and filters, is a tap away.
+  const brief = phone && !full && !query.trim()
+  const shown = full ? (rows ?? []) : (rows ?? []).slice(0, brief ? 5 : 25)
+  // A phone shows tick boxes only once you ask for them.
+  const [picking, setPicking] = useState(false)
   const allChecked = shown.length > 0 && shown.every((r) => selected.has(r.id))
   const toggle = (id: string) =>
     setSelected((s) => {
@@ -236,6 +245,7 @@ export function Transactions({ accounts, categories, uncategorized, query, onCle
       const r = await p
       onChanged(r.message, false, r.undo)
       setSelected(new Set())
+      setPicking(false)
       setReload((n) => n + 1)
       return true
     } catch (e) {
@@ -270,67 +280,8 @@ export function Transactions({ accounts, categories, uncategorized, query, onCle
   const net = meta ? meta.inflow_cents + meta.outflow_cents : 0
   const inTrip = shown.some((r) => selected.has(r.id) && r.trip_id != null)
 
-  return (
+  const bulk = (
     <>
-    {/* What's listed adds up to these. The ones you ignored come without totals. */}
-    {full && !(merchants && mode === "ignored") && (
-      <div className="kpis">
-        <Stat label="In" value={meta ? money(meta.inflow_cents) : "—"} tone={meta?.inflow_cents ? "good" : undefined} />
-        <Stat label="Out" value={meta ? money(Math.abs(meta.outflow_cents)) : "—"} />
-        <Stat label="Net" value={meta ? signed(net) : "—"} tone={!meta || !net ? undefined : net > 0 ? "good" : "bad"} />
-      </div>
-    )}
-    {adding && <AddTransaction accounts={accounts} categories={categories} today={today ?? iso(new Date())} run={run} onDone={() => setAdding(false)} />}
-    <section className="tx-card">
-      <div ref={head} style={selected.size && window.innerWidth > 640 ? { minHeight: headHeight.current } : undefined} className={`tx-head${full ? " two" : ""}${selected.size ? " selecting" : ""}`}>
-        <div>
-          {full ? (
-            <h2 role="status">{selected.size ? `${selected.size} selected` : merchants && mode === "ignored" ? "Ignored" : meta ? `${meta.count.toLocaleString()} transaction${meta.count === 1 ? "" : "s"}` : "Transactions"}</h2>
-          ) : (
-            <FoldHead title={selected.size ? `${selected.size} selected` : "Transactions"} shut={shut} onToggle={() => fold("ov-transactions")} />
-          )}
-          {!shut && (
-          <div className="seg" role="group" aria-label="Show">
-            <button aria-pressed={show === "all"} title={hideTrades ? "Everything except trades" : undefined} onClick={() => setShow("all")}>
-              All
-            </button>
-            <button aria-pressed={show === "review"} onClick={() => setShow("review")}>
-              To review {uncategorized > 0 && <span className="badge">{uncategorized}</span>}
-            </button>
-            <button aria-pressed={show === "pending"} onClick={() => setShow("pending")}>
-              Pending
-            </button>
-            <button aria-pressed={show === "trades"} title="Buys, sells and money moved inside investment accounts" onClick={() => setShow("trades")}>
-              Trades
-            </button>
-          </div>
-          )}
-          {!shut && (
-            <div className={full ? "tx-acts" : "tx-acts small-only"}>
-              <button className="btn-outline small-only" aria-expanded={menus} onClick={() => setMenus((m) => !m)}>
-                Filters{active > 0 && <span className="badge">{active}</span>}
-              </button>
-              {full ? (
-                <>
-                  <a href="#/rules" className="btn-outline wide-only" title="Rules that categorize new transactions for you">
-                    Autocategorize
-                  </a>
-                  <button className="btn-outline" disabled={adding} onClick={() => setAdding(true)}>
-                    Add transaction
-                  </button>
-                </>
-              ) : (
-                <a href={hash} className="btn-outline">
-                  See all
-                </a>
-              )}
-            </div>
-          )}
-        </div>
-        {!shut && (
-        <div className={menus ? "tx-filters shown" : "tx-filters"}>
-          {selected.size > 0 ? (
-            <>
               <CategorySelect cats={categories} value="" label="Set category for selected" placeholder="Set category…" onChange={(c) => c != null && run(api.bulkCategory(ids, c))} />
               {show === "review" && (
                 <button className="btn-outline" title="Leave without a category and stop asking" onClick={() => run(api.ignoreReview(ids, false))}>
@@ -377,8 +328,9 @@ export function Transactions({ accounts, categories, uncategorized, query, onCle
                 </form>
               )}
             </>
-          ) : (
-            <>
+  )
+  const filters = (
+    <>
               <DateFilter value={when} onChange={setWhen} />
               {full && <AmountFilter value={amount} onChange={setAmount} />}
               {full && <TypeFilter hidden={hidden} onChange={setHidden} trades={!hideTrades} disabled={!typed} />}
@@ -390,7 +342,89 @@ export function Transactions({ accounts, categories, uncategorized, query, onCle
                 </a>
               )}
             </>
+  )
+  const count = meta ? `${meta.count.toLocaleString()} transaction${meta.count === 1 ? "" : "s"}` : "Transactions"
+
+  if (brief)
+    return (
+      <section className="card">
+        <div className="card-head">
+          <h2>Latest transactions</h2>
+          <a href="#/transactions">See all</a>
+        </div>
+        {error && <Failed error={error} retry={() => setReload((n) => n + 1)} />}
+        {!rows && !error && <div className="empty">Loading…</div>}
+        {rows && !rows.length && <div className="empty">No transactions yet</div>}
+        <PhoneRows rows={shown} cats={categories} onOpen={setOpenId} amount={amountOf} where={(t) => t.account} />
+        {uncategorized > 0 && (
+          <a className="btn-outline" href="#/transactions?category=none">
+            Review {uncategorized.toLocaleString()} uncategorized
+          </a>
+        )}
+      {open && <TxnPanel t={open} categories={categories} trips={trips} onClose={() => setOpenId(null)} run={run} />}
+      </section>
+    )
+
+  return (
+    <>
+    {/* What's listed adds up to these. The ones you ignored come without totals. */}
+    {full && !phone && !(merchants && mode === "ignored") && (
+      <div className="kpis">
+        <Stat label="In" value={meta ? money(meta.inflow_cents) : "—"} tone={meta?.inflow_cents ? "good" : undefined} />
+        <Stat label="Out" value={meta ? money(Math.abs(meta.outflow_cents)) : "—"} />
+        <Stat label="Net" value={meta ? signed(net) : "—"} tone={!meta || !net ? undefined : net > 0 ? "good" : "bad"} sub={typed && !leftOut.includes("transfer") ? "Includes transfers" : undefined} />
+      </div>
+    )}
+    {adding && <AddTransaction accounts={accounts} categories={categories} today={today ?? iso(new Date())} run={run} onDone={() => setAdding(false)} />}
+    <section className="tx-card">
+      <div ref={head} style={selected.size && window.innerWidth > 640 ? { minHeight: headHeight.current } : undefined} className={`tx-head${full ? " two" : ""}${selected.size ? " selecting" : ""}`}>
+        <div>
+          {full ? (
+            <h2><span role="status">{selected.size && !phone ? `${selected.size} selected` : merchants && mode === "ignored" ? "Ignored" : meta ? `${meta.count.toLocaleString()} transaction${meta.count === 1 ? "" : "s"}` : "Transactions"}</span></h2>
+          ) : (
+            <FoldHead title={selected.size && !phone ? `${selected.size} selected` : query.trim() ? count : "Transactions"} shut={shut} onToggle={() => fold("ov-transactions")} />
           )}
+          {!shut && (
+          <div className="seg" role="group" aria-label="Show">
+            <button aria-pressed={show === "all"} title={hideTrades ? "Everything except trades" : undefined} onClick={() => setShow("all")}>
+              All
+            </button>
+            <button aria-pressed={show === "review"} onClick={() => setShow("review")}>
+              To review {uncategorized > 0 && <span className="badge">{uncategorized.toLocaleString()}</span>}
+            </button>
+            <button aria-pressed={show === "pending"} onClick={() => setShow("pending")}>
+              Pending
+            </button>
+            <button aria-pressed={show === "trades"} title="Buys, sells and money moved inside investment accounts" onClick={() => setShow("trades")}>
+              Trades
+            </button>
+          </div>
+          )}
+          {!shut && (
+            <div className={full ? "tx-acts" : "tx-acts small-only"}>
+              <button className="btn-outline small-only" aria-haspopup="dialog" onClick={() => setMenus(true)}>
+                Filters{active > 0 && <span className="badge">{active}</span>}
+              </button>
+              {full ? (
+                <>
+                  <a href="#/rules" className="btn-outline wide-only" title="Rules that categorize new transactions for you">
+                    Autocategorize
+                  </a>
+                  <button className="btn-outline" disabled={adding} onClick={() => setAdding(true)}>
+                    {phone ? "Add" : "Add transaction"}
+                  </button>
+                </>
+              ) : (
+                <a href={hash} className="btn-outline">
+                  See all
+                </a>
+              )}
+            </div>
+          )}
+        </div>
+        {!shut && !phone && (
+        <div className="tx-filters">
+          {selected.size > 0 ? bulk : filters}
           {!full && (
             <a href={hash} className="wide-only" style={{ fontSize: 13, padding: "0 4px" }}>
               See all
@@ -399,6 +433,19 @@ export function Transactions({ accounts, categories, uncategorized, query, onCle
         </div>
         )}
       </div>
+      {phone && full && !merchants && !!meta?.count && (
+        <div className="phone-sum">
+          <span className="num">
+            <span>{money(meta.inflow_cents)} in</span>
+            <span>{money(Math.abs(meta.outflow_cents))} out</span>
+          </span>
+          {!picking && (
+            <button type="button" className="link-btn small" onClick={() => setPicking(true)}>
+              Select
+            </button>
+          )}
+        </div>
+      )}
       {full && show === "review" && (
         <div className="review-mode">
           <div className="seg" role="group" aria-label="Review">
@@ -450,6 +497,9 @@ export function Transactions({ accounts, categories, uncategorized, query, onCle
         />
       ) : (
       <div className="tx-scroll">
+        {phone ? (
+          <PhoneRows rows={shown} cats={categories} onOpen={setOpenId} amount={amountOf} where={(t) => t.account} picking={picking ? { picked: selected, toggle } : undefined} />
+        ) : (
         <table className="tx tx-list">
           <thead>
             <tr>
@@ -500,6 +550,7 @@ export function Transactions({ accounts, categories, uncategorized, query, onCle
             ))}
           </tbody>
         </table>
+        )}
         {error && <Failed error={error} retry={() => setReload((n) => n + 1)} />}
         {rows && shown.length === 0 && <div className="empty">
           {show === "review" && !filtered ? "Nothing to review" : "No transactions match"}
@@ -524,9 +575,47 @@ export function Transactions({ accounts, categories, uncategorized, query, onCle
             <button className="btn-outline" onClick={() => setPages((p) => p + 1)}>
               Load more
             </button>
-          ) : (
-            <a href={hash}>Open full list</a>
-          )}
+          ) : null}
+        </div>
+      )}
+      {phone && menus && (
+        <Sheet
+          title="Filters"
+          onClose={() => setMenus(false)}
+          foot={
+            <>
+              <button type="button" className="btn-ghost" disabled={!filtered} onClick={clear}>
+                Clear
+              </button>
+              <button type="button" className="btn-accent" onClick={() => setMenus(false)}>
+                {meta && !merchants ? `Show ${count}` : "Done"}
+              </button>
+            </>
+          }
+        >
+          <div className="tx-filters shown">{filters}</div>
+        </Sheet>
+      )}
+      {phone && picking && (
+        <div className="bulk-bar" role="region" aria-label="Selected transactions">
+          <div className="bulk-top">
+            <span role="status">{selected.size} selected</span>
+            <span className="grow" />
+            <button type="button" className="link-btn small" onClick={() => setSelected(allChecked ? new Set() : new Set(shown.map((r) => r.id)))}>
+              {allChecked ? "Select none" : "Select all"}
+            </button>
+            <button
+              type="button"
+              className="link-btn small"
+              onClick={() => {
+                setPicking(false)
+                setSelected(new Set())
+              }}
+            >
+              Done
+            </button>
+          </div>
+          {selected.size > 0 && <div className="bulk-acts">{bulk}</div>}
         </div>
       )}
       {open && <TxnPanel t={open} categories={categories} trips={trips} onClose={() => setOpenId(null)} run={run} />}

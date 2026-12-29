@@ -1,5 +1,7 @@
 // A confirmation popup that matches the app (light or dark), in place of the browser's
 // own window.confirm(). Used by the React app and, through shell.tsx, the server pages.
+import { closeOnBack } from "./back"
+
 /** With `alt`, a third button between the two answers "alt". */
 export function confirmDialog(message: string, opts: { confirm?: string; danger?: boolean; alt?: string } = {}): Promise<boolean | "alt"> {
   return new Promise((resolve) => {
@@ -7,7 +9,10 @@ export function confirmDialog(message: string, opts: { confirm?: string; danger?
     d.className = "confirm-dialog"
     const p = document.createElement("p")
     p.textContent = message
-  p.style.whiteSpace = "pre-line"
+    p.style.whiteSpace = "pre-line"
+    p.id = "confirm-text"
+    d.setAttribute("role", "alertdialog")
+    d.setAttribute("aria-labelledby", p.id)
     const row = document.createElement("div")
     row.className = "confirm-actions"
     const cancel = document.createElement("button")
@@ -40,7 +45,9 @@ export function confirmDialog(message: string, opts: { confirm?: string; danger?
     d.addEventListener("click", (e) => {
       if (e.target === d) close(false)
     })
+    const closed = closeOnBack(() => close(false))
     d.addEventListener("close", () => {
+      closed()
       d.remove()
       resolve(answer)
     })

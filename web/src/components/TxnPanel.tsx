@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react"
 import { api, type Category, type Msg, type Trip, type Txn } from "../api"
+import { useCloseOnBack } from "../back"
 import { EditByHand } from "./AddTransaction"
 import { PendingTag } from "./Bits"
 import { txnDate, money, signed, looksLikeCardPayment } from "../format"
@@ -38,21 +39,31 @@ interface Props {
   run: (p: Promise<Msg>) => Promise<boolean>
 }
 
+/** Notes that couldn't be saved (the app didn't answer), kept until they are. */
+const unsaved = new Map<string, string>()
+
 /** Everything you can change about one transaction: its name, category (once or for good) and trip. */
 export function TxnPanel({ t, categories, trips, onClose, run }: Props) {
   const [name, setName] = useState(t.title)
   const [always, setAlways] = useState(false)
   const [splitting, setSplitting] = useState(false)
-  const [note, setNote] = useState(t.note ?? "")
+  const [note, setNote] = useState(unsaved.get(t.id) ?? t.note ?? "")
   const [parts, setParts] = useState<string[]>([])
-  useEffect(() => setNote(t.note ?? ""), [t.id, t.note])
+  useEffect(() => setNote(unsaved.get(t.id) ?? t.note ?? ""), [t.id, t.note])
   // However the panel goes away (✕, Escape, a click beside it, Back), what you typed is saved.
-  const typed = useRef({ id: t.id, note, saved: t.note ?? "", run })
-  typed.current = { id: t.id, note, saved: t.note ?? "", run }
+  const typed = useRef({ id: t.id, note, saved: t.note ?? "", name, title: t.title, run })
+  typed.current = { id: t.id, note, saved: t.note ?? "", name, title: t.title, run }
+  // A name already on its way with one of the buttons.
+  const sent = useRef<string | null>(null)
+  const rename = (scope: "one" | "merchant") => {
+    sent.current = name
+    run(api.rename(t.id, name, scope)).then((ok) => ok || (sent.current = null))
+  }
   useEffect(() => {
     const save = () => {
       const n = typed.current
-      if (n.note.trim() !== n.saved.trim()) n.run(api.setNote(n.id, n.note))
+      if (n.name.trim() && n.name.trim() !== n.title && n.name !== sent.current) n.run(api.rename(n.id, n.name, "one"))
+      if (n.note.trim() !== n.saved.trim()) n.run(api.setNote(n.id, n.note)).then((ok) => void (ok ? unsaved.delete(n.id) : unsaved.set(n.id, n.note)))
     }
     window.addEventListener("pagehide", save)
     return () => {
@@ -107,18 +118,7 @@ export function TxnPanel({ t, categories, trips, onClose, run }: Props) {
   }, [])
 
   // Back closes the panel instead of leaving the page.
-  const close = useRef(onClose)
-  close.current = onClose
-  useEffect(() => {
-    if (!history.state?.panel) history.pushState({ panel: true }, "")
-    const back = () => close.current()
-    window.addEventListener("popstate", back)
-    return () => {
-      window.removeEventListener("popstate", back)
-      // Closed some other way: drop the entry we added (a link away has its own).
-      if (history.state?.panel) history.back()
-    }
-  }, [])
+  useCloseOnBack(onClose)
 
   const picked = categories.find((c) => c.id === t.category_id)
   const others = categories.filter((c) => t.also_category_ids?.includes(c.id)).map((c) => c.name)
@@ -183,7 +183,7 @@ export function TxnPanel({ t, categories, trips, onClose, run }: Props) {
           className="panel-sec"
           onSubmit={(e) => {
             e.preventDefault()
-            if (changed && name.trim()) run(api.rename(t.id, name, "one"))
+            if (changed && name.trim()) rename("one")
           }}
         >
           <h3>Name</h3>
@@ -193,7 +193,7 @@ export function TxnPanel({ t, categories, trips, onClose, run }: Props) {
               Rename this one
             </button>
             {t.merchant && (
-              <button type="button" className="btn-outline" disabled={(!changed && !renamed) || !name.trim() || name.trim() === t.alias} onClick={() => run(api.rename(t.id, name, "merchant"))}>
+              <button type="button" className="btn-outline" disabled={(!changed && !renamed) || !name.trim() || name.trim() === t.alias} onClick={() => rename("merchant")}>
                 Rename every “{merchant}”
               </button>
             )}

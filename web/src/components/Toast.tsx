@@ -13,6 +13,8 @@ export interface ToastMessage {
 const UNDO_MS = 12_000
 /** Sent by a panel as it opens and closes. */
 export const PANEL_CHANGE = "lumaurel:panel"
+const mac = typeof navigator !== "undefined" && /Mac/.test(navigator.platform)
+const coarse = typeof window !== "undefined" && !!window.matchMedia?.("(pointer: coarse)").matches
 const host = () => document.querySelector<HTMLElement>("dialog.panel[open]") ?? document.body
 
 /** What just happened, for a few seconds, with Undo where there is one. */
@@ -57,7 +59,8 @@ export function Toast({ toast, onDone, onUndo }: { toast: ToastMessage; onDone: 
   return createPortal(
     <div
       className={toast.bad ? "app-toast bad-toast" : "app-toast"}
-      role="status"
+      // The app's own status line (App.tsx) reads it out, except inside a panel, which shuts that off.
+      role={home === document.body ? undefined : "status"}
       popover="manual"
       ref={box}
       onMouseEnter={() => setHeld(true)}
@@ -73,6 +76,7 @@ export function Toast({ toast, onDone, onUndo }: { toast: ToastMessage; onDone: 
         <button
           type="button"
           className="toast-undo"
+          aria-keyshortcuts="Meta+Z Control+Z"
           onClick={() => {
             onUndo(undo)
             // The button goes away; put the keyboard back where it was.
@@ -81,6 +85,7 @@ export function Toast({ toast, onDone, onUndo }: { toast: ToastMessage; onDone: 
           }}
         >
           Undo
+          {!coarse && <kbd aria-hidden="true">{mac ? "⌘Z" : "Ctrl Z"}</kbd>}
         </button>
       )}
     </div>,

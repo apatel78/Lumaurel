@@ -12,7 +12,7 @@ describe("money formatting", () => {
   it("uses a true minus sign for signed amounts", () => {
     expect(signed(-2500)).toBe("−$25")
     expect(signed(2500)).toBe("+$25")
-    expect(signed(0)).toBe("+$0")
+    expect(signed(0)).toBe("$0")
     expect(signed(-250000)).toBe("−$2,500")
   })
   it("abbreviates big numbers", () => {

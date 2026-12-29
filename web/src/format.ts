@@ -35,14 +35,18 @@ if (typeof document !== "undefined") {
   // Switched in another tab: start over so this one doesn't keep showing the other data.
   window.addEventListener("storage", (e) => e.key === DEMO_KEY && location.reload())
 }
+/** Names the browser tab after the page. */
+export const nameTab = (page: string) => {
+  document.title = `${isDemo() ? "DEMO · " : ""}${page} · Lumaurel`
+}
 /** $1,234.56, or $1,234 when there are no cents (or figures are rounded). */
 export const money = (cents: number) => {
   // Halves round away from zero, and there's never a "-$0".
   const c = rounded ? Math.sign(cents) * Math.round(Math.abs(cents) / 100) * 100 || 0 : cents || 0
   return (c % 100 === 0 ? whole : exact).format(c / 100)
 }
-/** +$1,234.56 / −$1,234.56 (true minus sign) */
-export const signed = (cents: number) => (cents < 0 ? "−" : "+") + money(Math.abs(cents))
+/** +$1,234.56 / −$1,234.56 (true minus sign), and plain $0 */
+export const signed = (cents: number) => (money(cents) === "$0" ? "" : cents < 0 ? "−" : "+") + money(Math.abs(cents))
 /** "last seen" -> "Last seen": text after a dot starts with a capital. */
 export const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1)
 /** $117.9K */

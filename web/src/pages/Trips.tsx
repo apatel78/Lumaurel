@@ -1,11 +1,12 @@
+import { PhoneRows, usePhone } from "../components/Phone"
 import { RowPanel, useOpenRow } from "../components/TxnPanel"
 import { useMemo, useState } from "react"
 import { useLoad } from "../components/load"
 import { api, type Category, type TripDetail, type TripInput, type TripSuggestion, type Txn } from "../api"
-import { categoryColor, changed, dateRange, money, inCurrency, signed, toInput, txnDate } from "../format"
+import { categoryColor, changed, dateRange, money, inCurrency, pct, signed, toInput, txnDate } from "../format"
 import { CategoryPill } from "../components/Transactions"
 import { confirmDialog } from "../confirm"
-import { PendingTag, useReturnFocus } from "../components/Bits"
+import { BackLink, PendingTag, useReturnFocus } from "../components/Bits"
 import { FoldCard } from "../components/Fold"
 import type { PageProps } from "./types"
 
@@ -14,7 +15,7 @@ function CategoryBar({ parts, cats }: { parts: { category_id: number | null; spe
   const total = parts.reduce((s, p) => s + p.spent_cents, 0)
   if (!total) return null
   return (
-    <div className="stack-bar" role="img" aria-label="Spending by category">
+    <div className="stack-bar" role="img" aria-label={`Spending by category: ${parts.map((p) => `${cats.find((x) => x.id === p.category_id)?.name ?? "Uncategorized"} ${pct(p.spent_cents / total)}`).join(", ")}`}>
       {parts.map((p) => {
         const c = cats.find((x) => x.id === p.category_id)
         return <div key={String(p.category_id)} title={c?.name ?? "Uncategorized"} style={{ flex: `${p.spent_cents / total} 1 0`, background: categoryColor(c) }} />
@@ -193,6 +194,19 @@ export function TripsPage({ o, version, run }: PageProps) {
 }
 
 function TxnTable({ rows, cats, inTrip, action, selectable, selected, onToggle, onOpen }: { rows: Txn[]; cats: Category[]; inTrip?: boolean; action?: (t: Txn) => React.ReactNode; selectable?: boolean; selected?: Set<string>; onToggle?: (id: string) => void; onOpen: (id: string) => void }) {
+  if (usePhone())
+    return (
+      <PhoneRows
+        rows={rows}
+        cats={cats}
+        onOpen={onOpen}
+        amount={(t) => ({ tone: t.amount_cents > 0 ? "good" : "", text: signed(t.amount_cents) })}
+        where={(t) => (inTrip && (t.kind === "transfer" || t.kind === "investment") ? "Not counted, it's a transfer" : inTrip ? null : t.account)}
+        untripped={inTrip}
+        picking={selectable ? { picked: selected ?? new Set(), toggle: (id) => onToggle?.(id) } : undefined}
+        action={action}
+      />
+    )
   return (
     <table className="tx tx-mini tx-trip">
       <tbody>
@@ -269,9 +283,7 @@ export function TripPage({ id, o, version, run }: PageProps & { id: number }) {
     <>
       <header className="head">
         <div className="head-left">
-          <a href="#/trips" className="muted" data-back>
-            ←
-          </a>
+          <BackLink href="#/trips" label="Back to Trips" />
           <h1>{t.name}</h1>
         </div>
         <div className="head-right">
@@ -354,7 +366,7 @@ export function TripPage({ id, o, version, run }: PageProps & { id: number }) {
             rows={d.rows}
             cats={o.categories}
             action={(r) => (
-              <button className="link-btn" onClick={() => act(api.removeFromTrip([r.id]))}>
+              <button className="link-btn" aria-label={`Remove ${r.title}`} onClick={() => act(api.removeFromTrip([r.id]))}>
                 Remove
               </button>
             )}

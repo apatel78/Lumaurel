@@ -219,6 +219,10 @@ const CURRENT: &str = "WITH src AS (
   FROM unnest($1::uuid[]) i
 ), latest AS (
   SELECT src.shown, src.held, max(h.as_of_date) AS d FROM src JOIN holding_snapshots h ON h.account_id = src.held GROUP BY src.shown, src.held
+  -- Emptied since (everything sold and the money moved out): sources then send no positions at all, so the last ones
+  -- on record aren't held any more.
+  HAVING NOT coalesce((SELECT abs(b.balance_cents) < 100 AND b.as_of_date > max(h.as_of_date) FROM balance_snapshots b
+    WHERE b.account_id = src.shown ORDER BY b.as_of_date DESC LIMIT 1), false)
 ), cur AS (
   -- When the copy shown doesn't know a position's cost (SimpleFIN sends none for Fidelity), another copy of the
   -- same account can: the same security and share count, latest first. Only the cost comes from it.

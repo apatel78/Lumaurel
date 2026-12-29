@@ -158,7 +158,9 @@ pub async fn merchants(db: &mut PgConnection, categories: &[i64], month: NaiveDa
 
 /// The first day there's anything on record in the accounts that count.
 pub async fn history_from(db: &mut PgConnection) -> sqlx::Result<Option<NaiveDate>> {
-    sqlx::query_scalar("SELECT min(t.posted_date) FROM transactions t JOIN accounts a ON a.id = t.account_id WHERE NOT a.hidden AND a.include_in_spending").fetch_one(db).await
+    let days: Vec<(NaiveDate, i64)> =
+        sqlx::query_as("SELECT t.posted_date, count(*) FROM transactions t JOIN accounts a ON a.id = t.account_id WHERE NOT a.hidden AND a.include_in_spending GROUP BY 1 ORDER BY 1").fetch_all(db).await?;
+    Ok(crate::util::history_start(&days))
 }
 
 /// The calendar years with spending in them, newest first.

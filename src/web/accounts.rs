@@ -13,7 +13,7 @@ use crate::categorize::classifier;
 use crate::investments::report;
 use crate::models::{display_balance, Account, ACCOUNT_TYPES, LIABILITIES, NOT_SPENDING};
 use crate::state::AppState;
-use crate::util::parse_iso_date;
+use crate::util::{date_problem, parse_iso_date, typed_name};
 use crate::money;
 
 #[derive(Deserialize)]
@@ -86,8 +86,8 @@ pub async fn insert_manual(db: &mut PgConnection, name: &str, institution: &str,
 
 /// Add a manual account (loans, the HSA, anything SimpleFIN and Plaid can't reach).
 pub async fn create(State(st): State<AppState>, ctx: Ctx, Form(f): Form<NewAccount>) -> Res {
-    let name: String = f.name.unwrap_or_default().trim().chars().take(80).collect();
-    let institution: String = f.institution.unwrap_or_default().trim().chars().take(80).collect();
+    let name: String = typed_name(&f.name.unwrap_or_default()).chars().take(80).collect();
+    let institution: String = typed_name(&f.institution.unwrap_or_default()).chars().take(80).collect();
     let t = f.account_type.unwrap_or_default();
     let cents = money::parse_dollars(f.balance.as_deref().unwrap_or("")).ok();
     let date = f.date.as_deref().and_then(parse_iso_date);
@@ -100,7 +100,7 @@ pub async fn create(State(st): State<AppState>, ctx: Ctx, Form(f): Form<NewAccou
     } else if cents.is_none() {
         Some("Enter the balance as dollars, like 12500 or 830.25")
     } else if date.is_none() {
-        Some("Pick a date")
+        Some(date_problem(f.date.as_deref().unwrap_or("")))
     } else if date.is_some_and(|d| d > ctx.today) {
         Some("A balance can't be dated in the future")
     } else {
@@ -127,7 +127,7 @@ pub struct AccountSettings {
 pub async fn update(State(st): State<AppState>, ctx: Ctx, Path(id): Path<Uuid>, Form(f): Form<AccountSettings>) -> Res {
     let mut conn = st.db.begin().await?;
     let a = Account::find(&mut conn, id).await?.or_404()?;
-    let name: String = f.display_name.unwrap_or_else(|| a.display_name.clone().unwrap_or_default()).trim().chars().take(80).collect();
+    let name: String = typed_name(&f.display_name.unwrap_or_else(|| a.display_name.clone().unwrap_or_default())).chars().take(80).collect();
     let t = f.account_type.filter(|t| !t.is_empty()).unwrap_or_else(|| a.account_type.clone());
     let to = format!("/accounts/{id}");
     if !ACCOUNT_TYPES.contains(&t.as_str()) {
@@ -199,7 +199,7 @@ pub async fn arrange(State(st): State<AppState>, ctx: Ctx, axum::Json(b): axum::
     let mut tx = st.db.begin().await?;
     let types: std::collections::HashMap<Uuid, String> = sqlx::query_as("SELECT id, account_type FROM accounts").fetch_all(&mut *tx).await?.into_iter().collect();
     for (i, a) in b.accounts.iter().enumerate() {
-        let name: Option<String> = a.name.as_ref().map(|n| n.trim().chars().take(80).collect());
+        let name: Option<String> = a.name.as_ref().map(|n| typed_name(n).chars().take(80).collect());
         if let Some(t) = &a.account_type {
             keep_shown_balance(&mut tx, a.id, t).await?;
         }
@@ -317,7 +317,7 @@ pub async fn balances(State(st): State<AppState>, ctx: Ctx, Path(id): Path<Uuid>
     let Ok(cents) = money::parse_dollars(f.balance.as_deref().unwrap_or("")) else {
         return Ok(ctx.redirect_alert(&to, "Enter the balance as dollars, like 12500 or 830.25"));
     };
-    let Some(date) = f.date.as_deref().and_then(parse_iso_date) else { return Ok(ctx.redirect_alert(&to, "Pick a date")) };
+    let Some(date) = f.date.as_deref().and_then(parse_iso_date) else { return Ok(ctx.redirect_alert(&to, date_problem(f.date.as_deref().unwrap_or("")))) };
     if date > ctx.today {
         return Ok(ctx.redirect_alert(&to, "A balance can't be dated in the future"));
     }
@@ -337,7 +337,7 @@ pub async fn balances(State(st): State<AppState>, ctx: Ctx, Path(id): Path<Uuid>
 /// POST /accounts/{id}/balances/delete: takes one recorded balance (by its date) off a manual account.
 pub async fn delete_balance(State(st): State<AppState>, ctx: Ctx, Path(id): Path<Uuid>, Form(f): Form<BalanceForm>) -> Res {
     let to = format!("/accounts/{id}");
-    let Some(date) = f.date.as_deref().and_then(parse_iso_date) else { return Ok(ctx.redirect_alert(&to, "Pick a date")) };
+    let Some(date) = f.date.as_deref().and_then(parse_iso_date) else { return Ok(ctx.redirect_alert(&to, date_problem(f.date.as_deref().unwrap_or("")))) };
     let mut tx = st.db.begin().await?;
     let n = sqlx::query("DELETE FROM balance_snapshots b USING accounts a WHERE b.account_id = $1 AND b.as_of_date = $2 AND a.id = b.account_id AND a.is_manual")
         .bind(id)
@@ -362,7 +362,7 @@ pub async fn close(State(st): State<AppState>, ctx: Ctx, Path(id): Path<Uuid>, F
     let raw = f.closed_on.unwrap_or_default();
     let day = parse_iso_date(raw.trim());
     if !raw.trim().is_empty() && day.is_none() {
-        return Ok(ctx.redirect_alert(&to, "Pick a date"));
+        return Ok(ctx.redirect_alert(&to, date_problem(&raw)));
     }
     if day.is_some_and(|d| d > ctx.today) {
         return Ok(ctx.redirect_alert(&to, "Pick the day it closed, today or earlier"));

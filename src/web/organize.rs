@@ -5,7 +5,7 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::{Form, Json};
-use chrono::{Datelike, Duration, NaiveDate};
+use chrono::{Duration, NaiveDate};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
@@ -35,7 +35,7 @@ fn field<'a>(pairs: &'a [(String, String)], key: &str) -> &'a str {
 
 /// 1–100 characters, or an error message.
 fn name_of(raw: &str) -> Result<String, &'static str> {
-    let n: String = raw.split_whitespace().collect::<Vec<_>>().join(" ");
+    let n: String = crate::util::typed_name(raw).split_whitespace().collect::<Vec<_>>().join(" ");
     if n.is_empty() {
         Err("Enter a name")
     } else if n.chars().count() > 100 {
@@ -50,7 +50,7 @@ fn date_of(raw: &str) -> Result<Option<NaiveDate>, &'static str> {
         return Ok(None);
     }
     match crate::util::parse_iso_date(raw) {
-        Some(d) if (1900..=2200).contains(&d.year()) => Ok(Some(d)),
+        Some(d) => Ok(Some(d)),
         _ => Err("Dates look like 2026-12-31"),
     }
 }
@@ -67,15 +67,15 @@ fn ids_of(pairs: &[(String, String)]) -> Vec<Uuid> {
 
 /// What each trip cost, by category: (trip, category, cents), largest first. The list and the trip's own page both use
 /// this. A split counts line by line, refunds come off, and money moved between your own accounts (a card payment) or
-/// into investments isn't a cost. Hidden accounts are left out.
+/// into investments isn't a cost, nor does income that came in meanwhile make it cheaper. Hidden accounts are left out.
 async fn trip_spending(db: &mut sqlx::PgConnection, trip: Option<i64>) -> sqlx::Result<Vec<(i64, Option<i64>, i64)>> {
     sqlx::query_as(
         "SELECT t.trip_id, c.id, (-sum(coalesce(s.amount_cents, t.amount_cents)))::bigint
          FROM transactions t JOIN accounts a ON a.id = t.account_id
          LEFT JOIN transaction_splits s ON s.transaction_id = t.id
          LEFT JOIN categories c ON c.id = coalesce(s.category_id, t.category_id)
-         WHERE t.trip_id IS NOT NULL AND ($1::bigint IS NULL OR t.trip_id = $1) AND NOT a.hidden AND coalesce(c.kind, '') <> 'transfer'
-           AND (s.transaction_id IS NOT NULL OR t.kind NOT IN ('transfer', 'investment'))
+         WHERE t.trip_id IS NOT NULL AND ($1::bigint IS NULL OR t.trip_id = $1) AND NOT a.hidden AND coalesce(c.kind, '') NOT IN ('transfer', 'income')
+           AND (s.transaction_id IS NOT NULL OR t.kind NOT IN ('transfer', 'investment', 'income', 'interest'))
          GROUP BY 1, 2 ORDER BY 1, 3 DESC, 2",
     )
     .bind(trip)
@@ -749,7 +749,7 @@ pub async fn delete_recurring(State(st): State<AppState>, Path(id): Path<i64>) -
     // (A savings account's interest and a loan's payment are kept too, so they aren't started again by themselves.)
     sqlx::query("UPDATE recurring SET hidden = true, active = false WHERE id = $1 AND (payee_normalized <> '' OR interest_account_id IS NOT NULL OR loan_account_id IS NOT NULL)").bind(id).execute(&st.db).await?;
     sqlx::query("DELETE FROM recurring WHERE id = $1 AND payee_normalized = '' AND interest_account_id IS NULL AND loan_account_id IS NULL").bind(id).execute(&st.db).await?;
-    ok("Stopped tracking it")
+    ok("Deleted")
 }
 
 /// POST /api/v1/recurring/dismiss — payee, name. Hides a suggestion for good
@@ -772,6 +772,16 @@ pub async fn dismiss_recurring(State(st): State<AppState>, ctx: Ctx, Form(p): Pa
     .execute(&st.db)
     .await?;
     ok(format!("Won't suggest {name} again"))
+}
+
+/// POST /api/v1/recurring/dismiss/undo — payee. Suggests it again.
+pub async fn undo_dismiss_recurring(State(st): State<AppState>, Form(p): Pairs) -> Res {
+    let payee = field(&p, "payee");
+    if payee.is_empty() {
+        return invalid("Nothing to undo");
+    }
+    sqlx::query("DELETE FROM recurring WHERE payee_normalized = $1 AND hidden AND NOT active").bind(payee).execute(&st.db).await?;
+    ok("Suggested again")
 }
 
 // ---- Rules -------------------------------------------------------------------

@@ -8,6 +8,8 @@ describe("split lines", () => {
     expect(lineCents(" ")).toBe(0)
     expect(lineCents("-4.10")).toBe(410)
     expect(lineCents("abc")).toBeNaN()
+    expect(lineCents("12,50"), "could be 12.50 or 1,250").toBeNaN()
+    expect(lineCents("1,234.56")).toBe(123456)
   })
 
   it("is ready only when two or more lines add up exactly", () => {

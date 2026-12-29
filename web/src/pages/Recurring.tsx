@@ -1,3 +1,5 @@
+import { FormCard, usePhone } from "../components/Phone"
+import { RowMenu } from "../components/Popover"
 import { useState } from "react"
 import { useLoad } from "../components/load"
 import { CategoryMark } from "../components/CategoryMark"
@@ -154,7 +156,7 @@ function InterestForm({ accounts, onSave, onCancel }: { accounts: HysaRow[]; onS
     >
       <label className="wide">
         Account
-        <select className="select" value={id} onChange={(e) => { setId(e.target.value); setApy(null) }}>
+        <select className="select" autoFocus value={id} onChange={(e) => { setId(e.target.value); setApy(null) }}>
           {accounts.map((a) => (
             <option key={a.id} value={a.id}>
               {a.name} · {a.institution}
@@ -310,6 +312,7 @@ const UNIT: Record<View, string> = { charge: "", month: "/mo", year: "/yr" }
 const perYear = (i: RecurringItem) => Math.abs(i.amount_cents) * (YEAR_TIMES[i.cadence] ?? 12)
 
 export function RecurringPage({ o, version, run }: PageProps) {
+  const phone = usePhone()
   const { d: data, trouble, waiting } = useLoad<Data>(() => api.recurring(), [version])
   const [editing, setEditing] = useState<number | "new" | "interest" | null>(null)
   const [splitting, setSplitting] = useState<number | null>(null)
@@ -355,6 +358,8 @@ export function RecurringPage({ o, version, run }: PageProps) {
   // Paused ones always go last.
   const sorted = [...data.items].sort((a, b) => Number(b.active) - Number(a.active) || order[sort](a, b) || a.name.localeCompare(b.name))
 
+  const pause = (i: RecurringItem) => run(api.saveRecurring(i.id, { active: !i.active }))
+  const remove = async (i: RecurringItem) => (await confirmDialog(`Delete ${i.name} from Recurring?\n\nIts transactions stay as they are.`, { confirm: "Delete" })) && run(api.deleteRecurring(i.id))
   const row = (i: RecurringItem) =>
     editing === i.id && i.interest ? (
       <li key={i.id} className="rec-edit">
@@ -396,7 +401,7 @@ export function RecurringPage({ o, version, run }: PageProps) {
           <div className="t">{i.name}</div>
           <div className="s">
             {i.interest ? `Monthly · ${i.interest.apy ? `${i.interest.apy.percent.toFixed(2)}% APY${i.interest.apy.source === "estimated" ? " (est.)" : ""}` : "No APY"}` : `${CADENCE_LABEL[i.cadence] ?? i.cadence} · ${cat(i.category_id)?.name ?? "No category"}`}
-            {i.active ? ` · Next ${within(shortDate(i.next_date))}` : " · Paused"}
+            {i.active ? ` · Due ${within(shortDate(i.next_date))}` : " · Paused"}
           </div>
         </div>
         <div className={`num amt ${i.amount_cents > 0 ? "good" : ""}`}>
@@ -404,17 +409,28 @@ export function RecurringPage({ o, version, run }: PageProps) {
           {signed(shownCents(i))}
           {view !== "charge" && <span className="unit">{UNIT[view]}</span>}
         </div>
+        {phone ? (
+          <RowMenu
+            label={`More for ${i.name}`}
+            items={[
+              { label: "Edit", onPick: () => setEditing(i.id) },
+              { label: i.active ? "Pause" : "Resume", onPick: () => pause(i) },
+              { label: "Delete", bad: true, onPick: () => remove(i) },
+            ]}
+          />
+        ) : (
         <div className="btn-row">
-          <button className="btn-outline" onClick={() => setEditing(i.id)}>
+          <button className="btn-outline" aria-label={`Edit ${i.name}`} onClick={() => setEditing(i.id)}>
             Edit
           </button>
-          <button className="btn-ghost" onClick={() => run(api.saveRecurring(i.id, { active: !i.active }))}>
+          <button className="btn-ghost" aria-label={`${i.active ? "Pause" : "Resume"} ${i.name}`} onClick={() => pause(i)}>
             {i.active ? "Pause" : "Resume"}
           </button>
-          <button className="btn-ghost bad" aria-label={`Delete ${i.name}`} onClick={async () => (await confirmDialog(`Stop tracking ${i.name}?`, { confirm: "Stop tracking" })) && run(api.deleteRecurring(i.id))}>
+          <button className="btn-ghost bad" aria-label={`Delete ${i.name}`} onClick={() => remove(i)}>
             Delete
           </button>
         </div>
+        )}
       </li>
     )
 
@@ -437,8 +453,7 @@ export function RecurringPage({ o, version, run }: PageProps) {
       </header>
       {trouble}
       {editing === "interest" && (
-        <section className="card">
-          <h2>Track interest</h2>
+        <FormCard title="Add interest" onClose={() => setEditing(null)}>
           <InterestForm
             accounts={data.hysa.filter((h) => !h.tracked)}
             onSave={async (f) => {
@@ -448,11 +463,10 @@ export function RecurringPage({ o, version, run }: PageProps) {
             }}
             onCancel={() => setEditing(null)}
           />
-        </section>
+        </FormCard>
       )}
       {editing === "new" && (
-        <section className="card">
-          <h2>New recurring item</h2>
+        <FormCard title="New recurring item" onClose={() => setEditing(null)}>
           <RecurringForm
             draft={{ name: "", amount: "", direction: "out", cadence: "monthly", next_date: o.today, category_id: "", active: true }}
             cats={cats}
@@ -461,14 +475,14 @@ export function RecurringPage({ o, version, run }: PageProps) {
             onSave={save(null)}
             onCancel={() => setEditing(null)}
           />
-        </section>
+        </FormCard>
       )}
 
       <div className="kpis">
         <div className="kpi">
           <span className="label">Due in the next 30 days</span>
           <span className="value num">{money(sum.due_out_cents)}</span>
-          <span className="sub">{sum.due_in_cents ? `${money(sum.due_in_cents)} coming in` : "bills due soon"}</span>
+          <span className="sub">{sum.due_in_cents ? `${money(sum.due_in_cents)} coming in` : "Bills due soon"}</span>
         </div>
         <div className="kpi">
           <span className="label">Next up</span>
