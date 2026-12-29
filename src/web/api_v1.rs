@@ -129,6 +129,14 @@ pub async fn overview(State(st): State<AppState>, ctx: Ctx, Query(q): Query<Over
         .collect();
     let budget = spending::monthly_budget(&mut conn, month).await?;
 
+    // One deleted or archived since isn't shown any more.
+    let featured: Vec<Option<i64>> = spending::featured(&mut conn)
+        .await?
+        .into_iter()
+        .filter(|id| *id == 0 || cats.iter().any(|c| c.id == *id && c.kind == "expense" && !c.archived))
+        .map(|id| (id != 0).then_some(id))
+        .collect();
+
     // Investments.
     let invest_ids: Vec<Uuid> = accounts.iter().filter(|a| a.investment()).map(|a| a.id).collect();
     let investments = if invest_ids.is_empty() {
@@ -175,7 +183,8 @@ pub async fn overview(State(st): State<AppState>, ctx: Ctx, Query(q): Query<Over
         "today": today,
         "month": { "start": month, "label": ui::month_label(month), "current": month == this_month, "as_of": as_of,
                    "days_in_month": month_end(month).day(), "day": if month == this_month { today.day() } else { month_end(month).day() },
-                   "income_cents": earned, "spent_cents": spent, "budget_cents": budget, "by_category": by_category },
+                   "income_cents": earned, "spent_cents": spent, "budget_cents": budget, "by_category": by_category, "limits": limits },
+        "featured": featured,
         // Every visible account, "other" ones (a house, a car) included, the same as the net worth chart.
         "totals": { "net_worth_cents": accounts.iter().filter_map(|a| a.balance_cents).sum::<i64>(), "cash_cents": cash, "invested_cents": invested, "debt_cents": debt },
         "accounts": accounts.iter().map(|a| AccountJson {

@@ -108,6 +108,7 @@ fn owner_routes() -> Router<AppState> {
         .route("/transactions/{id}/note", post(transactions::note))
         .route("/spending", get(to_app("spending")))
         .route("/spending/limits", post(spending::set_limit))
+        .route("/spending/featured", post(spending::set_featured))
         .route("/spending/budget", post(spending::set_budget))
         .route("/spending/{category_id}", get(to_app_id("spending")))
         .route("/income", get(to_app("income")))

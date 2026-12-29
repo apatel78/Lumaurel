@@ -462,7 +462,7 @@ a.btn-outline:hover, a.btn-ghost:hover { color: var(--text); }
 .filter-menu { position: relative; min-width: 0; }
 /* A menu that leaves something out stands out from the ones that don't. */
 .filter-menu > button.on { color: var(--text); font-weight: 600; border-color: var(--faint); }
-.filter-menu > button {
+.filter-menu > button.select {
   width: 100%; padding-right: 30px; text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer;
   background: transparent url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' fill='none' stroke='%238b8f97' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 4.5l3 3 3-3'/%3E%3C/svg%3E") no-repeat right 10px center;
 }
@@ -488,6 +488,10 @@ a.btn-outline:hover, a.btn-ghost:hover { color: var(--text); }
 .filter-range.dates .input { flex: 1 1 138px; min-width: 0; }
 @media (max-width: 389px) { .filter-range.dates { flex-wrap: wrap; } .filter-range.dates .input { flex: 1 0 100%; } }
 .filter-pop .link-btn { margin: 6px 8px; }
+/* On Overview: a link beside the heading, its menu as wide as the list. */
+.featured-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; position: relative; }
+.featured-head .filter-menu { flex: none; position: static; }
+.featured-head .filter-pop { left: auto; right: 0; width: min(300px, 100%); min-width: 0; max-width: none; }
 /* A short list would cut the menu off. */
 .tx-card:has(.filter-pop) { overflow: visible; }
 .look-tabs { display: grid; grid-template-columns: 1fr 1fr; }
@@ -661,7 +665,7 @@ html:has(dialog.panel[open]) { overflow: hidden; }
 @media (max-width: 900px) {
   /* Under 16px, Safari zooms the page when a field is tapped. */
   .input, select.select, .search input { font-size: 16px; }
-  .filter-menu > button { font-size: 16px; }
+  .filter-menu > button.select { font-size: 16px; }
   .filter-pop { right: 0; width: auto; max-width: none; }
   .filter-pop label { min-height: 44px; font-size: 15px; }
 }

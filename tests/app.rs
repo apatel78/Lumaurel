@@ -1926,6 +1926,25 @@ async fn an_import_can_be_undone_and_a_manual_account_deleted(db: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn overview_shows_the_categories_you_feature(db: PgPool) {
+    let a = signed_in_with_bank(db).await;
+    let featured = async || a.get_api("/api/v1/overview").await["featured"].clone();
+    assert_eq!(featured().await, json!([]), "the biggest until you pick");
+    let (dining, travel, paycheck) = (a.category_id("Dining").await, a.category_id("Travel").await, a.scalar::<i64>("SELECT id FROM categories WHERE kind = 'income' LIMIT 1").await);
+    let save = async |ids: String| a.post_api("/spending/featured", &[("categories", ids)]).await.status;
+    assert_eq!(save(format!("{travel},none,{dining},{travel}")).await, StatusCode::OK);
+    assert_eq!(featured().await, json!([travel, null, dining]));
+    for bad in [paycheck.to_string(), "0".into(), "x".into()] {
+        assert_eq!(save(bad).await, StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    // One you archive goes; the rest stay.
+    a.post_api(&format!("/settings/categories/{travel}/archive"), &[("archived", "1".into())]).await;
+    assert_eq!(featured().await, json!([null, dining]));
+    assert_eq!(save(String::new()).await, StatusCode::OK);
+    assert_eq!(featured().await, json!([]));
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn budget_rule_preview_amount_search_and_type_changes(db: PgPool) {
     let a = signed_in_with_bank(db).await;
 

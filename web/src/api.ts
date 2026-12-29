@@ -119,7 +119,11 @@ export interface Overview {
     spent_cents: Cents
     budget_cents?: Cents | null
     by_category: CategorySpend[]
+    /** Every limit this month, by category, spent on or not. */
+    limits?: Record<string, Cents>
   }
+  /** The categories you picked for this page (null is uncategorized). None: the biggest are shown. */
+  featured?: (number | null)[]
   totals: { net_worth_cents: Cents; cash_cents: Cents; invested_cents: Cents; debt_cents: Cents }
   accounts: Account[]
   categories: Category[]
@@ -779,6 +783,7 @@ export const api = {
   archiveCategory: (id: number, archived: boolean) => post<Done>(`/settings/categories/${id}/archive`, pairs({ archived: archived ? "1" : "0" })),
 
   settings: () => get<SettingsInfo>("/api/v1/settings"),
+  setFeatured: (ids: (number | null)[]) => post<Done>("/spending/featured", pairs({ categories: ids.map((id) => id ?? "none").join(",") })),
   setBudget: (month: string, limit: string) => post<Done>("/spending/budget", pairs({ month, limit })),
   deleteAccount: (id: string) => post<Done>(`/accounts/${id}/delete`, []),
   /** How many transactions saving this rule would change. Nothing is saved. */

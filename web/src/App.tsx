@@ -47,6 +47,7 @@ export default function App() {
   const [toast, setToast] = useState<ToastMessage | null>(null)
   const [demo, setDemoState] = useState(isDemo)
   const search = useRef<HTMLInputElement>(null)
+  const saving = useRef<Promise<void>>(Promise.resolve())
 
   useEffect(() => {
     const places = keepPlaces()
@@ -228,6 +229,17 @@ export default function App() {
     )
   }
 
+  // Shown at once, and saved one after another so the last one stays.
+  const feature = (featured: (number | null)[]) => {
+    setData((d) => d && { ...d, featured })
+    const kept = tabCache.get<Overview>("overview")
+    if (kept) tabCache.set("overview", { ...kept, featured })
+    saving.current = saving.current.then(() => api.setFeatured(featured)).then(
+      () => {},
+      (e: Error) => refresh(e.message, true),
+    )
+  }
+
   const page = route[0] ?? ""
   const thisMonth = monthKey(data.today)
   const props: PageProps = { o: data, version, run, query: debounced, onChanged: refresh }
@@ -357,7 +369,7 @@ export default function App() {
             <Kpis o={data} />
             <div className="row">
               <NetWorthCard o={data} />
-              <MonthCard o={data} />
+              <MonthCard o={data} onFeatured={feature} />
             </div>
             {phone ? (
               <>

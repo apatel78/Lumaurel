@@ -202,6 +202,17 @@ pub async fn limits_for(db: &mut PgConnection, month: NaiveDate) -> sqlx::Result
     Ok(rows.into_iter().filter_map(|(id, c)| c.map(|c| (id, c))).collect())
 }
 
+/// The categories you picked for Overview, by id with 0 for uncategorized. None picked: it shows the biggest.
+pub async fn featured(db: &mut PgConnection) -> sqlx::Result<Vec<i64>> {
+    Ok(settings::get(db, FEATURED).await?.and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default())
+}
+
+pub async fn set_featured(db: &mut PgConnection, ids: &[i64]) -> sqlx::Result<()> {
+    settings::set(db, FEATURED, &serde_json::json!(ids)).await
+}
+
+const FEATURED: &str = "featured_categories";
+
 /// Sets a category's limit from a month on (None removes it from then on).
 pub async fn set_limit(db: &mut PgConnection, category_id: i64, month: NaiveDate, cents: Option<i64>) -> sqlx::Result<()> {
     sqlx::query(

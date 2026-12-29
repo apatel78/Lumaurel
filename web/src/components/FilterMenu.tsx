@@ -5,7 +5,7 @@ import { childrenOf, hiddenText, isPicked, isShown, partlyPicked, partlyShown, p
 import { categoryLabel } from "./CategoryMark"
 
 /** A button that opens a list of choices. `on`: it's leaving something out, which shows on the button. `clear` puts it back to showing everything. */
-export function FilterMenu({ label, text, disabled, clear, on = !!clear, note, done, children }: { /** Shown above the choices. */ note?: string; /** A button that closes it. */ done?: boolean; label: string; text: string; disabled?: boolean; clear?: () => void; on?: boolean; children: ReactNode | ((close: () => void) => ReactNode) }) {
+export function FilterMenu({ label, text, disabled, clear, clearText = "Show all", on = !!clear, note, done, link, children }: { clearText?: string; /** Opened by a plain link. */ link?: boolean; /** Shown above the choices. */ note?: string; /** A button that closes it. */ done?: boolean; label: string; text: string; disabled?: boolean; clear?: () => void; on?: boolean; children: ReactNode | ((close: () => void) => ReactNode) }) {
   const [open, setOpen] = useState(false)
   const box = useRef<HTMLDivElement>(null)
   const pop = useRef<HTMLDivElement>(null)
@@ -47,7 +47,7 @@ export function FilterMenu({ label, text, disabled, clear, on = !!clear, note, d
   }, [open])
   return (
     <div className="filter-menu" ref={box}>
-      <button type="button" className={on && !disabled ? "select on" : "select"} aria-label={`${label}: ${text}`} aria-expanded={open && !disabled} disabled={disabled} onClick={() => setOpen((o) => !o)}>
+      <button type="button" className={link ? "link-btn small" : on && !disabled ? "select on" : "select"} aria-label={`${label}: ${text}`} aria-expanded={open && !disabled} disabled={disabled} onClick={() => setOpen((o) => !o)}>
         {text}
       </button>
       {open && !disabled && (
@@ -95,7 +95,7 @@ export function FilterMenu({ label, text, disabled, clear, on = !!clear, note, d
                 focusButton()
               }}
             >
-              Show all
+              {clearText}
             </button>
           )}
         </div>
@@ -160,6 +160,15 @@ export function CategoryFilter({ cats, picked, onChange, disabled }: { cats: Cat
         some={(id) => partlyPicked(id, picked, cats)}
         set={(id, on) => onChange(id !== "none" ? pick(id, on, picked, cats) : on ? [...picked, id] : picked.filter((p) => p !== id))}
       />
+    </FilterMenu>
+  )
+}
+
+/** Which categories Overview shows. Ticked are the ones there now; the first change keeps the rest of them. */
+export function FeaturedPicker({ cats, picked, shown, onChange }: { cats: Category[]; picked: string[]; shown: string[]; onChange: (ids: string[]) => void }) {
+  return (
+    <FilterMenu link label="Featured categories" text="Customize" note={picked.length ? "Tick what to show here" : "Showing the biggest. Change any to pick your own"} clear={picked.length ? () => onChange([]) : undefined} clearText="Show the biggest instead">
+      <CategoryChecks cats={cats} on={(id) => shown.includes(id)} some={() => false} set={(id, on) => onChange(on ? [...shown, id] : shown.filter((s) => s !== id))} />
     </FilterMenu>
   )
 }

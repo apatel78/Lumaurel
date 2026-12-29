@@ -83,6 +83,28 @@ pub async fn set_budget(State(st): State<AppState>, ctx: Ctx, Form(f): Form<Budg
     Ok(ctx.redirect_notice(&back, &msg))
 }
 
+#[derive(Deserialize)]
+pub struct FeaturedForm {
+    /// Ids with commas between, "none" for uncategorized. Empty goes back to the biggest.
+    categories: Option<String>,
+}
+
+/// POST /spending/featured: which categories Overview shows.
+pub async fn set_featured(State(st): State<AppState>, ctx: Ctx, Form(f): Form<FeaturedForm>) -> Res {
+    let mut conn = st.db.acquire().await?;
+    let cats = Category::all(&mut conn).await?;
+    let mut ids: Vec<i64> = vec![];
+    for part in f.categories.unwrap_or_default().split(',').map(str::trim).filter(|p| !p.is_empty()) {
+        let id = if part == "none" { Some(0) } else { part.parse().ok().filter(|id| cats.iter().any(|c| c.id == *id && c.kind == "expense")) };
+        let Some(id) = id else { return Ok(ctx.redirect_alert("/", "Pick from your spending categories")) };
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    spending::set_featured(&mut conn, &ids).await?;
+    Ok(ctx.redirect_notice("/", "Saved"))
+}
+
 // ---- Income ---------------------------------------------------------------------
 
 #[derive(Deserialize)]

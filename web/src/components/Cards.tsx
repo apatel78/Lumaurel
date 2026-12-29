@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react"
 import { listed, nest, parentsOf } from "../categories"
+import { FeaturedPicker } from "./FilterMenu"
 import { CategoryMark } from "./CategoryMark"
 import type { Category, Overview } from "../api"
 import { SpendBar } from "./Bits"
@@ -90,7 +91,7 @@ export function NetWorthCard({ o }: { o: Overview }) {
   )
 }
 
-export function MonthCard({ o }: { o: Overview }) {
+export function MonthCard({ o, onFeatured }: { o: Overview; onFeatured: (ids: (number | null)[]) => void }) {
   const m = o.month
   const cats = byId(o.categories)
   const left = m.income_cents - m.spent_cents
@@ -98,8 +99,11 @@ export function MonthCard({ o }: { o: Overview }) {
   const isOver = (c: (typeof m.by_category)[number]) => c.limit_cents != null && c.spent_cents > c.limit_cents
   // One under another is in that one's total already, so it's listed only for its own limit.
   const top = new Set(nest(m.by_category, o.categories).map((n) => n.row))
-  // The ones over their limit first, then the biggest.
-  const rows = m.by_category.filter((c) => top.has(c) || c.limit_cents != null).sort((a, b) => Number(isOver(b)) - Number(isOver(a)) || b.spent_cents - a.spent_cents).slice(0, 6)
+  const picked = o.featured ?? []
+  const spent = (id: number | null) => m.by_category.find((c) => c.category_id === id) ?? { category_id: id, spent_cents: 0, count: 0, limit_cents: m.limits?.[String(id)] ?? null }
+  // Yours, or the biggest. The ones over their limit first, then by amount.
+  const rows = (picked.length ? picked.map(spent) : m.by_category.filter((c) => top.has(c) || c.limit_cents != null)).sort((a, b) => Number(isOver(b)) - Number(isOver(a)) || b.spent_cents - a.spent_cents).slice(0, picked.length || 6)
+  const key = (id: number | null) => (id == null ? "none" : String(id))
   const max = Math.max(1, ...rows.map((c) => Math.max(c.spent_cents, c.limit_cents ?? 0)))
   const monthParam = m.start.slice(0, 7)
   return (
@@ -126,7 +130,15 @@ export function MonthCard({ o }: { o: Overview }) {
         </a>
       )}
       <div className="meter-list">
-        <div className="section-label">Top categories</div>
+        <div className="featured-head">
+          <div className="section-label">Featured categories</div>
+          <FeaturedPicker
+            cats={o.categories.filter((c) => c.kind === "expense" && !c.archived)}
+            picked={picked.map(key)}
+            shown={rows.map((c) => key(c.category_id))}
+            onChange={(ids) => onFeatured(ids.map((id) => (id === "none" ? null : Number(id))))}
+          />
+        </div>
         {rows.length === 0 && <div className="muted" style={{ fontSize: 13 }}>{m.current ? "Nothing spent yet this month" : "Nothing spent"}</div>}
         {rows.map((c) => {
           const cat = c.category_id != null ? cats.get(c.category_id) : undefined
