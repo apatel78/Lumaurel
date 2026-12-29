@@ -1,7 +1,8 @@
 import { ReviewByMerchant } from "./ReviewByMerchant"
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import { CategoryMark } from "./CategoryMark"
-import { listed, optionLabel, parentsOf, pickerOrder } from "../categories"
+import { listed, parentsOf } from "../categories"
+import { CategorySelect } from "./CategorySelect"
 import { api, type Account, type Category, type Msg, type Trip, type Txn, type TxnPage } from "../api"
 import { money, signed, txnDate } from "../format"
 import { AddTransaction } from "./AddTransaction"
@@ -47,27 +48,6 @@ export function CategoryPill({ t, cats }: { t: Txn; cats: Category[] }) {
         </span>
       )}
     </>
-  )
-}
-
-export function CategorySelect({ cats, value, onChange, label, placeholder = "Choose category" }: { cats: Category[]; value: number | null | ""; onChange: (id: number) => void; label: string; placeholder?: string }) {
-  return (
-    <select className="select" aria-label={label} value={value ?? ""} onChange={(e) => e.target.value && onChange(Number(e.target.value))}>
-      <option value="" disabled>
-        {placeholder}
-      </option>
-      {(["expense", "income", "transfer"] as const).map((kind) => (
-        <optgroup key={kind} label={kind === "expense" ? "Spending" : kind === "income" ? "Income" : "Other"}>
-          {pickerOrder(cats)
-            .filter((c) => c.kind === kind && (!c.archived || c.id === value))
-            .map((c) => (
-              <option key={c.id} value={c.id}>
-                {optionLabel(c, cats)}
-              </option>
-            ))}
-        </optgroup>
-      ))}
-    </select>
   )
 }
 
@@ -148,10 +128,9 @@ export function Transactions({ accounts, categories, uncategorized, query, onCle
   const [hidden, setHidden] = useState(initial.hidden)
   const typed = show === "all" || show === "pending"
   const [adding, setAdding] = useState(false)
-  const narrowed = !!(query.trim() || account.length || when.key || amount.keys.length)
   // To review, on the full page: a merchant at a time, or one by one.
   const [mode, setMode] = useState<Mode>(initial.mode)
-  const merchants = !!full && show === "review" && mode !== "one" && !narrowed
+  const merchants = !!full && show === "review" && mode !== "one"
   // Buys and sells would bury your spending, so they stay under Trades unless you're looking for them.
   // A closed account isn't in the list; everything in it shows.
   const investing = account.some((id) => {
@@ -352,7 +331,7 @@ export function Transactions({ accounts, categories, uncategorized, query, onCle
         <div className={menus ? "tx-filters shown" : "tx-filters"}>
           {selected.size > 0 ? (
             <>
-              <CategorySelect cats={categories} value="" label="Set category for selected" placeholder="Set category…" onChange={(c) => run(api.bulkCategory(ids, c))} />
+              <CategorySelect cats={categories} value="" label="Set category for selected" placeholder="Set category…" onChange={(c) => c != null && run(api.bulkCategory(ids, c))} />
               {show === "review" && (
                 <button className="btn-outline" title="Leave without a category and stop asking" onClick={() => run(api.ignoreReview(ids, false))}>
                   Ignore
@@ -420,7 +399,7 @@ export function Transactions({ accounts, categories, uncategorized, query, onCle
         </div>
         )}
       </div>
-      {full && show === "review" && !narrowed && (
+      {full && show === "review" && (
         <div className="review-mode">
           <div className="seg" role="group" aria-label="Review">
             <button aria-pressed={mode === "merchant"} onClick={() => setMode("merchant")}>
@@ -435,6 +414,11 @@ export function Transactions({ accounts, categories, uncategorized, query, onCle
           </div>
           {mode === "merchant" && <span className="muted">Pick a category and Save, or Ignore to leave it uncategorized. Open one to leave some out</span>}
           {mode === "ignored" && <span className="muted">Left uncategorized. They still count in your spending</span>}
+          {merchants && filtered && (
+            <button className="link-btn small" onClick={clear}>
+              Clear filters
+            </button>
+          )}
         </div>
       )}
       {full && !merchants && !!meta?.count && (counts || meta.elsewhere || filtered) && (
@@ -455,6 +439,8 @@ export function Transactions({ accounts, categories, uncategorized, query, onCle
       {shut ? null : merchants ? (
         <ReviewByMerchant
           key={mode}
+          filters={params}
+          filtered={filtered}
           cats={categories}
           onIgnore={(picked, always) => run(api.ignoreReview(picked, always))}
           onNewOnes={(payee, on) => run(api.ignoreNewOnes(payee, on))}

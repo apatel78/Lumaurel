@@ -13,7 +13,7 @@ use uuid::Uuid;
 use super::api_v1::txn_json;
 use super::core::*;
 use crate::ledger::{edits, search};
-use crate::models::{settings, Category, TxnRow, TXN_ROW_SELECT};
+use crate::models::{settings, Category, TxnRow};
 use crate::recurring::{self, Item};
 use crate::state::AppState;
 use crate::util::pluralize;
@@ -128,18 +128,12 @@ pub async fn restore(State(st): State<AppState>, Form(p): Form<Vec<(String, Stri
     Ok(Json(json!({ "ok": true, "message": "Back under To review" })).into_response())
 }
 
-#[derive(serde::Deserialize)]
-pub struct Which {
-    ignored: Option<String>,
-}
-
 /// GET /api/v1/review: what "To review" lists, grouped by merchant, the ones with most to review first.
-/// With ignored=1, the ones you ignored instead.
-pub async fn groups(State(st): State<AppState>, Query(q): Query<Which>) -> Res {
-    let not = if q.ignored.as_deref() == Some("1") { "" } else { "NOT" };
+/// With ignored=1, the ones you ignored instead. Takes the Transactions list's filters.
+pub async fn groups(State(st): State<AppState>, Query(q): Query<search::Params>) -> Res {
+    let wanted = search::Search::new(&search::Params { id: None, category: Some("review".into()), ..q });
     let mut conn = st.db.acquire().await?;
-    let rows: Vec<TxnRow> =
-        sqlx::query_as(&format!("{TXN_ROW_SELECT} WHERE NOT a.hidden {} AND {not} {} ORDER BY t.posted_date DESC, t.id", search::UNCATEGORIZED, search::IGNORED)).fetch_all(&mut *conn).await?;
+    let rows: Vec<TxnRow> = wanted.all(&mut conn).await?;
     let usable: HashMap<i64, String> = Category::all(&mut conn).await?.into_iter().filter(|c| !c.archived).map(|c| (c.id, c.name)).collect();
     let items: Vec<Item> = recurring::items(&mut conn)
         .await?

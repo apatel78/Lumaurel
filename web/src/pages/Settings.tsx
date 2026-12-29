@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from "react"
 import { useLoad } from "../components/load"
+import { RowMenu } from "../components/Popover"
 import { AppearancePicker, CategoryMark } from "../components/CategoryMark"
-import { alsoIn, childrenOf, optionLabel, possibleChildren, possibleParents, reorder } from "../categories"
+import { alsoIn, childrenOf, listed, parentsOf, possibleChildren, possibleParents, reorder } from "../categories"
+import { CategorySelect } from "../components/CategorySelect"
 import { Check, FilterMenu } from "../components/FilterMenu"
 import { api, tabCache, type CategoryFull, type SettingsInfo } from "../api"
 import { PageHead } from "../components/Bits"
@@ -25,7 +27,7 @@ export function SettingsPage({ version }: PageProps) {
   if (!d) return waiting
   const items: [string, string, string][] = [
     ["#/settings/general", "General", "Display and other app-wide options"],
-    ["#/settings/categories", "Categories", "Categorize spending and income"],
+    ["#/settings/categories", "Categories", "Add, rename and reorder categories"],
     ["#/rules", "Autocategorize", "Categorize transactions when they appear"],
     ["/settings/connections", "Connections", "Manage financial institutions"],
     ["/settings/import", "Import Data", "Add CSV files from other institutions, or restore a backup"],
@@ -137,39 +139,69 @@ const KINDS = [
   ["income", "Income"],
 ] as const
 
-/** One kind's categories, each with the ones under it, in an order you can drag. Saved when you let go. */
-function CategoryList({ cats, run }: { cats: CategoryFull[]; run: PageProps["run"] }) {
+/** Long enough for a few quick presses of an arrow key to be saved as one move. */
+const ORDER_MS = 400
+
+/** The categories of one kind in use, each with the ones under it, in an order you can drag. Saved when you let go. `all`: the archived ones too. */
+function CategoryList({ cats, all, run }: { cats: CategoryFull[]; all: CategoryFull[]; run: PageProps["run"] }) {
   const [order, setOrder] = useState(() => cats.map((c) => c.id))
-  // The order last sent or received, so only real changes are saved.
-  const stored = useRef(order.join())
   const saved = cats.map((c) => c.id).join()
+  // The order still to be saved, if any; one save at a time, and until it's done nothing that loads replaces what you see.
+  const next = useRef<number[] | null>(null)
+  const saving = useRef(false)
+  const timer = useRef(0)
+  const latest = useRef({ saved, run })
+  latest.current = { saved, run }
+  const show = (ids: string) => setOrder(ids ? ids.split(",").map(Number) : [])
   useEffect(() => {
-    stored.current = saved
-    setOrder(saved ? saved.split(",").map(Number) : [])
+    if (!next.current && !saving.current) show(saved)
   }, [saved])
-  const byId = new Map(cats.map((c) => [c.id, c]))
-  const sorted = order.flatMap((id) => byId.get(id) ?? [])
-  // Only the ones dragged among trade places; the rest stay put.
-  const place = (next: CategoryFull[]) => {
-    const ids = reorder(order, next.map((c) => c.id))
-    setOrder(ids)
-    if (ids.join() !== stored.current) {
-      stored.current = ids.join()
-      run(api.arrangeCategories(ids))
+  const flush = useRef(async () => {
+    clearTimeout(timer.current)
+    if (saving.current) return
+    saving.current = true
+    let ok = true
+    while (next.current) {
+      const ids = next.current
+      next.current = null
+      if (ids.join() !== latest.current.saved) ok = await latest.current.run(api.arrangeCategories(ids))
     }
+    saving.current = false
+    if (!ok) show(latest.current.saved)
+  })
+  // Leaving the page saves it right away.
+  useEffect(() => {
+    const save = flush.current
+    window.addEventListener("pagehide", save)
+    return () => {
+      window.removeEventListener("pagehide", save)
+      save()
+    }
+  }, [])
+  const byId = new Map(cats.map((c) => [c.id, c]))
+  const sorted = [...order.flatMap((id) => byId.get(id) ?? []), ...cats.filter((c) => !order.includes(c.id))]
+  // One whose parents are all archived stands on its own here.
+  const top = sorted.filter((c) => !c.parent_ids?.some((p) => byId.has(p)))
+  // Only the ones dragged among trade places; the rest stay put.
+  const place = (rows: CategoryFull[]) => {
+    const ids = reorder(sorted.map((c) => c.id), rows.map((c) => c.id))
+    setOrder(ids)
+    next.current = ids
+    clearTimeout(timer.current)
+    timer.current = window.setTimeout(flush.current, ORDER_MS)
   }
   return (
-    <SortableList items={sorted.filter((c) => !c.parent_ids?.length)} label={(c) => c.name} onOrder={place}>
+    <SortableList items={top} label={(c) => c.name} onOrder={place}>
       {(c, grip) => {
         const under = childrenOf(c.id, sorted) as CategoryFull[]
         return (
           <li key={c.id} className="cat-group">
-            <CategoryRow c={c} cats={sorted} run={run} grip={grip} />
+            <CategoryRow c={c} cats={all} run={run} grip={grip} />
             {under.length > 0 && (
               <SortableList items={under} label={(x) => `${x.name} in ${c.name}`} onOrder={place}>
                 {(x, g) => (
                   <li key={x.id}>
-                    <CategoryRow c={x} parent={c} cats={sorted} run={run} grip={g} />
+                    <CategoryRow c={x} parent={c} cats={all} run={run} grip={g} />
                   </li>
                 )}
               </SortableList>
@@ -248,24 +280,19 @@ function AddUnder({ c, cats, run, onDone }: { c: CategoryFull; cats: CategoryFul
       <input className="input" autoFocus maxLength={40} placeholder={`New subcategory of ${c.name}`} aria-label={`New subcategory of ${c.name}`} value={name} onChange={(e) => setName(e.target.value)} />
       <button className="btn-accent">Add</button>
       {rest.length > 0 && (
-        <select
-          className="select"
-          aria-label={`Put an existing category under ${c.name}`}
-          value=""
-          onChange={(e) => {
-            const x = rest.find((r) => r.id === Number(e.target.value))
+        <CategorySelect
+          noNew
+          cats={cats}
+          kinds={[c.kind]}
+          without={cats.filter((x) => !rest.includes(x)).map((x) => x.id)}
+          value={null}
+          label={`Put an existing category under ${c.name}`}
+          placeholder="Or pick an existing one"
+          onChange={(id) => {
+            const x = rest.find((r) => r.id === id)
             if (x) run(moveTo(x, [...(x.parent_ids ?? []), c.id]))
           }}
-        >
-          <option value="" disabled>
-            Or pick an existing one
-          </option>
-          {rest.map((x) => (
-            <option key={x.id} value={x.id}>
-              {optionLabel(x, cats)}
-            </option>
-          ))}
-        </select>
+        />
       )}
       <button type="button" className="btn-ghost" onClick={onDone}>
         Done
@@ -277,14 +304,19 @@ function AddUnder({ c, cats, run, onDone }: { c: CategoryFull; cats: CategoryFul
 /** Only what it's under changes. */
 const moveTo = (c: CategoryFull, parents: number[]) => api.updateCategory(c.id, { name: c.name, color: c.color, icon: c.icon ?? "", parents: parents.join(",") })
 
-function CategoryRow({ c, parent, cats, run, grip }: { c: CategoryFull; /** The one it's listed under. */ parent?: CategoryFull; cats: CategoryFull[]; run: PageProps["run"]; grip: Handle }) {
+function CategoryRow({ c, parent, cats, run, grip }: { c: CategoryFull; /** The one it's listed under. */ parent?: CategoryFull; cats: CategoryFull[]; run: PageProps["run"]; grip?: Handle }) {
   const [open, setOpen] = useState<"edit" | "add" | null>(null)
   const row = useRef<HTMLDivElement>(null)
   // Closing a form puts the focus back on the button that opened it.
   const close = () => {
     const was = open
     setOpen(null)
-    setTimeout(() => row.current?.querySelector<HTMLElement>(`[data-opens="${was}"]`)?.focus())
+    setTimeout(() => {
+      const button = row.current?.querySelector<HTMLElement>(`[data-opens="${was}"]`)
+      button?.focus()
+      // On a phone it's in the row's menu.
+      if (document.activeElement !== button) row.current?.querySelector<HTMLElement>(".row-menu")?.focus()
+    })
   }
   const under = childrenOf(c.id, cats)
   if (open === "edit")
@@ -293,6 +325,14 @@ function CategoryRow({ c, parent, cats, run, grip }: { c: CategoryFull; /** The 
         <EditCategory c={c} cats={cats} run={run} onDone={close} />
       </div>
     )
+  const add = () => (open ? close() : setOpen("add"))
+  const canAdd = !parent && !c.parent_ids?.length && !c.archived
+  const takeOut = () => run(moveTo(c, (c.parent_ids ?? []).filter((p) => p !== parent?.id)))
+  const archive = () => run(api.archiveCategory(c.id, !c.archived))
+  const remove = async () => {
+    const used = c.txn_count ? ` Its ${c.txn_count.toLocaleString()} transaction${c.txn_count === 1 ? "" : "s"} will be re-filed by your rules, or left uncategorized.` : ""
+    if (await confirmDialog(`Delete ${c.name} for good?${used} Its rules and limits are deleted too${under.length ? ". Its subcategories stay" : ""}`, { confirm: "Delete" })) run(api.deleteCategory(c.id))
+  }
   // The row opens the category's page, archived or not; its buttons do their own thing.
   const href = `#/${c.kind === "income" ? "income" : "spending"}/${c.id}?from=categories`
   return (
@@ -305,7 +345,7 @@ function CategoryRow({ c, parent, cats, run, grip }: { c: CategoryFull; /** The 
           if (!(e.target as Element).closest("a, button")) location.hash = href
         }}
       >
-        <Grip {...grip} />
+        {grip && <Grip {...grip} />}
         <CategoryMark c={c} />
         <div className="grow">
           <a className="t" href={href}>
@@ -315,12 +355,12 @@ function CategoryRow({ c, parent, cats, run, grip }: { c: CategoryFull; /** The 
             {c.txn_count.toLocaleString()} transaction{c.txn_count === 1 ? "" : "s"}
             {c.rule_count > 0 && ` · ${c.rule_count} rule${c.rule_count === 1 ? "" : "s"}`}
             {parent && alsoIn(c, parent.id, cats)}
-            {c.archived && " · Archived"}
+            {!parent && parentsOf(c, cats).length > 0 && ` · In ${listed(parentsOf(c, cats).map((p) => p.name))}`}
           </div>
         </div>
-        <div className="btn-row">
-          {!parent && !c.archived && (
-            <button className="btn-ghost" data-opens="add" aria-expanded={open === "add"} aria-label={`Add a subcategory to ${c.name}`} title={`Add a subcategory to ${c.name}`} onClick={() => (open ? close() : setOpen("add"))}>
+        <div className="btn-row wide-only">
+          {canAdd && (
+            <button className="btn-ghost" data-opens="add" aria-expanded={open === "add"} aria-label={`Add a subcategory to ${c.name}`} title={`Add a subcategory to ${c.name}`} onClick={add}>
               + Sub
             </button>
           )}
@@ -328,24 +368,30 @@ function CategoryRow({ c, parent, cats, run, grip }: { c: CategoryFull; /** The 
             Edit
           </button>
           {parent && (
-            <button className="btn-ghost" aria-label={`Take ${c.name} out of ${parent.name}`} title={`Take out of ${parent.name}`} onClick={() => run(moveTo(c, (c.parent_ids ?? []).filter((p) => p !== parent.id)))}>
+            <button className="btn-ghost" aria-label={`Take ${c.name} out of ${parent.name}`} title={`Take out of ${parent.name}`} onClick={takeOut}>
               Take out
             </button>
           )}
-          <button className="btn-outline" title={c.archived ? undefined : "Stops new transactions going here"} onClick={() => run(api.archiveCategory(c.id, !c.archived))}>
+          <button className="btn-outline" title={c.archived ? undefined : "Stops new transactions going here"} onClick={archive}>
             {c.archived ? "Restore" : "Archive"}
           </button>
           {c.archived && (
-            <button
-              className="btn-ghost bad"
-              onClick={async () => {
-                const used = c.txn_count ? ` Its ${c.txn_count.toLocaleString()} transaction${c.txn_count === 1 ? "" : "s"} will be re-filed by your rules, or left uncategorized.` : ""
-                if (await confirmDialog(`Delete ${c.name} for good?${used} Its rules and limits are deleted too${under.length ? ". Its subcategories stay" : ""}`, { confirm: "Delete" })) run(api.deleteCategory(c.id))
-              }}
-            >
+            <button className="btn-ghost bad" onClick={remove}>
               Delete
             </button>
           )}
+        </div>
+        <div className="small-only">
+          <RowMenu
+            label={`Options for ${c.name}`}
+            items={[
+              { label: "Edit", onPick: () => setOpen("edit") },
+              ...(canAdd ? [{ label: "Add a subcategory", onPick: () => setOpen("add") }] : []),
+              ...(parent ? [{ label: `Take out of ${parent.name}`, onPick: takeOut }] : []),
+              { label: c.archived ? "Restore" : "Archive", onPick: archive },
+              ...(c.archived ? [{ label: "Delete", bad: true, onPick: remove }] : []),
+            ]}
+          />
         </div>
       </div>
       {open === "add" && <AddUnder c={c} cats={cats} run={run} onDone={close} />}
@@ -393,9 +439,21 @@ export function CategoriesPage({ version, run }: PageProps) {
           return (
             <Card key={k} title={l} head={<div className="kind-head"><span className="count" aria-label={`${list.length - archived} in use`}>
                   {list.length - archived}
-                </span>
-                {archived > 0 && <span className="muted">{archived} archived</span>}</div>}>
-              <CategoryList cats={list} run={run} />
+                </span></div>}>
+              {list.length === archived && <div className="muted" style={{ fontSize: 13 }}>No {l.toLowerCase()} categories</div>}
+              <CategoryList cats={list.filter((c) => !c.archived)} all={list} run={run} />
+              {archived > 0 && (
+                <div>
+                  <div className="section-label">Archived</div>
+                  <ul className="rec-list">
+                    {list.filter((c) => c.archived).map((c) => (
+                      <li key={c.id}>
+                        <CategoryRow c={c} cats={list} run={run} />
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
             </Card>
           )
         })}

@@ -10,6 +10,7 @@ use axum::response::IntoResponse;
 use crate::web::core::*;
 use crate::categorize::{classifier, engine};
 use crate::ledger::edits;
+use crate::web::transactions::undoable_reply;
 use crate::state::AppState;
 use crate::util::pluralize;
 use crate::money;
@@ -180,13 +181,22 @@ pub async fn update_rule(State(st): State<AppState>, ctx: Ctx, Path(id): Path<i6
     save_rule(&st, &ctx, Some(id), f).await
 }
 
-pub async fn delete_rule(State(st): State<AppState>, ctx: Ctx, Path(id): Path<i64>) -> Res {
+/// With preview=1, only says what would happen to its transactions.
+pub async fn delete_rule(State(st): State<AppState>, ctx: Ctx, Path(id): Path<i64>, Form(p): Form<Vec<(String, String)>>) -> Res {
     let mut tx = st.db.begin().await?;
+    let Some(was) = edits::rule_row(&mut tx, id).await? else { return Err(AppError::NotFound) };
+    edits::remember(&mut tx).await?;
     let released = classifier::rule(&mut tx, id).await?;
     sqlx::query("DELETE FROM category_rules WHERE id = $1").bind(id).execute(&mut *tx).await?;
-    let changed = classifier::classify_after_rule(&mut tx, released).await?.changed;
+    let changed = classifier::classify_after_rule(&mut tx, released).await?.changed_ids;
+    let said = edits::where_to(&mut tx, &changed).await?;
+    if first_value(&p, "preview").is_some() {
+        tx.rollback().await?;
+        return rules_reply(&ctx, said);
+    }
+    let undo = edits::keep_rule_change(&mut tx, was, true).await?;
     tx.commit().await?;
-    rules_reply(&ctx, format!("Rule deleted. {} recategorized", pluralize(changed as i64, "transaction")))
+    undoable_reply(&ctx, &format!("Rule deleted. {said}"), undo)
 }
 
 pub async fn rerun_rules(State(st): State<AppState>, ctx: Ctx) -> Res {

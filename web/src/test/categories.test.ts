@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 import type { Category } from "../api"
-import { alsoIn, hiddenText, isShown, partlyShown, show, nest, optionLabel, partlyPicked, pick, pickedText, pickerOrder, possibleChildren, possibleParents, reorder, sharedNote } from "../categories"
+import { alsoIn, hiddenText, isShown, partlyShown, show, nest, partlyPicked, pick, pickedText, pickerOrder, possibleChildren, possibleParents, reorder, sharedNote } from "../categories"
 
 const cat = (id: number, name: string, parent_ids: number[] = [], archived = false): Category => ({ id, name, parent_ids, archived, key: null, kind: "expense", color: "#338ced", icon: null })
 const cats = [cat(1, "Food"), cat(2, "Going out"), cat(3, "Dining", [1, 2]), cat(4, "Groceries", [1]), cat(5, "Pets"), cat(6, "Old", [], true), cat(7, "Toys", [6])]
@@ -49,8 +49,6 @@ describe("categories under others", () => {
     expect(nest(rows(1, 2, 3, 4, 5, null), cats).map((n) => [n.row.category_id, n.under.map((u) => u.category_id)])).toEqual([[1, [3, 4]], [2, [3]], [5, []], [null, []]]))
   it("lists one on its own when no parent is there", () => expect(nest(rows(3, 5), cats).map((n) => n.row.category_id)).toEqual([3, 5]))
   it("names its parents in a picker, but not archived ones", () => {
-    expect(optionLabel(cats[2], cats)).toBe("Dining (Food, Going out)")
-    expect(optionLabel(cats[6], cats)).toBe("Toys")
     expect(alsoIn(cats[2], 1, cats)).toBe(" · Also in Going out")
   })
   it("offers only top-level categories in use as parents", () => expect(possibleParents(cats[4], cats).map((c) => c.id)).toEqual([1, 2]))

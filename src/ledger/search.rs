@@ -33,6 +33,8 @@ pub struct Params {
     pub status: Option<String>,
     /// Ids and "none" (uncategorized), as many as you like ("3,12,none"; "3x" is 3 without the ones under it), or "review" (uncategorized, without the ones you ignored).
     pub category: Option<String>,
+    /// "1", with category "review": the ones you ignored instead.
+    pub ignored: Option<String>,
     pub kind: Option<String>,
     /// "hide" leaves out buys, sells and money moved inside investment accounts.
     pub trades: Option<String>,
@@ -60,6 +62,8 @@ pub struct Search {
     pub alone: Vec<i64>,
     pub uncategorized: bool,
     pub review: bool,
+    /// With `review`: the ones you ignored instead.
+    pub ignored: bool,
     pub kind: Option<String>,
     pub hide_trades: bool,
     pub hide: Vec<String>,
@@ -118,6 +122,7 @@ impl Search {
             status: p.status.clone().filter(|s| s == "pending" || s == "posted"),
             kind: p.kind.clone().filter(|k| KINDS.contains(&k.as_str())),
             review: category == "review",
+            ignored: p.ignored.as_deref() == Some("1"),
             uncategorized: category.split(',').any(|c| c == "none"),
             categories: category.split(',').filter_map(category_id).take(200).collect(),
             alone: category.split(',').filter_map(|c| c.strip_suffix('x')).filter_map(category_id).take(200).collect(),
@@ -193,13 +198,14 @@ impl Search {
             None => {}
         }
         if self.review {
-            b.push(UNCATEGORIZED).push(" AND NOT ").push(IGNORED);
+            b.push(UNCATEGORIZED).push(if self.ignored { " AND " } else { " AND NOT " }).push(IGNORED);
         } else if self.uncategorized || !self.categories.is_empty() {
             // In any of the chosen categories. A split's own category_id is what it had before splitting; its lines decide.
             b.push(" AND ((t.category_id = ANY(").push_bind(&self.categories);
             b.push(") AND NOT EXISTS (SELECT 1 FROM transaction_splits s WHERE s.transaction_id = t.id))");
             b.push(" OR EXISTS (SELECT 1 FROM transaction_splits s WHERE s.transaction_id = t.id AND s.category_id = ANY(").push_bind(&self.categories);
-            b.push(")) OR t.also_category_ids && ").push_bind(&self.categories);
+            b.push(")) OR (t.also_category_ids && ").push_bind(&self.categories);
+            b.push(" AND NOT EXISTS (SELECT 1 FROM transaction_splits s WHERE s.transaction_id = t.id))");
             if self.uncategorized {
                 b.push(" OR (true");
                 if self.counts.is_some() {
@@ -225,6 +231,14 @@ impl Search {
             .push_bind(format!("%{escaped}%"))
             .push(")");
         }
+    }
+
+    /// Every row, newest first.
+    pub async fn all(&self, db: &mut PgConnection) -> sqlx::Result<Vec<TxnRow>> {
+        let mut b = QueryBuilder::new(TXN_ROW_SELECT);
+        self.where_clause(&mut b);
+        b.push(" ORDER BY t.posted_date DESC, t.id");
+        b.build_query_as().fetch_all(db).await
     }
 
     /// One page of rows, plus whether there are more.

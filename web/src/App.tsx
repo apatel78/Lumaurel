@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react"
+import { CATEGORY_MADE } from "./components/CategorySelect"
 import { api, tabCache, type Msg, type Overview } from "./api"
 import { InvestmentsCard, Kpis, MonthCard, NetWorthCard, GetStarted, UpcomingCard } from "./components/Cards"
 import { Failed } from "./components/Bits"
@@ -170,6 +171,12 @@ export default function App() {
     },
     [refresh],
   )
+  // A menu made a category: every list of them needs it.
+  useEffect(() => {
+    const made = () => refresh()
+    window.addEventListener(CATEGORY_MADE, made)
+    return () => window.removeEventListener(CATEGORY_MADE, made)
+  }, [refresh])
   const hideToast = useCallback(() => setToast(null), [])
   const undo = useCallback(
     (back: NonNullable<Msg["undo"]>) => {

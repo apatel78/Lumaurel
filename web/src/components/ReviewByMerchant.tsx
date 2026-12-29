@@ -3,7 +3,7 @@ import { useLoad } from "./load"
 import { api, type Category, type ReviewGroup } from "../api"
 import { dateRange, signed, txnDate } from "../format"
 import { AlsoPicker, fitting } from "./AlsoPicker"
-import { CategorySelect } from "./Transactions"
+import { CategorySelect } from "./CategorySelect"
 
 interface Actions {
   onSave: (ids: string[], category: number, always: boolean, also: number[]) => Promise<boolean>
@@ -58,13 +58,13 @@ function Group({ g, cats, onSave, onIgnore, onRestore, onNewOnes }: { g: ReviewG
                 <input type="checkbox" checked={!!g.new_ones_too} disabled={saving} onChange={(e) => busy(onNewOnes(g.payee, e.target.checked))} /> Also new ones
               </label>
             )}
-            <button type="button" className="btn-outline" disabled={saving} onClick={() => busy(onRestore(g.payee))}>
+            <button type="button" className="btn-outline" title="Asks about all of this merchant's again" disabled={saving} onClick={() => busy(onRestore(g.payee))}>
               Stop ignoring
             </button>
           </div>
         ) : (
         <div className="review-pick">
-          <CategorySelect cats={cats} value={cat} label={`Category for ${g.name}`} onChange={(c) => (setCat(c), setAlso(fitting(also, c, cats)))} />
+          <CategorySelect cats={cats} value={cat} label={`Category for ${g.name}`} none="No category" onChange={(c) => (setCat(c), setAlso(c == null ? [] : fitting(also, c, cats)))} />
           {g.payee && (
             <label className="check" title={all ? "Save makes an Autocategorize rule for this merchant; Ignore stops asking about it" : "This covers the whole merchant, so none can be left out"}>
               <input type="checkbox" checked={always && all} disabled={!all} onChange={(e) => setAlways(e.target.checked)} /> Also new ones
@@ -115,12 +115,15 @@ function Group({ g, cats, onSave, onIgnore, onRestore, onNewOnes }: { g: ReviewG
   )
 }
 
-export function ReviewByMerchant({ cats, version, ...actions }: { cats: Category[]; version: string } & Actions) {
+const NONE = {}
+
+/** `filters`: the ones on the Transactions list, which apply here too. */
+export function ReviewByMerchant({ cats, version, filters = NONE, filtered = false, ...actions }: { cats: Category[]; version: string; filters?: Record<string, string | undefined>; filtered?: boolean } & Actions) {
   const ignored = !!actions.onRestore
-  const { d, trouble } = useLoad(() => api.review(ignored), [version])
+  const { d, trouble } = useLoad(() => api.review(ignored, filters), [version, filters])
   if (!d) return trouble ?? <div className="empty">Loading…</div>
   const groups = d.groups
-  if (!groups.length) return <div className="empty">{ignored ? "Nothing ignored" : "Nothing to review"}</div>
+  if (!groups.length) return <div className="empty">{filtered ? "No transactions match" : ignored ? "Nothing ignored" : "Nothing to review"}</div>
   return (
     <>
     {trouble}

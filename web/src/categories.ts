@@ -1,17 +1,10 @@
 import type { Category } from "./api"
-import { categoryLabel } from "./components/CategoryMark"
 
 /** The categories it's under that you still use, in your order. */
 export const parentsOf = (c: Category, cats: Category[]) => cats.filter((p) => !p.archived && c.parent_ids?.includes(p.id))
 
 /** The categories under it. */
 export const childrenOf = (id: number, cats: Category[]) => cats.filter((c) => c.parent_ids?.includes(id))
-
-/** "🍽️ Dining (Food, Going out)": a category in a list to pick from, where each is listed once. */
-export function optionLabel(c: Category, cats: Category[]) {
-  const parents = parentsOf(c, cats)
-  return parents.length ? `${categoryLabel(c)} (${parents.map((p) => p.name).join(", ")})` : categoryLabel(c)
-}
 
 /** What a category can be put under: its kind, top level, and in use (or already its parent). Chosen ones first, then those with some already. */
 export function possibleParents<C extends Category>(c: { id?: number; kind: string; parent_ids?: number[] }, cats: C[]): C[] {

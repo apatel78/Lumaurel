@@ -117,16 +117,30 @@ export const PERIODS = ["1M", "3M", "YTD", "1Y", "ALL"]
 export function useReturnFocus() {
   // Read while first drawing, before the form's own field takes the focus.
   const [opener] = useState(() => document.activeElement as HTMLElement | null)
-  const [label] = useState(() => opener?.textContent?.trim())
+  // A button drawn again is known by its data-return, else its name, else its text: many rows can have a "Set a limit".
+  const nameOf = (e: Element | null) => e?.getAttribute("data-return") ?? e?.getAttribute("aria-label") ?? e?.textContent?.trim()
+  const [label] = useState(() => nameOf(opener))
   useEffect(
     () => () => {
       setTimeout(() => {
         if (!opener || opener === document.body || (document.activeElement && document.activeElement !== document.body)) return
-        const again = opener.isConnected ? opener : [...document.querySelectorAll<HTMLElement>(opener.tagName)].find((e) => e.textContent?.trim() === label)
+        const again = opener.isConnected ? opener : [...document.querySelectorAll<HTMLElement>(opener.tagName)].find((e) => nameOf(e) === label)
         again?.focus()
       })
     },
     [opener, label],
+  )
+}
+
+/** What was spent, on one scale with the bars around it. A limit is the gray track, so a full track is a used-up limit. */
+export function SpendBar({ spent, limit, max, color, pace, over = limit != null && spent > limit }: { spent: number; limit: number | null; max: number; color: string; /** Red. */ over?: boolean; /** How far through the month it is, 0 to 1. */ pace?: number | null }) {
+  const wide = (cents: number) => `${Math.min(100, Math.max(0, (cents / max) * 100))}%`
+  return (
+    <div className="spend-bar">
+      {limit != null && <div className="track" style={{ width: wide(limit) }} />}
+      {spent > 0 && <div style={{ width: wide(spent), minWidth: 4, background: over ? "var(--bad)" : color }} />}
+      {limit != null && pace != null && <span className="pace" style={{ left: wide(limit * pace) }} title="Where you'd be at an even pace" />}
+    </div>
   )
 }
 

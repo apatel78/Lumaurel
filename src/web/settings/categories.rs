@@ -1,11 +1,15 @@
 //! Category form endpoints the React app posts to.
 
 use axum::extract::{Path, State};
-use axum::Form;
+use axum::response::IntoResponse;
+use axum::{Form, Json};
 use serde::Deserialize;
+use serde_json::json;
+use uuid::Uuid;
 
 use crate::web::core::*;
 use crate::categorize::classifier;
+use crate::ledger::edits;
 use crate::models::Category;
 use crate::state::AppState;
 
@@ -102,11 +106,32 @@ fn category_icon(raw: Option<&str>) -> Result<Option<String>, &'static str> {
     let icon = raw.unwrap_or_default().trim();
     if icon.is_empty() {
         Ok(None)
-    } else if icon.chars().count() > 12 || icon.chars().any(char::is_whitespace) {
+    } else if icon.chars().count() > 12 || icon.chars().any(char::is_whitespace) || symbols(icon) > 1 {
         Err("An icon is a single emoji or symbol")
     } else {
         Ok(Some(icon.to_string()))
     }
+}
+
+/// How many symbols it shows as: 👩‍🍳, 🇫🇷 and 1️⃣ are several characters but one symbol.
+fn symbols(s: &str) -> usize {
+    let (mut n, mut joined, mut half_flag) = (0, false, false);
+    for c in s.chars() {
+        let flag = matches!(c, '\u{1F1E6}'..='\u{1F1FF}');
+        match c {
+            '\u{200D}' => {
+                joined = true;
+                continue;
+            }
+            // Styles, skin tones, keycaps, accents and the letters inside a region's flag.
+            '\u{FE00}'..='\u{FE0F}' | '\u{1F3FB}'..='\u{1F3FF}' | '\u{20E3}' | '\u{0300}'..='\u{036F}' | '\u{E0020}'..='\u{E007F}' => {}
+            _ if joined || (flag && half_flag) => {}
+            _ => n += 1,
+        }
+        half_flag = flag && !half_flag;
+        joined = false;
+    }
+    n
 }
 
 /// A "#rrggbb" color, the only form that reaches a style attribute.
@@ -169,6 +194,10 @@ pub async fn create_category(State(st): State<AppState>, ctx: Ctx, Form(f): Form
         return Ok(ctx.redirect_alert(to, &p));
     }
     tx.commit().await?;
+    if ctx.wants_json {
+        // The id: a category menu picks the one it just made.
+        return Ok(Json(json!({ "ok": true, "message": format!("Added {name}"), "id": id })).into_response());
+    }
     Ok(ctx.redirect_notice(to, &format!("Added {name}")))
 }
 
@@ -211,10 +240,14 @@ pub struct Order {
 
 /// Saves the order you dragged one kind's categories into; pickers and lists follow it.
 pub async fn arrange_categories(State(st): State<AppState>, ctx: Ctx, axum::Json(o): axum::Json<Order>) -> Res {
+    let mut tx = st.db.begin().await?;
+    // Always locked in the same order, so two saves at once take turns.
+    sqlx::query("SELECT 1 FROM categories WHERE id = ANY($1) ORDER BY id FOR UPDATE").bind(&o.ids).execute(&mut *tx).await?;
     sqlx::query("UPDATE categories c SET sort_order = o.n::int * 10 FROM unnest($1::bigint[]) WITH ORDINALITY AS o(id, n) WHERE c.id = o.id")
         .bind(&o.ids)
-        .execute(&st.db)
+        .execute(&mut *tx)
         .await?;
+    tx.commit().await?;
     // No message: the rows already show the new order.
     Ok(ctx.redirect_notice("/settings/categories", ""))
 }
@@ -259,14 +292,14 @@ pub async fn delete_category(State(st): State<AppState>, ctx: Ctx, Path(id): Pat
             &format!("{} is used in {} split transaction{}. Change those splits first", c.name, splits, if splits == 1 { "" } else { "s" }),
         ));
     }
-    let moved = sqlx::query("UPDATE transactions SET category_id = NULL, category_locked = false WHERE category_id = $1").bind(id).execute(&mut *tx).await?.rows_affected();
+    let moved: Vec<Uuid> = sqlx::query_scalar("UPDATE transactions SET category_id = NULL, category_locked = false WHERE category_id = $1 RETURNING id").bind(id).fetch_all(&mut *tx).await?;
     sqlx::query("UPDATE transactions SET also_category_ids = array_remove(also_category_ids, $1) WHERE $1 = ANY(also_category_ids)").bind(id).execute(&mut *tx).await?;
     sqlx::query("UPDATE category_rules SET also_category_ids = array_remove(also_category_ids, $1) WHERE $1 = ANY(also_category_ids)").bind(id).execute(&mut *tx).await?;
     let payers: Vec<String> = sqlx::query_scalar("SELECT name FROM income_sources WHERE category_id = $1 AND status = 'confirmed' ORDER BY name").bind(id).fetch_all(&mut *tx).await?;
     sqlx::query("DELETE FROM categories WHERE id = $1").bind(id).execute(&mut *tx).await?;
     classifier::classify_range(&mut tx, None, None).await?;
+    let note = if moved.is_empty() { String::new() } else { format!(". {}", edits::where_to(&mut tx, &moved).await?) };
     tx.commit().await?;
-    let note = if moved == 0 { String::new() } else { format!(". Its {} transaction{} were re-filed", moved, if moved == 1 { "" } else { "s" }) };
     // Payers that filed into it stay on the Income page, but need a category again.
     let payers = if payers.is_empty() { String::new() } else { format!(". Pick a new category for {} on the Income page", payers.join(", ")) };
     Ok(ctx.redirect_notice(to, &format!("Deleted {}{note}{payers}", c.name)))

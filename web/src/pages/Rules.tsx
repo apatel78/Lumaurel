@@ -3,7 +3,7 @@ import { useLoad } from "../components/load"
 import { CategoryMark } from "../components/CategoryMark"
 import { api, type Rule, type RuleChange, type RulesPage as Data } from "../api"
 import { cap, money, shortDate, signed, toInput } from "../format"
-import { CategorySelect } from "../components/Transactions"
+import { CategorySelect } from "../components/CategorySelect"
 import { AlsoNote, AlsoPicker, fitting } from "../components/AlsoPicker"
 import { BackLink, useReturnFocus } from "../components/Bits"
 import { confirmDialog } from "../confirm"
@@ -44,6 +44,9 @@ export function previewText(count: number, changes: RuleChange[]) {
   return [`Saving this rule changes ${count.toLocaleString()} transaction${count === 1 ? "" : "s"}`, ...rows].join("\n")
 }
 
+/** "2 transactions are now uncategorized", before it's done. */
+export const wouldBe = (said: string) => said.replace(/ (is|are) now /, " would be ").replace("recategorized", "would be recategorized").replace("transactions changed", "transactions would change")
+
 function RuleForm({ draft, data, o, submit, onSave, onCancel }: { draft: Draft; data: Data; o: PageProps["o"]; submit: string; onSave: (d: Draft) => Promise<boolean>; onCancel: () => void }) {
   useReturnFocus()
   const [d, setD] = useState(draft)
@@ -80,7 +83,7 @@ function RuleForm({ draft, data, o, submit, onSave, onCancel }: { draft: Draft; 
         </select>
         <input className="input" autoFocus aria-label="Text to match" required maxLength={200} placeholder="UBER" value={d.pattern} onChange={set("pattern")} style={{ width: 200 }} />
         <span>file it under</span>
-        <CategorySelect cats={o.categories} value={d.set_category_id ? Number(d.set_category_id) : ""} label="Category" onChange={pickMain} />
+        <CategorySelect cats={o.categories} value={d.set_category_id ? Number(d.set_category_id) : ""} label="Category" onChange={(c) => c != null && pickMain(c)} />
       </div>
       {main && <AlsoPicker main={main} also={d.also} categories={o.categories} onChange={(also) => setD({ ...d, also })} />}
       {main && <AlsoNote main={main} also={d.also} categories={o.categories} />}
@@ -168,6 +171,15 @@ export function RulesPage({ o, version, run, query, search }: PageProps & { quer
     if (prefill) history.replaceState(history.state, "", "#/rules")
     setEditing(null)
   }
+  // Say what happens to its transactions before it goes.
+  const remove = async (r: Rule) => {
+    try {
+      const { message } = await api.previewDeleteRule(r.id)
+      if (await confirmDialog(`Delete the rule for “${r.pattern}”?\n\n${wouldBe(message)}`, { confirm: "Delete" })) run(api.deleteRule(r.id))
+    } catch (e) {
+      run(Promise.reject(e))
+    }
+  }
   const label = (list: Data["fields"], k: string) => list.find((x) => x.key === k)?.label ?? k
   const q = query.trim().toUpperCase()
   const rules = q ? data.rules.filter((r) => r.pattern.toUpperCase().includes(q)) : data.rules
@@ -231,7 +243,7 @@ export function RulesPage({ o, version, run, query, search }: PageProps & { quer
                   <button className="btn-outline" onClick={() => setEditing(r.id)}>
                     Edit
                   </button>
-                  <button className="btn-ghost bad" onClick={async () => (await confirmDialog(`Delete the rule for “${r.pattern}”?`, { confirm: "Delete" })) && run(api.deleteRule(r.id))}>
+                  <button className="btn-ghost bad" onClick={() => remove(r)}>
                     Delete
                   </button>
                 </div>

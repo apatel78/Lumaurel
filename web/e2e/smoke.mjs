@@ -59,7 +59,11 @@ const toast = async (re) => {
 // The app asks in its own dialog before deleting.
 const confirm = (name = "Delete") => page.locator("dialog[open]").getByRole("button", { name, exact: true }).click()
 /** Picks the option with this name, whatever icon is in front of it. */
-const choose = async (select, name) => select.selectOption(await select.locator("option", { hasText: name }).first().getAttribute("value"))
+const choose = async (button, name) => {
+  await button.click()
+  await page.getByLabel("Find a category").fill(name)
+  await page.getByRole("option", { name }).first().click()
+}
 const noSideways = async () => {
   const [sw, cw] = await page.evaluate(() => [document.documentElement.scrollWidth, document.documentElement.clientWidth])
   assert.ok(sw <= cw + 1, `page scrolls sideways (${sw} > ${cw})`)
@@ -177,7 +181,7 @@ await step("transactions: split one across two categories, then remove the split
   await panel.getByLabel("Line 1 amount").fill("10")
   await status.filter({ hasText: /left to assign/ }).waitFor()
   await choose(panel.getByLabel("Line 2 category"), "Entertainment")
-  await panel.getByRole("button", { name: "Fill line 2 with the rest" }).click()
+  await panel.getByRole("button", { name: "Rest: put what's left in line 2" }).click()
   await status.filter({ hasText: "Adds up exactly" }).waitFor()
   await panel.getByRole("button", { name: "Save split" }).click()
   await toast(/Split into 2 categories/)
@@ -220,7 +224,7 @@ await step("transactions: a category change can be undone, and filters cleared",
   await page.locator(".tx-head h2", { hasText: "1 selected" }).waitFor()
   assert.equal((await row.boundingBox()).y, top, "picking a row doesn't move the list")
   await choose(page.getByLabel("Set category for selected"), "Travel")
-  await toast(/Updated 1 transaction/)
+  await toast(/Moved 1 transaction to Travel/)
   await row.filter({ hasText: "Travel" }).waitFor()
   await page.getByRole("button", { name: "Undo", exact: true }).click()
   await toast(/Put 1 transaction back/)

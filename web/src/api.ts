@@ -49,6 +49,8 @@ export interface Txn {
   /** The rule that files this merchant under this category, if there is one. */
   /** The merchant's rule, if it files exactly like this one: the same main category and the same others. */
   merchant_rule?: number | null
+  /** Where the merchant's rule files it, whatever this one's category is. */
+  merchant_rule_category?: number | null
   needs_review: boolean
   split_count: number
   /** The cleaned-up merchant name; "rename every one" applies to all of these. */
@@ -653,22 +655,25 @@ export const api = {
   // keepalive: leaving the page mid-sync doesn't cut the sync off.
   sync: () => post<{ status: string; message: string }>("/sync", [], true),
   /** always: also make a rule so future transactions from this payee get the category. */
-  setCategory: (id: string, categoryId: number, always = false) =>
-    undoable(post<Msg>(`/transactions/${id}/category`, pairs({ category_id: categoryId, always: always ? "1" : undefined })), api.bulkUndo),
+  setCategory: (id: string, categoryId: number | null, always = false) =>
+    undoable(post<Msg>(`/transactions/${id}/category`, pairs({ category_id: categoryId ?? "none", always: always ? "1" : undefined })), api.bulkUndo),
   /** The other categories it's filed under; replaces the ones it had. */
-  setAlso: (id: string, ids: number[]) => post<Msg>(`/transactions/${id}/also`, pairs({ ids: ids.map(String) })),
+  setAlso: (id: string, ids: number[]) => undoable(post<Msg>(`/transactions/${id}/also`, pairs({ ids: ids.map(String) })), api.bulkUndo),
   /** One category again: the one it had before it was split. */
-  removeSplit: (id: string) => post<Msg>(`/transactions/${id}/splits/remove`, []),
+  removeSplit: (id: string) => undoable(post<Msg>(`/transactions/${id}/splits/remove`, []), api.bulkUndo),
   /** Let rules decide again; also removes a split. */
   splits: (id: string) => get<Splits>(`/api/v1/transactions/${id}/splits`),
   /** Lines are positive dollars ("12.50"); they must add up to the transaction exactly. */
   saveSplits: (id: string, lines: { category_id: number; amount: string }[]) =>
-    post<Msg>(
-      `/transactions/${id}/splits`,
-      lines.flatMap((l, i): [string, string][] => [
-        [`lines[${i}][category_id]`, String(l.category_id)],
-        [`lines[${i}][amount]`, l.amount],
-      ]),
+    undoable(
+      post<Msg>(
+        `/transactions/${id}/splits`,
+        lines.flatMap((l, i): [string, string][] => [
+          [`lines[${i}][category_id]`, String(l.category_id)],
+          [`lines[${i}][amount]`, l.amount],
+        ]),
+      ),
+      api.bulkUndo,
     ),
   // keepalive: a note is also saved as its panel closes, maybe on the way to another page.
   setNote: (id: string, note: string) => post<Msg>(`/transactions/${id}/note`, pairs({ note }), true),
@@ -676,7 +681,9 @@ export const api = {
    *  also: the other categories they go under; left out, each keeps its own. */
   bulkCategory: (ids: string[], categoryId: number, always?: boolean, also?: number[]) =>
     undoable(post<Msg>("/transactions/bulk_category", pairs({ ids, category_id: categoryId, always: always ? "1" : undefined, also: also?.join(",") })), api.bulkUndo),
-  review: (ignored = false) => get<{ groups: ReviewGroup[] }>(`/api/v1/review${ignored ? "?ignored=1" : ""}`),
+  /** Takes the Transactions list's filters. */
+  review: (ignored = false, filters: Record<string, string | undefined> = {}) =>
+    get<{ groups: ReviewGroup[] }>(`/api/v1/review?${new URLSearchParams(Object.entries({ ...filters, ignored: ignored ? "1" : undefined }).filter((e): e is [string, string] => !!e[1]))}`),
   ignoreReview: (ids: string[], always: boolean) => undoable(post<Msg>("/api/v1/review/ignore", pairs({ ids, always: always ? "1" : undefined })), api.undoIgnore),
   undoIgnore: (id?: string): Promise<Msg> => post<Msg>("/api/v1/review/undo", pairs({ undo_id: id })),
   ignoreNewOnes: (payee: string, on: boolean) => post<Msg>("/api/v1/review/new_ones", [["payee", payee], ["on", on ? "1" : "0"]]),
@@ -704,8 +711,10 @@ export const api = {
 
   rules: () => get<RulesPage>("/api/v1/rules"),
   saveRule: (id: number | null, f: Form) => post<Msg>(id == null ? "/settings/rules" : `/settings/rules/${id}`, pairs(f)),
-  deleteRule: (id: number) => post<Msg>(`/settings/rules/${id}/delete`, []),
-  toggleRule: (id: number) => post<Msg>(`/api/v1/rules/${id}/toggle`, []),
+  deleteRule: (id: number) => undoable(post<Msg>(`/settings/rules/${id}/delete`, []), api.bulkUndo),
+  /** What deleting it would do to its transactions, in words. Nothing is deleted. */
+  previewDeleteRule: (id: number) => post<Msg>(`/settings/rules/${id}/delete`, [["preview", "1"]]),
+  toggleRule: (id: number) => undoable(post<Msg>(`/api/v1/rules/${id}/toggle`, []), api.bulkUndo),
   rerunRules: () => post<Msg>("/settings/rules/rerun", []),
 
   /** hide: categories to leave out, "3,12,none". */
@@ -757,7 +766,7 @@ export const api = {
   categories: () => get<{ categories: CategoryFull[] }>("/api/v1/categories"),
   /** One kind's category ids, in their new order. */
   arrangeCategories: (ids: number[]) => json<Done>("/settings/categories/arrange", { ids }),
-  createCategory: (f: { name: string; kind: string; color: string; icon: string; parents: string; children?: string }) => post<Done>("/settings/categories", pairs(f)),
+  createCategory: (f: { name: string; kind: string; color: string; icon: string; parents: string; children?: string }) => post<Done & { id: number }>("/settings/categories", pairs(f)),
   /** parents: ids with commas between ("": none). */
   updateCategory: (id: number, f: { name: string; color: string; icon: string; parents: string; children?: string }) => post<Done>(`/settings/categories/${id}`, pairs(f)),
   deleteCategory: (id: number) => post<Done>(`/settings/categories/${id}/delete`, []),

@@ -52,6 +52,7 @@ pub(super) struct TxnJson {
     category_id: Option<i64>,
     also_category_ids: Vec<i64>,
     merchant_rule: Option<i64>,
+    merchant_rule_category: Option<i64>,
     needs_review: bool,
     split_count: i64,
     /// The cleaned-up merchant (what "rename every one" applies to); empty when unknown.
@@ -81,6 +82,7 @@ pub(super) fn txn_json(t: &TxnRow) -> TxnJson {
         category_id: t.category_id,
         also_category_ids: t.also_category_ids.clone(),
         merchant_rule: t.merchant_rule,
+        merchant_rule_category: t.merchant_rule_category,
         needs_review: !t.ignored && t.category_id.is_none() && t.split_count == 0 && matches!(t.kind.as_str(), "expense" | "refund" | "income"),
         split_count: t.split_count,
         merchant: t.payee(),

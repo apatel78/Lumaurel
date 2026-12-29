@@ -2,6 +2,7 @@ import { useMemo, useState } from "react"
 import { listed, nest, parentsOf } from "../categories"
 import { CategoryMark } from "./CategoryMark"
 import type { Category, Overview } from "../api"
+import { SpendBar } from "./Bits"
 import { categoryColor, costBasis, money, parseDate, pct, percents, securityTypeLabel, shortDate, signed, typeColor, within } from "../format"
 import { AreaChart } from "./Charts"
 import { Card } from "./Fold"
@@ -94,11 +95,12 @@ export function MonthCard({ o }: { o: Overview }) {
   const cats = byId(o.categories)
   const left = m.income_cents - m.spent_cents
   const title = m.current ? `${m.label.split(" ")[0]} so far` : m.label
-  const withLimits = m.by_category.filter((c) => c.limit_cents != null)
-  // One under another is in that one's total already; it's listed for its own limit.
-  const top = nest(m.by_category, o.categories).map((n) => n.row)
-  const rows = (withLimits.length ? withLimits : top).slice(0, 6)
-  const max = Math.max(1, ...m.by_category.map((c) => c.spent_cents))
+  const isOver = (c: (typeof m.by_category)[number]) => c.limit_cents != null && c.spent_cents > c.limit_cents
+  // One under another is in that one's total already, so it's listed only for its own limit.
+  const top = new Set(nest(m.by_category, o.categories).map((n) => n.row))
+  // The ones over their limit first, then the biggest.
+  const rows = m.by_category.filter((c) => top.has(c) || c.limit_cents != null).sort((a, b) => Number(isOver(b)) - Number(isOver(a)) || b.spent_cents - a.spent_cents).slice(0, 6)
+  const max = Math.max(1, ...rows.map((c) => Math.max(c.spent_cents, c.limit_cents ?? 0)))
   const monthParam = m.start.slice(0, 7)
   return (
     <Card title={title} style={{ flex: "1 1 320px" }} head={<><a href={`#/spending?month=${monthParam}`} style={{ fontSize: 13 }}>
@@ -124,13 +126,12 @@ export function MonthCard({ o }: { o: Overview }) {
         </a>
       )}
       <div className="meter-list">
-        <div className="section-label">{withLimits.length ? "Soft limits" : "Top categories"}</div>
-        {rows.length === 0 && <div className="muted" style={{ fontSize: 13 }}>Nothing spent yet this month</div>}
+        <div className="section-label">Top categories</div>
+        {rows.length === 0 && <div className="muted" style={{ fontSize: 13 }}>{m.current ? "Nothing spent yet this month" : "Nothing spent"}</div>}
         {rows.map((c) => {
           const cat = c.category_id != null ? cats.get(c.category_id) : undefined
           const limit = c.limit_cents
-          const width = limit ? Math.min(100, (c.spent_cents / limit) * 100) : (c.spent_cents / max) * 100
-          const over = limit != null && c.spent_cents > limit
+          const over = isOver(c)
           const href = c.category_id != null ? `#/spending/${c.category_id}?month=${monthParam}` : `#/transactions?category=none&show=all&counts=spending&from=${m.start}&to=${m.as_of}`
           return (
             <a className="meter" key={c.category_id ?? "none"} href={href}>
@@ -138,17 +139,15 @@ export function MonthCard({ o }: { o: Overview }) {
                 <span>
                   <CategoryMark c={cat} fallback="var(--dash)" />
                   {cat?.name ?? "Uncategorized"}
-                  {limit != null && cat && parentsOf(cat, o.categories).length > 0 && <span className="muted"> in {listed(parentsOf(cat, o.categories).map((p) => p.name))}</span>}
+                  {!top.has(c) && cat && parentsOf(cat, o.categories).length > 0 && <span className="muted"> in {listed(parentsOf(cat, o.categories).map((p) => p.name))}</span>}
                 </span>
-                <span className="muted num">
+                <span className={over ? "num bad" : "muted num"}>
                   <b>{money(c.spent_cents)}</b>
                   {limit ? ` of ${money(limit)}` : ` · ${c.count} ${c.count === 1 ? "purchase" : "purchases"}`}
                   {over ? ` · ${money(c.spent_cents - limit!)} over` : ""}
                 </span>
               </div>
-              <div className="bar">
-                <div style={{ width: `${Math.max(width, 1.5)}%`, background: over ? "#e76624" : limit ? "var(--chart-line)" : cat ? categoryColor(cat) : "#5a5d66" }} />
-              </div>
+              <SpendBar spent={c.spent_cents} limit={limit} max={max} color={cat ? categoryColor(cat) : "#5a5d66"} />
             </a>
           )
         })}

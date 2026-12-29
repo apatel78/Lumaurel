@@ -6,7 +6,7 @@ import { txnDate, money, signed, looksLikeCardPayment } from "../format"
 import { SplitEditor } from "./SplitEditor"
 import { AlsoNote, AlsoPicker } from "./AlsoPicker"
 import { PANEL_CHANGE } from "./Toast"
-import { CategorySelect } from "./Transactions"
+import { CategorySelect } from "./CategorySelect"
 
 /**
  * The row whose panel is open. A change can take it out of the list you're on (filed, so no longer To review):
@@ -122,6 +122,8 @@ export function TxnPanel({ t, categories, trips, onClose, run }: Props) {
 
   const picked = categories.find((c) => c.id === t.category_id)
   const others = categories.filter((c) => t.also_category_ids?.includes(c.id)).map((c) => c.name)
+  // A rule files the merchant somewhere else than this one.
+  const elsewhere = t.merchant_rule == null ? categories.find((c) => c.id === t.merchant_rule_category) : undefined
   const changed = name.trim() !== t.title
   const renamed = t.display_name != null
   const aliased = t.alias != null
@@ -223,8 +225,9 @@ export function TxnPanel({ t, categories, trips, onClose, run }: Props) {
                 cats={categories}
                 value={t.category_id}
                 label="Category"
+                none="No category"
                 onChange={(c) => {
-                  const forGood = always && !!t.merchant
+                  const forGood = c != null && always && !!t.merchant
                   setAlways(false)
                   run(api.setCategory(t.id, c, forGood))
                 }}
@@ -235,7 +238,13 @@ export function TxnPanel({ t, categories, trips, onClose, run }: Props) {
                   <span>
                     <strong>Always use {picked ? [picked.name, ...others].join(" + ") : "this"}</strong>
                     <span className="muted">
-                      {t.merchant_rule != null ? `${merchant} is filed here by a rule` : `For every ${merchant}, past ones too`}
+                      {t.merchant_rule != null
+                        ? `${merchant} is filed here by a rule`
+                        : elsewhere && elsewhere.id === t.category_id
+                          ? `A rule files ${merchant} under different other categories. Turn on to change it`
+                        : elsewhere
+                          ? `A rule files ${merchant} under ${elsewhere.name}. Turn on to change it`
+                          : `For every ${merchant}, past ones too`}
                     </span>
                   </span>
                   <span className="switch">

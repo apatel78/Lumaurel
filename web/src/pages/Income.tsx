@@ -2,8 +2,9 @@ import { useState } from "react"
 import { useLoad } from "../components/load"
 import { api, type IncomePage as Data, type IncomeSource } from "../api"
 import { money, growth, shortDate, monthTitle, signed, txnDate, within } from "../format"
-import { nest, optionLabel, pickerOrder } from "../categories"
+import { nest } from "../categories"
 import { CategoryRows } from "../components/CategoryRows"
+import { CategorySelect } from "../components/CategorySelect"
 import { MonthBars, MonthSwitch, PageHead, Stat, useReturnFocus } from "../components/Bits"
 import { useHashMonth } from "./Spending"
 import { Card, FoldCard } from "../components/Fold"
@@ -37,13 +38,7 @@ function Source({ s, o, run }: { s: IncomeSource; o: PageProps["o"]; run: PagePr
       </div>
       {s.status === "suggested" || lost ? (
         <div className="btn-row">
-          <select className="select" aria-label={`Category for ${s.name}`} value={cat ?? ""} onChange={(e) => setCat(Number(e.target.value))}>
-            {pickerOrder(incomeCats).map((c) => (
-              <option key={c.id} value={c.id}>
-                {optionLabel(c, o.categories)}
-              </option>
-            ))}
-          </select>
+          <CategorySelect cats={o.categories} kinds={["income"]} value={cat} label={`Category for ${s.name}`} onChange={setCat} />
           <button className="btn-accent" onClick={() => run(api.confirmIncome(s.id, cat))}>
             {lost ? "Save" : "Confirm"}
           </button>
@@ -103,13 +98,7 @@ function PayerForm({ payers, o, run, onDone }: { payers: Data["payers"]; o: Page
       </label>
       <label>
         Category
-        <select className="select" value={cat ?? ""} onChange={(e) => setCat(Number(e.target.value))}>
-          {pickerOrder(cats).map((c) => (
-            <option key={c.id} value={c.id}>
-              {optionLabel(c, o.categories)}
-            </option>
-          ))}
-        </select>
+        <CategorySelect cats={o.categories} kinds={["income"]} value={cat} label="Category" onChange={setCat} />
       </label>
       <div className="btn-row wide">
         <button className="btn-accent">Add payer</button>

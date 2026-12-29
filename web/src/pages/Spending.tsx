@@ -3,7 +3,7 @@ import { useLoad } from "../components/load"
 import { CategoryMark, categoryLabel } from "../components/CategoryMark"
 import { api, type Category, type SpendingCategoryPage, type SpendingPage as Data, type Txn } from "../api"
 import { addMonths, categoryColor, money, growth, monthTitle, signed, toInput, txnDate } from "../format"
-import { MonthBars, MonthSwitch, PageHead, Stat, useReturnFocus } from "../components/Bits"
+import { MonthBars, MonthSwitch, PageHead, SpendBar, Stat, useReturnFocus } from "../components/Bits"
 import { CategoryRows, NestedRows, OwnRow } from "../components/CategoryRows"
 import { TxnTable } from "../components/TxnTable"
 import { alsoIn, childrenOf, hiddenText, listed, nest, parentsOf } from "../categories"
@@ -125,18 +125,13 @@ export function SpendingPage({ o, version, run }: PageProps) {
           </span>
           <span className={`num amt ${over ? "bad" : ""}`}>{r.spent_cents < 0 ? signed(r.spent_cents) : money(r.spent_cents)}</span>
         </a>
-        {/* Every bar is in dollars on one scale, so they can be compared; a mark shows where the limit is. */}
-        <div className="bar wide-bar">
-          <div style={{ width: `${Math.min(100, Math.max(0, (r.spent_cents / max) * 100))}%`, background: over ? "var(--bad)" : categoryColor(c) }} />
-          {r.limit_cents != null && pace != null && <span className="pace" style={{ left: `${((pace * r.limit_cents) / max) * 100}%` }} title="Where you'd be at an even pace" />}
-          {r.limit_cents != null && <span className="limit-mark" style={{ left: `${(r.limit_cents / max) * 100}%` }} title={`Limit: ${money(r.limit_cents)}`} />}
-        </div>
+        <SpendBar spent={r.spent_cents} limit={r.limit_cents} max={max} color={categoryColor(c)} pace={pace} over={over} />
         {more}
         {c &&
           (editing === key ? (
             <LimitEditor category={c} month={d.month.key} limit={r.limit_cents} run={run} onDone={() => setEditing(null)} />
           ) : (
-            <button className="link-btn small limit-btn" onClick={() => setEditing(key)}>
+            <button className="link-btn small limit-btn" data-return={`limit-${key}`} aria-label={`${r.limit_cents != null ? "Change limit" : "Set a limit"} for ${c.name}`} onClick={() => setEditing(key)}>
               {r.limit_cents != null ? "Change limit" : "Set a limit"}
             </button>
           ))}
@@ -175,7 +170,7 @@ export function SpendingPage({ o, version, run }: PageProps) {
       <FoldCard id="sp-categories" title="By category" head={<><span className="muted" style={{ fontSize: 12 }}>
             {limitsLine(d.rows)}<a href="#/rules">Autocategorize</a>
           </span></>}>
-        {rows.length === 0 && <div className="empty">{hidden.length ? "Nothing spent this month in the categories shown" : "Nothing spent this month yet"}</div>}
+        {rows.length === 0 && <div className="empty">{hidden.length ? "Nothing spent in the categories shown" : d.month.current ? "Nothing spent this month yet" : `Nothing spent in ${monthName}`}</div>}
         <NestedRows
           rows={nest(rows, o.categories)}
           cats={o.categories}
@@ -184,7 +179,7 @@ export function SpendingPage({ o, version, run }: PageProps) {
         />
       </FoldCard>
       {others.length > 0 && (
-        <FoldCard id="sp-nothing" title="Nothing spent yet">
+        <FoldCard id="sp-nothing" title={d.month.current ? "Nothing spent yet" : "Nothing spent"}>
           <ul className="chip-list">
             {others.map((c) =>
               editing === `-${c.id}` ? (
@@ -193,7 +188,7 @@ export function SpendingPage({ o, version, run }: PageProps) {
                 </li>
               ) : (
                 <li key={c.id}>
-                  <button className="pill" onClick={() => setEditing(`-${c.id}`)} title="Set a limit">
+                  <button className="pill" data-return={`limit--${c.id}`} aria-label={`${c.name}: set a limit`} onClick={() => setEditing(`-${c.id}`)} title="Set a limit">
                     <CategoryMark c={c} />
                     {c.name}
                   </button>
@@ -332,11 +327,15 @@ export function CategoryDetail({ id, o, version, run, kind }: PageProps & { id: 
             ) : (
               <>
                 <span className="value num">{d.limit_cents != null ? money(d.limit_cents) : "None"}</span>
-                {d.limit_cents != null && <span className={`sub ${over ? "bad" : ""}`}>{over ? `${money(d.spent_cents - d.limit_cents)} over` : `${money(d.limit_cents - d.spent_cents)} left`}</span>}
+                <span className="limit-sub">
+                  {d.limit_cents != null && (
+                    <span className={over ? "num bad" : "num muted"}>{over ? `${money(d.spent_cents - d.limit_cents)} over` : `${money(d.limit_cents - d.spent_cents)} left`}</span>
+                  )}
+                  <button className="link-btn small" onClick={() => setEditing(true)}>
+                    {d.limit_cents != null ? "Change" : "Set a limit"}
+                  </button>
+                </span>
                 {under.length > 0 && <span className="sub">Includes {listed(under.map((x) => x.name))}</span>}
-                <button className="link-btn small" onClick={() => setEditing(true)}>
-                  {d.limit_cents != null ? "Change" : "Set a limit"}
-                </button>
               </>
             )}
           </div>
@@ -406,13 +405,12 @@ const fullFrom = (month: string, from?: string | null) => !from || from.slice(0,
 
 /**
  * The usual full month, and what it was before the latest one, to show where it's heading (Income's cards do the same).
- * The month under way isn't counted, nor one your history (`from`) starts partway through, and months before the first with
- * anything in it are missing history, not zeros.
+ * The month under way isn't counted, nor one your history (`from`) starts partway through. After that, a month with nothing in
+ * it is a real zero; only when nothing says where history starts is the first month with anything in it taken for the start.
  */
 export function usualMonth(trend: Data["trend"], today: string, from?: string | null) {
-  const partial = from && from.slice(8) > "07" ? from.slice(0, 7) : ""
-  const full = trend.filter(([m]) => m.slice(0, 7) < today.slice(0, 7) && m.slice(0, 7) !== partial).map((p) => p[1])
-  const first = full.findIndex((c) => c !== 0)
+  const full = trend.filter(([m]) => m.slice(0, 7) < today.slice(0, 7) && (!from || fullFrom(m.slice(0, 7), from))).map((p) => p[1])
+  const first = from && full.some((c) => c !== 0) ? 0 : full.findIndex((c) => c !== 0)
   const counted = first < 0 ? [] : full.slice(first)
   const mean = (list: number[]) => list.reduce((s, c) => s + c, 0) / Math.max(1, list.length)
   return { cents: mean(counted), months: counted.length, rate: counted.length > 1 ? growth(mean(counted), mean(counted.slice(0, -1))) : null }

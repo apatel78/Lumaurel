@@ -291,6 +291,8 @@ pub struct TxnRow {
     pub also_category_ids: Vec<i64>,
     /// The rule that files this merchant under this category, if there is one.
     pub merchant_rule: Option<i64>,
+    /// Where the merchant's rule files it, whatever this one's category is.
+    pub merchant_rule_category: Option<i64>,
     pub category_locked: bool,
     pub kind: String,
     pub note: Option<String>,
@@ -312,11 +314,14 @@ pub struct TxnRow {
 pub const TXN_ROW_SELECT: &str = r"SELECT t.id, t.account_id, coalesce(a.display_name, a.source_name) AS account_name, a.institution AS account_institution, a.account_type, t.posted_date,
     t.amount_cents, t.description_raw, t.payee_normalized, t.pending, t.category_id, t.category_locked, t.kind, t.note,
     (t.review_ignored OR EXISTS (SELECT 1 FROM review_ignored_payees i WHERE i.payee_normalized = t.payee_normalized)) AS ignored,
-    array_remove(t.also_category_ids, t.category_id) AS also_category_ids,
+    -- A split's lines say where it goes; the others come back if the split is taken off.
+    CASE WHEN EXISTS (SELECT 1 FROM transaction_splits s WHERE s.transaction_id = t.id) THEN '{}'::bigint[] ELSE array_remove(t.also_category_ids, t.category_id) END AS also_category_ids,
     (SELECT min(r.id) FROM category_rules r WHERE r.field = 'payee' AND r.match = 'equals' AND r.enabled AND r.pattern = t.payee_normalized AND r.set_category_id = t.category_id
        -- With the same other categories too (new ones don't get an archived one).
        AND array_remove(t.also_category_ids, t.category_id) <@ r.also_category_ids
        AND NOT EXISTS (SELECT 1 FROM categories c WHERE c.id = ANY(r.also_category_ids) AND NOT c.archived AND c.id <> ALL(t.also_category_ids))) AS merchant_rule,
+    (SELECT r.set_category_id FROM category_rules r JOIN categories rc ON rc.id = r.set_category_id AND NOT rc.archived
+      WHERE r.field = 'payee' AND r.match = 'equals' AND r.enabled AND r.pattern = t.payee_normalized ORDER BY r.priority, r.id LIMIT 1) AS merchant_rule_category,
     (SELECT count(*) FROM transaction_splits s WHERE s.transaction_id = t.id) AS split_count,
     t.display_name, al.display_name AS alias, t.trip_id, tr.name AS trip_name,
     t.source_txn_id LIKE 'by-hand:%' AS by_hand,

@@ -55,6 +55,10 @@ const o = { categories: [], accounts: [], today: "2026-12-22" } as unknown as Ov
 const page = { o, version: 0, run, query: "", onChanged: () => {} }
 
 beforeEach(() => {
+  // jsdom has no popovers: showing one just stops hiding it.
+  HTMLElement.prototype.showPopover = function () {
+    this.removeAttribute("popover")
+  }
   sent = []
   el = document.createElement("div")
   document.body.append(el)
@@ -253,7 +257,8 @@ describe("the transactions address", () => {
     await render(<Transactions full accounts={[]} categories={cats} uncategorized={0} query="" version={0} onChanged={changed} />)
     await act(async () => el.querySelector<HTMLInputElement>("[aria-label='Select Corner Cafe']")!.click())
     expect(el.querySelector("h2")!.textContent).toBe("1 selected")
-    await type(el.querySelector<HTMLSelectElement>("[aria-label='Set category for selected']")!, "3")
+    await act(async () => el.querySelector<HTMLButtonElement>("[aria-label^='Set category for selected']")!.click())
+    await act(async () => document.querySelector<HTMLElement>("[role=option]")!.click())
     const undo = changed.mock.calls[0][2]
     await act(async () => void (await undo()))
     expect(sent.map((s) => s.url)).toEqual(["/transactions/bulk_category", "/transactions/bulk_undo"])
@@ -482,6 +487,11 @@ describe("spending average", () => {
     expect(usualMonth([["2026-10-01", 5], ["2026-11-01", 100], ["2026-12-01", 900]], "2026-12-22", "2026-10-29")?.cents).toBe(100)
     expect(usualMonth([["2026-12-01", 900]], "2026-12-22")).toEqual({ cents: 0, months: 0, rate: null })
   })
+  it("counts the months with nothing once it knows where your history starts", () => {
+    const trend: Series = [["2026-07-01", 0], ["2026-08-01", 0], ["2026-09-01", 0], ["2026-10-01", 0], ["2026-11-01", 400], ["2026-12-01", 0]]
+    expect(usualMonth(trend, "2026-12-22", "2026-08-01")).toEqual({ cents: 100, months: 4, rate: null })
+    expect(usualMonth(trend.map(([m]) => [m, 0]), "2026-12-22", "2026-08-01").months).toBe(0)
+  })
 })
 
 describe("a transaction's categories", () => {
@@ -492,8 +502,10 @@ describe("a transaction's categories", () => {
   it("can be more than one, of the same kind", async () => {
     const set = vi.spyOn(api, "setAlso").mockResolvedValue({ message: "" })
     await show({})
-    const add = document.querySelector<HTMLSelectElement>("[aria-label='Add another category']")!
-    expect([...add.options].map((x) => x.textContent!.trim())).toEqual(["+ Also list in…", "Travel"])
+    await act(async () => document.querySelector<HTMLButtonElement>("[aria-label='Add another category']")!.click())
+    expect([...document.querySelectorAll("[role=option] .grow")].map((x) => x.textContent)).toEqual(["Travel", "New category"])
+    await act(async () => document.querySelector<HTMLElement>("[role=option]")!.click())
+    expect(set).toHaveBeenLastCalledWith("t", [2])
     await show({ also_category_ids: [2] })
     expect(document.querySelector("dialog")!.textContent).toContain("The money counts in Dining")
     await act(async () => document.querySelector<HTMLButtonElement>("[aria-label='Remove Travel']")!.click())
@@ -508,18 +520,21 @@ describe("a transaction's categories", () => {
     await act(async () => always().click())
     expect(remove).toHaveBeenCalledWith(7)
   })
+  it("says so when the merchant's rule files it somewhere else", async () => {
+    await show({ merchant_rule: null, merchant_rule_category: 2 })
+    expect(document.querySelector(".switch-row")!.textContent).toContain("A rule files Corner Cafe under Travel. Turn on to change it")
+  })
 })
 
 describe("a rule's categories", () => {
   const cat = (id: number, name: string, kind = "expense") => ({ id, key: null, name, kind, color: "#888888", icon: null, archived: false }) as unknown as Category
   const cats = [cat(1, "Dining"), cat(2, "Travel"), cat(3, "Pay", "income"), cat(4, "Health")]
   const rule = { id: 7, field: "payee", match: "contains", pattern: "CORNER", priority: 100, amount_min_cents: null, amount_max_cents: null, enabled: true, match_count: 2, category_id: 1, also_category_ids: [2], account_id: null, account_name: null }
-  const pick = (label: string, value: string) =>
-    act(async () => {
-      const s = document.querySelector<HTMLSelectElement>(`[aria-label='${label}']`)!
-      s.value = value
-      s.dispatchEvent(new Event("change", { bubbles: true }))
-    })
+  const pick = async (label: string, id: number) => {
+    await act(async () => document.querySelector<HTMLButtonElement>(`button[aria-label^='${label}']`)!.click())
+    const name = cats.find((c) => c.id === id)!.name
+    await act(async () => [...document.querySelectorAll<HTMLElement>("[role=option]")].find((x) => x.querySelector(".grow")!.textContent === name)!.click())
+  }
   const press = (text: string) => act(async () => [...document.querySelectorAll("button")].find((b) => b.textContent!.trim() === text)!.click())
   const open = async () => {
     serve({ "/api/v1/rules": { rules: [rule], fields: [{ key: "payee", label: "Merchant name" }], matches: [{ key: "contains", label: "contains" }] } })
@@ -531,7 +546,7 @@ describe("a rule's categories", () => {
     await open()
     expect(document.body.textContent).toContain("→ Dining, also in Travel")
     await press("Edit")
-    await pick("Add another category", "4")
+    await pick("Add another category", 4)
     await press("Save")
     expect(save).toHaveBeenCalledWith(7, expect.objectContaining({ set_category_id: "1", also: "2,4" }))
   })
@@ -562,8 +577,8 @@ describe("a rule's categories", () => {
     const save = vi.fn(async () => true)
     await render(<ReviewByMerchant cats={cats} version="1" onSave={save} onIgnore={save} />)
     expect(document.querySelector("[aria-label='Add another category']")).toBeNull()
-    await pick("Category for Shop", "1")
-    await pick("Add another category", "2")
+    await pick("Category for Shop", 1)
+    await pick("Add another category", 2)
     await act(async () => document.querySelector<HTMLInputElement>(".check input")!.click())
     await press("Save")
     expect(save).toHaveBeenCalledWith(["a"], 1, true, [2])
@@ -572,7 +587,7 @@ describe("a rule's categories", () => {
     await open()
     await press("Edit")
     expect(document.querySelector("[aria-label='Remove Travel']")).not.toBeNull()
-    await pick("Category", "3")
+    await pick("Category", 3)
     expect(document.querySelector("[aria-label='Remove Travel']")).toBeNull()
   })
 })

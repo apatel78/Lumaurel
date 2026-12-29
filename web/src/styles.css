@@ -380,12 +380,8 @@ button.group-btn:hover { color: var(--accent); }
 .cat-main .t { font-weight: 500; }
 .cat-main .s { font-size: 12px; color: var(--muted); }
 .cat-main .amt { font-weight: 600; }
-.wide-bar { position: relative; height: 6px; }
 /* Top-level bars start where the ones under them do, so equal dollars are equal lengths. */
-.cat-row.has-limit:not(.sub) > .wide-bar { margin-left: 32px; }
-.wide-bar .limit-mark { position: absolute; top: -3px; bottom: -3px; width: 2px; margin-left: -2px; background: var(--text); border-radius: 1px; }
-.kpi .sub.bad { color: var(--bad); }
-.wide-bar .pace { position: absolute; top: -3px; bottom: -3px; width: 2px; background: var(--text-2); border-radius: 1px; }
+.cat-row.has-limit:not(.sub) > .spend-bar { margin-left: 32px; }
 .link-btn.small { font-size: 12px; align-self: flex-start; }
 .chip-list { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 8px; }
 .chip-list .pill { border: 0; cursor: pointer; }
@@ -1064,7 +1060,77 @@ tr.is-pending td.num { font-style: italic; opacity: 0.8; }
 @media (max-width: 520px) {
   .cat-row.has-limit .cat-main .s { padding-right: 0; }
   .cat-row.has-limit .limit-btn.small { position: static; align-self: flex-start; margin-left: 24px; }
-  .split-row { grid-template-columns: minmax(0, 1fr) 30px 30px; }
-  .split-row > .select { grid-column: 1 / -1; }
+  .cat-row.has-limit.sub .limit-btn.small { margin-left: -8px; }
   .cat-add { padding-left: 0; }
 }
+/* Menus drawn over everything (components/Popover.tsx). */
+.pop {
+  position: fixed; inset: auto; margin: 0; padding: 6px; overflow: hidden; color: var(--text);
+  background: var(--toast-bg); border: 1px solid var(--hover-line); border-radius: 12px; box-shadow: 0 12px 32px var(--shadow);
+}
+.pop:popover-open { display: flex; flex-direction: column; }
+.pop-list { min-height: 0; overflow-y: auto; overscroll-behavior: contain; outline: none; display: flex; flex-direction: column; }
+.pop-item {
+  display: flex; align-items: center; gap: 8px; width: 100%; min-height: 34px; padding: 4px 8px; border: 0; border-radius: 6px; background: none;
+  font: inherit; font-size: 13px; text-align: left; color: var(--text); cursor: pointer; flex: none;
+}
+.pop-item .grow { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.pop-item > .dot { margin-inline: 5px; }
+.pop-item:is([data-active="true"], button:hover, button:focus-visible) { background: var(--hover); }
+.pop-item.bad { color: var(--bad); }
+.pop-none { padding: 8px; font-size: 13px; }
+/* The category menu, and the button that opens it. */
+.cat-menu { display: flex; flex-direction: column; gap: 6px; min-height: 0; }
+.cat-menu > .input { width: 100%; flex: none; }
+.cat-new { position: sticky; bottom: 0; background: var(--toast-bg); border-radius: 0; border-top: 1px solid var(--line); min-height: 38px; margin-top: 4px; color: var(--text-2); }
+.cat-new .cat-icon { font-size: 16px; }
+.cat-make { display: flex; flex-direction: column; gap: 10px; padding: 8px; font-size: 13px; }
+.cat-make .seg button { flex: 1; justify-content: center; }
+.cat-select { display: flex; align-items: center; gap: 8px; width: 190px; max-width: 100%; min-width: 0; padding-right: 30px; text-align: left; cursor: pointer;
+  background: transparent url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' fill='none' stroke='%238b8f97' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 4.5l3 3 3-3'/%3E%3C/svg%3E") no-repeat right 10px center; }
+.cat-select-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.form-grid .cat-select, .split-row .cat-select { width: 100%; max-width: none; }
+button.also-add { width: auto; }
+@media (max-width: 900px) { .cat-select { font-size: 16px; } }
+@media (pointer: coarse) { .pop-item { min-height: 44px; font-size: 15px; } }
+/* Splits: "Rest" beside the amount; on a narrow phone the category gets its own line. */
+.split-row { grid-template-columns: minmax(0, 1fr) 96px auto 30px; }
+.split-rest { height: 32px; padding: 0 8px; font-size: 13px; }
+@media (max-width: 640px) { .split-row { grid-template-columns: minmax(0, 1fr) 96px auto 44px; } .split-rest { height: 44px; } }
+@media (max-width: 460px) {
+  .split-row { grid-template-columns: minmax(0, 1fr) auto 44px; }
+  .split-row > :first-child { grid-column: 1 / -1; }
+}
+/* Spending bars: one scale for the whole list, with a limit as the gray track. */
+.spend-bar { position: relative; height: 6px; }
+.spend-bar > div { position: absolute; inset: 0 auto 0 0; border-radius: 3px; }
+.spend-bar .track { background: var(--grid); }
+.spend-bar .pace { position: absolute; top: -3px; bottom: -3px; width: 2px; background: var(--text-2); border-radius: 1px; }
+/* Limits: the form stays in its card, and the button never covers the text beside it. */
+.kpi .inline-form { flex-wrap: wrap; }
+.kpi .input-prefix { flex: 1 1 100%; }
+.kpi .input-prefix .input { flex: 1; width: auto; min-width: 0; }
+.limit-sub { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; font-size: 13px; }
+/* Categories page */
+.cat-icon { overflow: hidden; }
+.cat-link > .dot { margin-inline: 5px; }
+.rec > .dot:has(+ .grow) { flex: none; }
+.look-pop { width: min(300px, calc(100vw - 74px)); }
+@media (pointer: coarse) {
+  .look-btn { width: 44px; height: 44px; }
+  .look-grid { grid-template-columns: repeat(6, 1fr); }
+  .look-grid button { height: 44px; }
+}
+@media (max-width: 640px) {
+  .rec.cat-link { flex-wrap: nowrap; }
+  .rec.cat-link > .small-only { margin-left: auto; }
+  .cat-page .inline-form { flex-direction: row; align-items: center; }
+  .cat-page .inline-form .input { flex: 1 1 calc(100% - 56px); min-width: 0; }
+  .cat-page .rec .inline-form .input { flex: 1 1 calc(100% - 56px); }
+  .cat-page .inline-form > .seg { flex: 1 1 100%; }
+  .cat-page .inline-form > .seg button { flex: 1; justify-content: center; }
+  .cat-page .inline-form > :is(.btn-accent, .btn-ghost) { flex: 1; }
+}
+.look-tabs button { justify-content: center; }
+.review-mode > .link-btn { padding-block: 0; align-self: center; }
+.kpi .inline-form :is(.btn-accent, .btn-ghost) { padding-inline: 7px; font-size: 13px; }

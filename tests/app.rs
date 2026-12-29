@@ -405,7 +405,7 @@ async fn changing_a_category_is_one_tap_and_can_be_reset(db: PgPool) {
     let (cat, locked): (Option<i64>, bool) =
         sqlx::query_as("SELECT category_id, category_locked FROM transactions WHERE id = $1").bind(id).fetch_one(&a.state.db).await.unwrap();
     assert_eq!((cat, locked), (Some(utilities), true));
-    assert_eq!(r.json()["message"], "Saved");
+    assert_eq!(r.json()["message"], "Moved to Housing & Utilities");
     // Reset hands it back to the rules, which file it where it was.
     let r = a.post_api("/transactions/bulk_category", &[("ids", id.to_string()), ("category_id", "clear".into())]).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
@@ -436,7 +436,7 @@ async fn bulk_change_sets_many_at_once(db: PgPool) {
     pairs.push(("category_id", travel.to_string()));
     let r = a.post_api("/transactions/bulk_category", &pairs).await;
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
-    assert!(r.json()["message"].as_str().unwrap().starts_with("Updated"));
+    assert!(r.json()["message"].as_str().unwrap().starts_with("Moved"));
     let cats: Vec<Option<i64>> =
         sqlx::query_scalar("SELECT DISTINCT category_id FROM transactions WHERE id = ANY($1)").bind(&ids).fetch_all(&a.state.db).await.unwrap();
     assert_eq!(cats, vec![Some(travel)]);
@@ -3611,14 +3611,14 @@ async fn undoing_a_bulk_change_keeps_what_you_changed_since(db: PgPool) {
     let (groceries, dining, travel) = (a.category_id("Groceries").await, a.category_id("Dining").await, a.category_id("Travel").await);
     let mut pairs: Vec<(&str, String)> = [one, two, three].iter().map(|i| ("ids", i.to_string())).collect();
     pairs.extend([("category_id", groceries.to_string()), ("always", "1".into())]);
-    assert_eq!(a.post_api("/transactions/bulk_category", &pairs).await.status, StatusCode::OK);
+    let moved = a.post_api("/transactions/bulk_category", &pairs).await.json()["undo_id"].as_str().unwrap().to_string();
     // Afterwards one is filed by hand, one is split, and one merchant's rule is changed.
     sqlx::query("UPDATE transactions SET category_id = $2 WHERE id = $1").bind(one).bind(dining).execute(&a.state.db).await.unwrap();
     let lines = [("lines[0][category_id]", dining.to_string()), ("lines[0][amount]", "15".into()), ("lines[1][category_id]", groceries.to_string()), ("lines[1][amount]", "5".into())];
     assert_eq!(a.post_api(&format!("/transactions/{two}/splits"), &lines).await.status, StatusCode::OK);
     sqlx::query("UPDATE category_rules SET set_category_id = $1 WHERE pattern = 'SHOP ONE'").bind(travel).execute(&a.state.db).await.unwrap();
 
-    let r = a.post_api("/transactions/bulk_undo", &[]).await;
+    let r = a.post_api("/transactions/bulk_undo", &[("undo_id", moved)]).await;
     assert_eq!(r.json()["message"], "Put 1 transaction back, but not the 2 you changed since");
     let now = |id: Uuid| format!("SELECT coalesce(category_id, 0) FROM transactions WHERE id = '{id}'");
     assert_eq!((a.scalar::<i64>(&now(one)).await, a.scalar::<i64>(&now(three)).await), (dining, 0));
@@ -4541,4 +4541,148 @@ async fn parting_two_copies_takes_the_type_and_interest_back(db: PgPool) {
     assert_eq!(a.scalar::<String>("SELECT account_type FROM accounts WHERE source_name = 'Everyday copy'").await, "checking");
     assert!(!a.scalar::<bool>("SELECT type_locked FROM accounts WHERE source_name = 'Everyday copy'").await);
     assert_eq!(a.scalar::<Uuid>("SELECT interest_account_id FROM recurring").await, main);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn turning_a_rule_off_or_deleting_it_can_be_undone(db: PgPool) {
+    let mut a = app(db);
+    a.sign_in().await;
+    let card = plain_account(&a, "Card", "credit_card").await;
+    let (dining, gifts) = (a.category_id("Dining").await, a.category_id("Gifts").await);
+    let mut ids = vec![];
+    for day in 1..=3 {
+        ids.push(plain_txn(&a, card, day, -1_000, "ZORBLAT", "expense").await);
+    }
+    a.post_api(&format!("/transactions/{}/category", ids[0]), &[("category_id", dining.to_string()), ("always", "1".into())]).await;
+    let rule: i64 = sqlx::query_scalar("SELECT id FROM category_rules WHERE pattern = 'ZORBLAT'").fetch_one(&a.state.db).await.unwrap();
+    assert_eq!(category_of(&a, ids[1]).await, Some(dining));
+
+    // Asking first changes nothing.
+    let r = a.post_api(&format!("/settings/rules/{rule}/delete"), &[("preview", "1".into())]).await;
+    assert_eq!(r.json()["message"], "2 transactions are now uncategorized");
+    assert_eq!(category_of(&a, ids[1]).await, Some(dining));
+
+    for path in [format!("/settings/rules/{rule}/delete"), format!("/api/v1/rules/{rule}/toggle")] {
+        let r = a.post_api(&path, &[]).await.json();
+        assert!(r["message"].as_str().unwrap().ends_with("2 transactions are now uncategorized"), "{r}");
+        assert_eq!((category_of(&a, ids[0]).await, category_of(&a, ids[1]).await), (Some(dining), None), "the one you picked yourself stays");
+        let back = a.post_api("/transactions/bulk_undo", &[("undo_id", r["undo_id"].as_str().unwrap().into())]).await;
+        assert_eq!(back.json()["message"], "Put the rule and 2 transactions back", "{}", back.body);
+        assert_eq!(category_of(&a, ids[1]).await, Some(dining));
+        let on: bool = sqlx::query_scalar("SELECT enabled FROM category_rules WHERE id = $1").bind(rule).fetch_one(&a.state.db).await.unwrap();
+        assert!(on);
+    }
+
+    // The rule's other categories come back with it, but not one deleted since.
+    let travel = a.category_id("Travel").await;
+    sqlx::query("UPDATE category_rules SET also_category_ids = $2 WHERE id = $1").bind(rule).bind(vec![travel, gifts]).execute(&a.state.db).await.unwrap();
+    let r = a.post_api(&format!("/settings/rules/{rule}/delete"), &[]).await.json();
+    sqlx::query("DELETE FROM categories WHERE id = $1").bind(travel).execute(&a.state.db).await.unwrap();
+    a.post_api("/transactions/bulk_undo", &[("undo_id", r["undo_id"].as_str().unwrap().into())]).await;
+    let also: Vec<i64> = sqlx::query_scalar("SELECT also_category_ids FROM category_rules WHERE id = $1").bind(rule).fetch_one(&a.state.db).await.unwrap();
+    assert_eq!(also, [gifts]);
+
+    // One filed somewhere else by hand says where its merchant's rule goes.
+    a.post_api(&format!("/transactions/{}/category", ids[2]), &[("category_id", gifts.to_string())]).await;
+    let rows = a.get_api("/api/v1/transactions").await;
+    let row = rows["rows"].as_array().unwrap().iter().find(|r| r["id"] == ids[2].to_string()).unwrap().clone();
+    assert_eq!((&row["merchant_rule"], &row["merchant_rule_category"]), (&json!(null), &json!(dining)));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_split_gives_back_the_other_categories_and_undoes(db: PgPool) {
+    let mut a = app(db);
+    a.sign_in().await;
+    let card = plain_account(&a, "Card", "credit_card").await;
+    let (dining, gifts, travel) = (a.category_id("Dining").await, a.category_id("Gifts").await, a.category_id("Travel").await);
+    let id = plain_txn(&a, card, 1, -3_000, "ZORBLAT", "expense").await;
+    let row = async || a.get_api("/api/v1/transactions").await["rows"][0].clone();
+    a.post_api(&format!("/transactions/{id}/category"), &[("category_id", dining.to_string())]).await;
+    let r = a.post_api(&format!("/transactions/{id}/also"), &[("ids", gifts.to_string())]).await.json();
+    assert_eq!(r["message"], "Added Gifts");
+    assert!(r["undo_id"].is_string());
+
+    let lines = |x: i64, y: i64| [("lines[0][category_id]", x.to_string()), ("lines[0][amount]", "10".into()), ("lines[1][category_id]", y.to_string()), ("lines[1][amount]", "20".into())];
+    let r = a.post_api(&format!("/transactions/{id}/splits"), &lines(dining, dining)).await;
+    assert_eq!((r.status, r.json()["error"].as_str().unwrap()), (StatusCode::UNPROCESSABLE_ENTITY, "Pick a different category for each line"));
+    let r = a.post_api(&format!("/transactions/{id}/splits"), &lines(dining, travel)).await.json();
+    assert_eq!((&row().await["split_count"], &row().await["also_category_ids"]), (&json!(2), &json!([])));
+    let listed = a.get_api(&format!("/api/v1/transactions?category={gifts}")).await;
+    assert_eq!(listed["count"], 0, "while it's split, only its lines count");
+    a.post_api("/transactions/bulk_undo", &[("undo_id", r["undo_id"].as_str().unwrap().into())]).await;
+    assert_eq!((&row().await["split_count"], &row().await["also_category_ids"]), (&json!(0), &json!([gifts])));
+
+    a.post_api(&format!("/transactions/{id}/splits"), &lines(dining, travel)).await;
+    let r = a.post_api(&format!("/transactions/{id}/splits/remove"), &[]).await.json();
+    assert_eq!((&row().await["category_id"], &row().await["also_category_ids"]), (&json!(dining), &json!([gifts])));
+    a.post_api("/transactions/bulk_undo", &[("undo_id", r["undo_id"].as_str().unwrap().into())]).await;
+    assert_eq!(row().await["split_count"], 2);
+    // Moving it with others says the split went.
+    let r = a.post_api("/transactions/bulk_category", &[("ids", id.to_string()), ("category_id", travel.to_string())]).await.json();
+    assert_eq!(r["message"], "Moved 1 transaction to Travel. 1 split removed");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_category_can_be_taken_off_and_stays_off(db: PgPool) {
+    let mut a = app(db);
+    a.sign_in().await;
+    let card = plain_account(&a, "Card", "credit_card").await;
+    let dining = a.category_id("Dining").await;
+    let one = plain_txn(&a, card, 1, -1_000, "ZORBLAT", "expense").await;
+    plain_txn(&a, card, 2, -1_000, "ZORBLAT", "expense").await;
+    a.post_api(&format!("/transactions/{one}/category"), &[("category_id", dining.to_string()), ("always", "1".into())]).await;
+    let r = a.post_api(&format!("/transactions/{one}/category"), &[("category_id", "none".into())]).await.json();
+    assert_eq!(r["message"], "Category removed");
+    a.post_api("/settings/rules/rerun", &[]).await;
+    assert_eq!(category_of(&a, one).await, None, "the merchant's rule doesn't put it back");
+    assert_eq!(a.get_api("/api/v1/review").await["groups"][0]["count"], 1);
+    a.post_api("/transactions/bulk_undo", &[("undo_id", r["undo_id"].as_str().unwrap().into())]).await;
+    assert_eq!(category_of(&a, one).await, Some(dining));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn the_review_lists_follow_the_filters(db: PgPool) {
+    let mut a = app(db);
+    a.sign_in().await;
+    let card = plain_account(&a, "Card", "credit_card").await;
+    let ignored = plain_txn(&a, card, 1, -1_000, "ZORBLAT", "expense").await;
+    plain_txn(&a, card, 1, -90_000, "QUUXMART", "expense").await;
+    a.post_api("/api/v1/review/ignore", &[("ids", ignored.to_string())]).await;
+    let names = async |q: &str| a.get_api(&format!("/api/v1/review?{q}")).await["groups"].as_array().unwrap().iter().map(|g| g["payee"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    assert_eq!(names("ignored=1&amounts=0-24.99").await, ["ZORBLAT"], "the ones you ignored, not the rest");
+    assert!(names("ignored=1&amounts=500-").await.is_empty());
+    assert_eq!(names("amounts=500-").await, ["QUUXMART"]);
+    assert!(names("q=zorblat").await.is_empty());
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn deleting_a_category_says_where_its_transactions_went(db: PgPool) {
+    let mut a = app(db);
+    a.sign_in().await;
+    let card = plain_account(&a, "Card", "credit_card").await;
+    let r = a.post_api("/settings/categories", &[("name", "Pets".into()), ("kind", "expense".into()), ("color", "#338ced".into()), ("icon", "👩‍🍳".into())]).await.json();
+    let pets = r["id"].as_i64().expect("its id, for the menu that made it");
+    for day in 1..=2 {
+        let t = plain_txn(&a, card, day, -1_000, "ZORBLAT", "expense").await;
+        a.post_api(&format!("/transactions/{t}/category"), &[("category_id", pets.to_string())]).await;
+    }
+    a.post_api(&format!("/settings/categories/{pets}/archive"), &[("archived", "1".into())]).await;
+    let r = a.post_api(&format!("/settings/categories/{pets}/delete"), &[]).await;
+    assert_eq!(r.json()["message"], "Deleted Pets. 2 transactions are now uncategorized");
+    // A word isn't an icon.
+    let r = a.post_api("/settings/categories", &[("name", "Shop".into()), ("kind", "expense".into()), ("color", "#338ced".into()), ("icon", "Petstore".into())]).await;
+    assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn saving_the_order_twice_at_once_takes_turns(db: PgPool) {
+    let mut a = app(db);
+    a.sign_in().await;
+    let ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM categories WHERE kind = 'expense' ORDER BY id").fetch_all(&a.state.db).await.unwrap();
+    let back: Vec<i64> = ids.iter().rev().copied().collect();
+    let send = |ids: &[i64]| a.post_json("/settings/categories/arrange", json!({ "ids": ids }), None);
+    for _ in 0..5 {
+        let (x, y, z) = tokio::join!(send(&ids), send(&back), send(&ids));
+        assert!([x.status, y.status, z.status].iter().all(|s| *s == StatusCode::OK));
+    }
 }

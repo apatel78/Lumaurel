@@ -43,7 +43,7 @@ fn change_reply(ctx: &Ctx, message: &str) -> Res {
 }
 
 /// `change_reply` for a change that can be taken back: `undo_id` is what bulk_undo takes for this very one.
-fn undoable_reply(ctx: &Ctx, message: &str, undo_id: Uuid) -> Res {
+pub(super) fn undoable_reply(ctx: &Ctx, message: &str, undo_id: Uuid) -> Res {
     if ctx.wants_json {
         return Ok(Json(json!({ "ok": true, "message": message, "undo_id": undo_id })).into_response());
     }
@@ -67,16 +67,34 @@ fn edit_failed(ctx: &Ctx, e: EditError) -> Res {
 }
 
 /// `others`: how many more a new rule moved.
-fn saved_message(others: Option<usize>) -> String {
+fn saved_message(to: &str, others: Option<usize>) -> String {
     match others {
-        None => "Saved".into(),
-        Some(0) => "Saved. New ones will use it too".into(),
-        Some(n) => format!("Saved. {} changed too, and new ones will follow", pluralize(n as i64, "other transaction")),
+        None => format!("Moved to {to}"),
+        Some(0) => format!("Moved to {to}. New ones will use it too"),
+        Some(n) => format!("Moved to {to}. {} changed too, and new ones will follow", pluralize(n as i64, "other transaction")),
     }
 }
 
+async fn names(conn: &mut sqlx::PgConnection, ids: &[i64]) -> sqlx::Result<String> {
+    let names: Vec<String> = sqlx::query_scalar("SELECT name FROM categories WHERE id = ANY($1) ORDER BY sort_order, id").bind(ids).fetch_all(conn).await?;
+    Ok(names.join(", "))
+}
+
 pub async fn set_category(State(st): State<AppState>, ctx: Ctx, Path(id): Path<Uuid>, Form(pairs): Form<Vec<(String, String)>>) -> Res {
-    let Some(cat) = first_value(&pairs, "category_id").and_then(|c| c.parse::<i64>().ok()) else { return Ok(error_reply(&ctx, "Pick a category")) };
+    let choice = first_value(&pairs, "category_id").unwrap_or_default();
+    if choice == "none" {
+        let mut tx = st.db.begin().await?;
+        edits::remember(&mut tx).await?;
+        return match edits::no_category(&mut tx, &[id]).await {
+            Ok(()) => {
+                let undo = edits::keep_changes(&mut tx, &[id]).await?;
+                tx.commit().await?;
+                undoable_reply(&ctx, "Category removed", undo)
+            }
+            Err(e) => edit_failed(&ctx, e),
+        };
+    }
+    let Ok(cat) = choice.parse::<i64>() else { return Ok(error_reply(&ctx, "Pick a category")) };
     let always = first_value(&pairs, "always").as_deref() == Some("1");
     let mut tx = st.db.begin().await?;
     edits::remember(&mut tx).await?;
@@ -85,8 +103,8 @@ pub async fn set_category(State(st): State<AppState>, ctx: Ctx, Path(id): Path<U
         Ok(others) => {
             let undo = edits::keep_changes(&mut tx, &[id]).await?;
             let matched = if others.is_some() { edits::matched_elsewhere(&mut tx, id, cat).await? } else { 0 };
+            let mut said = saved_message(&names(&mut tx, &[cat]).await?, others);
             tx.commit().await?;
-            let mut said = saved_message(others);
             if matched > 0 {
                 said = format!("{said}. {} matched as a transfer, so {}", if matched == 1 { "1 other is".into() } else { format!("{matched} others are") }, if matched == 1 { "it stays one" } else { "they stay that way" });
             }
@@ -100,10 +118,19 @@ pub async fn set_category(State(st): State<AppState>, ctx: Ctx, Path(id): Path<U
 pub async fn set_also(State(st): State<AppState>, ctx: Ctx, Path(id): Path<Uuid>, Form(pairs): Form<Vec<(String, String)>>) -> Res {
     let ids: Vec<i64> = all_values(&pairs, "ids").iter().map(|v| v.parse().unwrap_or(0)).collect();
     let mut tx = st.db.begin().await?;
+    edits::remember(&mut tx).await?;
     match edits::set_also(&mut tx, id, &ids).await {
-        Ok(()) => {
+        Ok(had) => {
+            let undo = edits::keep_changes(&mut tx, &[id]).await?;
+            let new: Vec<i64> = ids.iter().copied().filter(|c| !had.contains(c)).collect();
+            let gone: Vec<i64> = had.into_iter().filter(|c| !ids.contains(c)).collect();
+            let said = match (new.is_empty(), gone.is_empty()) {
+                (false, true) => format!("Added {}", names(&mut tx, &new).await?),
+                (true, false) => format!("Removed {}", names(&mut tx, &gone).await?),
+                _ => "Saved".into(),
+            };
             tx.commit().await?;
-            change_reply(&ctx, "Saved")
+            undoable_reply(&ctx, &said, undo)
         }
         Err(e) => edit_failed(&ctx, e),
     }
@@ -120,6 +147,7 @@ pub async fn bulk_category(State(st): State<AppState>, ctx: Ctx, Form(pairs): Fo
     let mut tx = st.db.begin().await?;
     edits::remember(&mut tx).await?;
     edits::remember_rules(&mut tx, if always { &ids } else { &[] }).await?;
+    let splits: i64 = sqlx::query_scalar("SELECT count(DISTINCT transaction_id) FROM transaction_splits WHERE transaction_id = ANY($1)").bind(&ids).fetch_one(&mut *tx).await?;
     let result = if choice == "clear" {
         edits::clear_category(&mut tx, &ids).await
     } else {
@@ -134,8 +162,16 @@ pub async fn bulk_category(State(st): State<AppState>, ctx: Ctx, Form(pairs): Fo
     match result {
         Ok(()) => {
             let undo = edits::keep_changes(&mut tx, &ids).await?;
+            let n = pluralize(ids.len() as i64, "transaction");
+            let mut said = match choice.parse::<i64>() {
+                Ok(cat) => format!("Moved {n} to {}", names(&mut tx, &[cat]).await?),
+                Err(_) => format!("Updated {n}"),
+            };
+            if splits > 0 {
+                said = format!("{said}. {} removed", pluralize(splits, "split"));
+            }
             tx.commit().await?;
-            undoable_reply(&ctx, &format!("Updated {}", pluralize(ids.len() as i64, "transaction")), undo)
+            undoable_reply(&ctx, &said, undo)
         }
         Err(e) => edit_failed(&ctx, e),
     }
@@ -149,10 +185,11 @@ pub async fn bulk_undo(State(st): State<AppState>, ctx: Ctx, Form(p): Form<Vec<(
     };
     let mut tx = st.db.begin().await?;
     match edits::undo_bulk(&mut tx, change).await {
-        Ok((n, left)) => {
+        Ok(edits::Undone { back, left, rule }) => {
             tx.commit().await?;
             let kept = if left > 0 { format!(", but not the {left} you changed since") } else { String::new() };
-            change_reply(&ctx, &format!("Put {} back{kept}", pluralize(n as i64, "transaction")))
+            let rows = pluralize(back as i64, "transaction");
+            change_reply(&ctx, &if rule { format!("Put the rule and {rows} back{kept}") } else { format!("Put {rows} back{kept}") })
         }
         Err(e) => edit_failed(&ctx, e),
     }
@@ -161,10 +198,12 @@ pub async fn bulk_undo(State(st): State<AppState>, ctx: Ctx, Form(p): Form<Vec<(
 /// POST /transactions/{id}/splits/remove: one category again, the one it had before.
 pub async fn remove_split(State(st): State<AppState>, ctx: Ctx, Path(id): Path<Uuid>) -> Res {
     let mut tx = st.db.begin().await?;
+    edits::remember(&mut tx).await?;
     match edits::remove_split(&mut tx, id).await {
         Ok(()) => {
+            let undo = edits::keep_changes(&mut tx, &[id]).await?;
             tx.commit().await?;
-            change_reply(&ctx, "Split removed")
+            undoable_reply(&ctx, "Split removed", undo)
         }
         Err(e) => edit_failed(&ctx, e),
     }
@@ -208,10 +247,12 @@ pub async fn save_splits(State(st): State<AppState>, ctx: Ctx, Path(id): Path<Uu
     }
     let n = lines.len();
     let mut tx = st.db.begin().await?;
+    edits::remember(&mut tx).await?;
     match edits::save_splits(&mut tx, id, &lines).await {
         Ok(()) => {
+            let undo = edits::keep_changes(&mut tx, &[id]).await?;
             tx.commit().await?;
-            change_reply(&ctx, &format!("Split into {n} categories"))
+            undoable_reply(&ctx, &format!("Split into {n} categories"), undo)
         }
         Err(e) => edit_failed(&ctx, e),
     }

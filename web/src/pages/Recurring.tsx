@@ -1,7 +1,7 @@
 import { useState } from "react"
 import { useLoad } from "../components/load"
-import { optionLabel, pickerOrder } from "../categories"
 import { CategoryMark } from "../components/CategoryMark"
+import { CategorySelect } from "../components/CategorySelect"
 import { api, type Category, type HysaRow, type RecurringItem, type RecurringPage as Data, type Suggestion } from "../api"
 import { CADENCE_LABEL, changed, money, shortDate, signed, toInput, within } from "../format"
 import { Chips, useReturnFocus } from "../components/Bits"
@@ -41,7 +41,6 @@ function RecurringForm({ draft, cats, cadences, submit, onSave, onCancel, intere
   const set = (k: keyof Draft) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => setD({ ...d, [k]: e.target.value })
   // A bill files under spending categories, a deposit under income ones (an already-saved odd one stays until you change it).
   const kind = d.direction === "in" ? "income" : "expense"
-  const choices = cats.filter((c) => c.kind === kind || String(c.id) === d.category_id)
   return (
     <form
       className="form-grid"
@@ -113,14 +112,7 @@ function RecurringForm({ draft, cats, cadences, submit, onSave, onCancel, intere
       )}
       <label>
         Category
-        <select className="select" value={d.category_id} onChange={set("category_id")}>
-          <option value="">None</option>
-          {pickerOrder(choices).map((c) => (
-            <option key={c.id} value={c.id}>
-              {optionLabel(c, cats)}
-            </option>
-          ))}
-        </select>
+        <CategorySelect cats={cats} kinds={[kind]} value={d.category_id ? Number(d.category_id) : null} label="Category" placeholder="No category" none="No category" onChange={(c) => setD({ ...d, category_id: c == null ? "" : String(c) })} />
       </label>
       {!interest && (
         <label className="check" style={{ alignSelf: "end" }}>

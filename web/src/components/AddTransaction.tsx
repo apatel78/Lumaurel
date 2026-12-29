@@ -3,7 +3,7 @@ import { api, type Account, type Category, type Txn } from "../api"
 import { toInput } from "../format"
 import { Chips, useReturnFocus } from "./Bits"
 import { lineCents } from "./SplitEditor"
-import { CategorySelect } from "./Transactions"
+import { CategorySelect } from "./CategorySelect"
 
 type Run = (p: Promise<{ message: string }>) => Promise<boolean>
 
@@ -108,7 +108,7 @@ export function AddTransaction({ accounts, categories, today, run, onDone }: { a
         </label>
         <label>
           Category
-          <CategorySelect cats={categories} value={category} label="Category" placeholder="Optional" onChange={setCategory} />
+          <CategorySelect cats={categories} value={category} label="Category" placeholder="Optional" none="No category" kinds={f.direction === "in" ? ["income", "expense", "transfer"] : undefined} onChange={setCategory} />
         </label>
         <label>
           Note

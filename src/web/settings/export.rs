@@ -73,7 +73,7 @@ pub async fn export_download(State(st): State<AppState>, ctx: Ctx, Path(kind): P
             let rows: Vec<Row> = sqlx::query_as(
                 "SELECT t.id, t.posted_date, a.institution, coalesce(a.display_name, a.source_name), t.payee_normalized, t.description_raw,
                    coalesce(s.amount_cents, t.amount_cents), c.name, t.kind, coalesce(s.note, t.note), t.pending, s.id IS NOT NULL, t.source, coalesce(t.display_name, al.display_name),
-                   array_to_string(ARRAY(SELECT x.name FROM categories x WHERE x.id = ANY(t.also_category_ids) AND x.id IS DISTINCT FROM t.category_id ORDER BY x.name), ', ')
+                   array_to_string(ARRAY(SELECT x.name FROM categories x WHERE s.id IS NULL AND x.id = ANY(t.also_category_ids) AND x.id IS DISTINCT FROM t.category_id ORDER BY x.name), ', ')
                  FROM transactions t JOIN accounts a ON a.id = t.account_id AND a.duplicate_of IS NULL
                  LEFT JOIN payee_aliases al ON al.payee_normalized = t.payee_normalized
                  LEFT JOIN transaction_splits s ON s.transaction_id = t.id

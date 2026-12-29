@@ -11,13 +11,24 @@ export function CategoryMark({ c, fallback }: { c: Pick<Category, "key" | "color
 /** "🐶 Pets", or just "Pets" without an icon (for <option>s and titles). */
 export const categoryLabel = (c: Pick<Category, "name" | "icon">) => (c.icon ? `${c.icon} ${c.name}` : c.name)
 
-const SUGGESTED = [
-  "🏠", "💡", "🛒", "🍽️", "☕", "⛽", "🚗", "🚌", "✈️", "🏨", "🛍️", "📦", "📺", "🎵", "🎮", "🎬",
-  "🏥", "💊", "🦷", "💪", "💇", "🎓", "📚", "🎁", "❤️", "🐶", "🐱", "👶", "🧾", "🏦", "💳", "💸",
-  "💰", "📈", "🪙", "🔁", "📱", "💻", "🔧", "🌱", "🍺", "🍕", "🎉", "⚽", "🧳", "🏖️", "🚲", "🧺",
-]
+const SUGGESTED = {
+  "🏠": "House", "💡": "Light bulb", "🛒": "Shopping cart", "🍽️": "Plate", "☕": "Coffee", "⛽": "Gas pump",
+  "🚗": "Car", "🚌": "Bus", "✈️": "Airplane", "🏨": "Hotel", "🛍️": "Shopping bags", "📦": "Package",
+  "📺": "TV", "🎵": "Music", "🎮": "Game controller", "🎬": "Movies", "🏥": "Hospital", "💊": "Pill",
+  "🦷": "Tooth", "💪": "Muscle", "💇": "Haircut", "🎓": "Graduation cap", "📚": "Books", "🎁": "Gift",
+  "❤️": "Heart", "🐶": "Dog", "🐱": "Cat", "👶": "Baby", "🧾": "Receipt", "🏦": "Bank",
+  "💳": "Credit card", "💸": "Money with wings", "💰": "Money bag", "📈": "Rising chart", "🪙": "Coin", "🔁": "Repeat",
+  "📱": "Phone", "💻": "Laptop", "🔧": "Wrench", "🌱": "Plant", "🍺": "Beer", "🍕": "Pizza",
+  "🎉": "Party", "⚽": "Soccer ball", "🧳": "Suitcase", "🏖️": "Beach", "🚲": "Bicycle", "🧺": "Basket",
+}
 
-const COLORS = [
+/** The last emoji or symbol typed ("" when there's none): an icon is one of them, never a word. */
+export function lastEmoji(typed: string): string {
+  const each = typeof Intl.Segmenter === "function" ? [...new Intl.Segmenter().segment(typed)].map((s) => s.segment) : [...typed]
+  return each.filter((s) => /\p{Extended_Pictographic}|\p{Regional_Indicator}|\p{S}|\u20e3/u.test(s)).pop() ?? ""
+}
+
+export const COLORS = [
   "#338ced", "#16b8d6", "#00a888", "#0aac23", "#84cc16", "#d28e05", "#e76624", "#eb6263",
   "#e24d8b", "#c07be8", "#9887ef", "#6366f1", "#78716c", "#8b8f97", "#64748b", "#6b6f78",
 ]
@@ -104,10 +115,12 @@ export function AppearancePicker({ value, onChange }: { value: Look; onChange: (
           ) : (
             <>
               <div className="look-grid emojis">
-                {SUGGESTED.map((e) => (
+                {Object.entries(SUGGESTED).map(([e, name]) => (
                   <button
                     type="button"
                     key={e}
+                    aria-label={name}
+                    title={name}
                     aria-pressed={e === value.icon}
                     onClick={() => {
                       pickIcon(e)
@@ -120,11 +133,10 @@ export function AppearancePicker({ value, onChange }: { value: Look; onChange: (
               </div>
               <input
                 className="input"
-                maxLength={12}
                 placeholder="Or type or paste any emoji"
                 aria-label="Any emoji"
                 value={value.icon}
-                onChange={(e) => pickIcon(e.target.value.trim())}
+                onChange={(e) => (e.target.value.trim() ? lastEmoji(e.target.value) && pickIcon(lastEmoji(e.target.value)) : pickIcon(""))}
               />
             </>
           )}

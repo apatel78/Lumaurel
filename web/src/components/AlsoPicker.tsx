@@ -1,6 +1,7 @@
 import type { Category } from "../api"
-import { listed, optionLabel, parentsOf, pickerOrder } from "../categories"
+import { listed, parentsOf } from "../categories"
 import { CategoryMark } from "./CategoryMark"
+import { CategorySelect } from "./CategorySelect"
 
 /** The most categories besides the main one (the server's limit too). */
 const MAX_ALSO = 10
@@ -14,8 +15,7 @@ export const fitting = (also: number[], main: number, cats: Category[]) => {
 /** The categories something is filed under besides its main one: of the same kind, each with a ✕, and a way to add more. */
 export function AlsoPicker({ main, also, categories, onChange }: { main: Category; also: number[]; categories: Category[]; onChange: (ids: number[]) => void }) {
   // It counts in the ones its main category is under already, so they aren't offered.
-  const rest = also.length < MAX_ALSO ? pickerOrder(categories).filter((c) => c.kind === main.kind && !c.archived && c.id !== main.id && !also.includes(c.id) && !main.parent_ids?.includes(c.id)) : []
-  if (!also.length && !rest.length) return null
+  const more = also.length < MAX_ALSO
   return (
     <div className="also-in">
       {also.map((id) => {
@@ -32,17 +32,17 @@ export function AlsoPicker({ main, also, categories, onChange }: { main: Categor
           )
         )
       })}
-      {rest.length > 0 && (
-        <select className="also-add" aria-label="Add another category" value="" onChange={(e) => onChange([...also, Number(e.target.value)])}>
-          <option value="" disabled>
-            + Also list in…
-          </option>
-          {rest.map((c) => (
-            <option key={c.id} value={c.id}>
-              {optionLabel(c, categories)}
-            </option>
-          ))}
-        </select>
+      {more && (
+        <CategorySelect
+          className="also-add"
+          cats={categories}
+          kinds={[main.kind]}
+          without={[main.id, ...also, ...(main.parent_ids ?? [])]}
+          value={null}
+          label="Add another category"
+          placeholder="+ Also list in…"
+          onChange={(c) => c != null && onChange([...also, c])}
+        />
       )}
     </div>
   )

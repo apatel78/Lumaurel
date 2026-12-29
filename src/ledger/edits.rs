@@ -7,6 +7,7 @@ use uuid::Uuid;
 
 use crate::categorize::{classifier, engine};
 use crate::models::settings;
+use crate::util::pluralize;
 
 pub const MAX_IDS: usize = 2000;
 /// How many categories besides the main one.
@@ -98,6 +99,43 @@ pub async fn set_category(db: &mut PgConnection, ids: &[Uuid], category_id: i64,
     // Re-pair around the edit (e.g. the other side of an un-marked transfer).
     reclassify_around(&mut *db, ids).await?;
     Ok(None)
+}
+
+/// Leaves transactions without a category, and rules off them: you said none fits. Call inside a transaction.
+pub async fn no_category(db: &mut PgConnection, ids: &[Uuid]) -> Result<(), EditError> {
+    let rows: Vec<(Uuid, i64, String, String)> =
+        sqlx::query_as("SELECT t.id, t.amount_cents, a.account_type, t.description_raw FROM transactions t JOIN accounts a ON a.id = t.account_id WHERE t.id = ANY($1)")
+            .bind(ids)
+            .fetch_all(&mut *db)
+            .await?;
+    if rows.is_empty() {
+        return invalid("Transaction not found");
+    }
+    sqlx::query("DELETE FROM transaction_splits WHERE transaction_id = ANY($1)").bind(ids).execute(&mut *db).await?;
+    for (id, amount, account_type, description) in &rows {
+        sqlx::query(
+            "UPDATE transactions SET category_id = NULL, category_locked = true, category_once = true, also_category_ids = '{}', kind = $2, transfer_group_id = NULL, updated_at = now() WHERE id = $1",
+        )
+        .bind(id)
+        .bind(engine::derive_kind(None, *amount, account_type, description))
+        .execute(&mut *db)
+        .await?;
+    }
+    reclassify_around(db, ids).await?;
+    Ok(())
+}
+
+/// Where these ended up, in words: "3 transactions recategorized, 10 now uncategorized".
+pub async fn where_to(db: &mut PgConnection, ids: &[Uuid]) -> sqlx::Result<String> {
+    let none: i64 = sqlx::query_scalar("SELECT count(*) FROM transactions WHERE id = ANY($1) AND category_id IS NULL").bind(ids).fetch_one(db).await?;
+    let filed = ids.len() as i64 - none;
+    Ok(match (filed, none) {
+        (0, 0) => "No transactions changed".into(),
+        (0, 1) => "1 transaction is now uncategorized".into(),
+        (0, n) => format!("{n} transactions are now uncategorized"),
+        (n, 0) => format!("{} recategorized", pluralize(n, "transaction")),
+        (n, u) => format!("{} recategorized, {u} now uncategorized", pluralize(n, "transaction")),
+    })
 }
 
 /// Saves a rule for each payee of these transactions, for new ones. `also`: the other categories it files them under;
@@ -236,6 +274,47 @@ pub async fn remember(db: &mut PgConnection) -> sqlx::Result<()> {
 /// Keeps what the change touched, so it can be taken back: the picked rows, and any that
 /// were re-filed along with them (merchant memory, transfer pairs). Returns what `undo_bulk` takes to undo this one.
 pub async fn keep_changes(db: &mut PgConnection, ids: &[Uuid]) -> sqlx::Result<Uuid> {
+    keep(db, ids, serde_json::Value::Null).await
+}
+
+/// A rule as it's stored, for `keep_rule_change`. Ask before changing it.
+pub async fn rule_row(db: &mut PgConnection, id: i64) -> sqlx::Result<Option<serde_json::Value>> {
+    sqlx::query_scalar("SELECT to_jsonb(r) FROM category_rules r WHERE id = $1").bind(id).fetch_optional(db).await
+}
+
+/// `keep_changes` for turning a rule on or off, or deleting it: undoing it brings the rule back too.
+pub async fn keep_rule_change(db: &mut PgConnection, was: serde_json::Value, deleted: bool) -> sqlx::Result<Uuid> {
+    keep(db, &[], serde_json::json!({ "was": was, "deleted": deleted })).await
+}
+
+async fn undo_rule(db: &mut PgConnection, change: &serde_json::Value) -> sqlx::Result<()> {
+    if change["deleted"] == true {
+        // Not beside one you've made for the same thing since, nor for a category or account that's gone.
+        sqlx::query(
+            "INSERT INTO category_rules SELECT r.* FROM jsonb_populate_record(NULL::category_rules, $1) r
+             WHERE EXISTS (SELECT 1 FROM categories c WHERE c.id = r.set_category_id) AND (r.account_id IS NULL OR EXISTS (SELECT 1 FROM accounts a WHERE a.id = r.account_id))
+               AND NOT EXISTS (SELECT 1 FROM category_rules x WHERE (x.field, x.match, x.pattern) = (r.field, r.match, r.pattern) AND x.account_id IS NOT DISTINCT FROM r.account_id
+                                 AND x.amount_min_cents IS NOT DISTINCT FROM r.amount_min_cents AND x.amount_max_cents IS NOT DISTINCT FROM r.amount_max_cents)
+             ON CONFLICT DO NOTHING",
+        )
+    } else {
+        sqlx::query("UPDATE category_rules SET enabled = ($1->>'enabled')::boolean WHERE id = ($1->>'id')::bigint")
+    }
+    .bind(&change["was"])
+    .execute(&mut *db)
+    .await?;
+    // Other categories deleted since stay gone.
+    sqlx::query(
+        "UPDATE category_rules r SET also_category_ids = ARRAY(SELECT x.id FROM unnest(r.also_category_ids) WITH ORDINALITY AS x(id, n) JOIN categories c ON c.id = x.id ORDER BY x.n)
+         WHERE r.id = ($1->>'id')::bigint",
+    )
+    .bind(&change["was"])
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+async fn keep(db: &mut PgConnection, ids: &[Uuid], rule: serde_json::Value) -> sqlx::Result<Uuid> {
     let before: Option<serde_json::Value> = sqlx::query_scalar(
         "SELECT jsonb_agg(to_jsonb(b) || jsonb_build_object('after', jsonb_build_object('category_id', t.category_id, 'category_locked', t.category_locked, 'also', t.also_category_ids, 'splits',
            coalesce((SELECT jsonb_agg(to_jsonb(s) ORDER BY s.id) FROM transaction_splits s WHERE s.transaction_id = t.id), '[]'))))
@@ -257,7 +336,7 @@ pub async fn keep_changes(db: &mut PgConnection, ids: &[Uuid]) -> sqlx::Result<U
     // clock_timestamp: the latest is the latest even among changes in one transaction.
     sqlx::query("INSERT INTO app_settings (key, value, updated_at) VALUES ($1, $2, clock_timestamp())")
         .bind(format!("{UNDO}{change}"))
-        .bind(serde_json::json!({ "rows": before, "rules": rules }))
+        .bind(serde_json::json!({ "rows": before, "rules": rules, "rule": rule }))
         .execute(&mut *db)
         .await?;
     sqlx::query(
@@ -272,9 +351,17 @@ pub async fn keep_changes(db: &mut PgConnection, ids: &[Uuid]) -> sqlx::Result<U
     Ok(change)
 }
 
-/// Puts a bulk change back (the last one for None), except what you've filed differently since. Returns how many transactions went back
-/// and how many were left alone. Call inside a transaction.
-pub async fn undo_bulk(db: &mut PgConnection, change: Option<Uuid>) -> Result<(u64, u64), EditError> {
+pub struct Undone {
+    /// How many transactions went back.
+    pub back: u64,
+    /// How many were left alone: you've filed them differently since.
+    pub left: u64,
+    /// It was a change to a rule.
+    pub rule: bool,
+}
+
+/// Puts a change back (the last one for None), except what you've filed differently since. Call inside a transaction.
+pub async fn undo_bulk(db: &mut PgConnection, change: Option<Uuid>) -> Result<Undone, EditError> {
     let kept: Option<serde_json::Value> = sqlx::query_scalar(
         "DELETE FROM app_settings WHERE key = (SELECT key FROM app_settings WHERE key LIKE $1 || '%' AND ($2::text IS NULL OR key = $1 || $2) ORDER BY updated_at DESC LIMIT 1) RETURNING value",
     )
@@ -282,8 +369,9 @@ pub async fn undo_bulk(db: &mut PgConnection, change: Option<Uuid>) -> Result<(u
     .bind(change.map(|c| c.to_string()))
     .fetch_optional(&mut *db)
     .await?;
-    let Some(kept) = kept.filter(|v| v["rows"].is_array()) else { return invalid("Nothing to undo") };
-    let before = kept["rows"].clone();
+    let Some(kept) = kept.filter(|v| v["rows"].is_array() || v["rule"].is_object()) else { return invalid("Nothing to undo") };
+    // A rule that filed nothing has no rows.
+    let before = if kept["rows"].is_array() { kept["rows"].clone() } else { serde_json::json!([]) };
     let restored: Vec<Uuid> = sqlx::query_scalar(
         "UPDATE transactions t SET category_id = (SELECT c.id FROM categories c WHERE c.id = b.category_id), category_locked = b.category_locked, category_once = coalesce(b.category_once, false),
            kind = b.kind, transfer_group_id = b.transfer_group_id, also_category_ids = coalesce(b.also_category_ids, '{}'), updated_at = now()
@@ -306,13 +394,17 @@ pub async fn undo_bulk(db: &mut PgConnection, change: Option<Uuid>) -> Result<(u
     .execute(&mut *db)
     .await?;
     undo_rules(&mut *db, &kept["rules"]).await?;
+    let rule = kept["rule"].is_object();
+    if rule {
+        undo_rule(&mut *db, &kept["rule"]).await?;
+    }
     let all: Vec<Uuid> = before.as_array().into_iter().flatten().filter_map(|b| b["id"].as_str()?.parse().ok()).collect();
     let left: i64 = sqlx::query_scalar("SELECT count(*) FROM transactions WHERE id = ANY($1) AND id <> ALL($2)").bind(&all).bind(&restored).fetch_one(&mut *db).await?;
     if left > 0 {
         // One side of a transfer may have been filed as something else meanwhile.
         reclassify_around(&mut *db, &restored).await?;
     }
-    Ok((restored.len() as u64, left as u64))
+    Ok(Undone { back: restored.len() as u64, left: left as u64, rule })
 }
 
 /// The categories to file under besides `main`, without repeats: of its kind, and not too many. `had`: the ones it's in now.
@@ -359,8 +451,8 @@ pub async fn set_categories(db: &mut PgConnection, ids: &[Uuid], category_id: i6
 }
 
 /// Files a transaction under these categories as well as its main one, replacing the ones it had. They're of the main one's
-/// kind. A rule can set them too; merchant memory only ever picks the main category.
-pub async fn set_also(db: &mut PgConnection, id: Uuid, ids: &[i64]) -> Result<(), EditError> {
+/// kind. A rule can set them too; merchant memory only ever picks the main category. Returns the ones it had.
+pub async fn set_also(db: &mut PgConnection, id: Uuid, ids: &[i64]) -> Result<Vec<i64>, EditError> {
     let row: Option<(Option<i64>, Vec<i64>, bool)> = sqlx::query_as(
         "SELECT category_id, also_category_ids, EXISTS (SELECT 1 FROM transaction_splits s WHERE s.transaction_id = t.id) FROM transactions t WHERE id = $1 FOR UPDATE",
     )
@@ -380,7 +472,7 @@ pub async fn set_also(db: &mut PgConnection, id: Uuid, ids: &[i64]) -> Result<()
         .bind(&also)
         .execute(&mut *db)
         .await?;
-    Ok(())
+    Ok(had)
 }
 
 pub struct SplitLine {
@@ -408,6 +500,9 @@ pub async fn save_splits(db: &mut PgConnection, id: Uuid, lines: &[SplitLine]) -
     }
     if lines.iter().any(|l| l.amount_cents == 0) {
         return invalid("Each line needs an amount");
+    }
+    if lines.iter().enumerate().any(|(i, l)| lines[..i].iter().any(|x| x.category_id == l.category_id)) {
+        return invalid("Pick a different category for each line");
     }
     let ctx = classifier::load_context(&mut *db).await?;
     // An archived category takes nothing new, but what's already in it can stay.
@@ -444,8 +539,9 @@ pub async fn save_splits(db: &mut PgConnection, id: Uuid, lines: &[SplitLine]) -
     } else {
         "expense"
     };
+    // Its other categories stay noted, unused, for when the split is taken off.
     sqlx::query(
-        "UPDATE transactions SET category_locked = true, kind = $2, also_category_ids = '{}', updated_at = now(),
+        "UPDATE transactions SET category_locked = true, kind = $2, updated_at = now(),
            transfer_group_id = CASE WHEN $2 = 'transfer' THEN transfer_group_id END WHERE id = $1",
     )
     .bind(id)
