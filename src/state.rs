@@ -16,6 +16,7 @@ pub struct Keys {
     pub sessions: Vec<u8>,
     pub recovery: Vec<u8>,
     pub enroll: Vec<u8>,
+    pub agent: Vec<u8>,
     pub cookies: Key,
 }
 
@@ -33,6 +34,7 @@ impl Keys {
             sessions: derive(secret, "owner-sessions"),
             recovery: derive(secret, "recovery-codes"),
             enroll: derive(secret, "enroll-links"),
+            agent: derive(secret, "agent-tokens"),
             cookies: Key::from(&cookie_key),
         }
     }

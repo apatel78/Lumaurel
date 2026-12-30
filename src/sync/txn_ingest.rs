@@ -90,8 +90,8 @@ pub fn match_pending_to_posted(pending: &[(Uuid, NaiveDate, i64)], posted: &[(St
 }
 
 const UPSERT: &str = "INSERT INTO transactions (account_id, source_txn_id, posted_date, transacted_date, amount_cents, description_raw, payee_raw,
-    payee_normalized, memo, pending, kind, source, raw, created_at, updated_at)
-  VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $14)
+    payee_normalized, memo, pending, kind, source, raw, created_at, first_seen_at, updated_at)
+  VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $14, $14)
   ON CONFLICT (account_id, source_txn_id) DO UPDATE SET
     posted_date = excluded.posted_date, transacted_date = excluded.transacted_date, amount_cents = excluded.amount_cents,
     description_raw = excluded.description_raw, payee_raw = excluded.payee_raw, payee_normalized = excluded.payee_normalized,

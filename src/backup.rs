@@ -16,8 +16,8 @@ use serde::{Deserialize, Serialize};
 use sqlx::{Connection, PgConnection};
 
 /// Sign-in, bank keys and the app's own bookkeeping never leave.
-const LEFT_OUT: [&str; 10] = [
-    "_sqlx_migrations", "auth_attempts", "connections", "enroll_links", "owner_sessions", "passkeys", "provider_requests", "recovery_codes", "sync_runs", "webauthn_challenges",
+const LEFT_OUT: [&str; 11] = [
+    "_sqlx_migrations", "agent_tokens", "auth_attempts", "connections", "enroll_links", "owner_sessions", "passkeys", "provider_requests", "recovery_codes", "sync_runs", "webauthn_challenges",
 ];
 /// Settings that belong to this copy of the app rather than to your data.
 const OWN_SETTINGS: &str = "(key IN ('setup_tokens_used', 'webauthn_user_uuid', 'demo_requires_passkey', 'plaid_keys', 'card_catalog') OR key LIKE 'bulk_undo%' OR key LIKE 'ignore_undo%' OR key LIKE 'backfill:%' OR key LIKE 'sync_claim:%')";
@@ -146,6 +146,8 @@ pub async fn restore(db: &mut PgConnection, bytes: &[u8]) -> Result<Restored, Ba
         let only = if t == "app_settings" { format!("WHERE NOT {OWN_SETTINGS}") } else { String::new() };
         sqlx::query(&format!(r#"INSERT INTO "{t}" ({into}) SELECT {from} FROM jsonb_populate_recordset(NULL::"{t}", $1::jsonb) x {only}"#)).bind(json).execute(&mut *tx).await?;
     }
+    // A backup from before first_seen_at: they were first seen when they were added, not now.
+    sqlx::query("UPDATE transactions t SET first_seen_at = t.created_at WHERE NOT coalesce($1::jsonb->0 ? 'first_seen_at', true)").bind(rows["transactions"]).execute(&mut *tx).await?;
     // New rows are numbered after the restored ones.
     let numbered: Vec<(String, String)> = sqlx::query_as(
         "SELECT table_name::text, column_name::text FROM information_schema.columns WHERE table_schema = 'public' AND pg_get_serial_sequence(quote_ident(table_name), column_name) IS NOT NULL",

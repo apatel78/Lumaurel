@@ -1,6 +1,7 @@
 //! The web app: pages, forms and the machine endpoints.
 
 pub mod accounts;
+pub mod agent;
 pub mod api;
 pub mod api_pages;
 pub mod api_v1;
@@ -68,6 +69,8 @@ pub fn router(st: AppState, static_dir: &str) -> Router {
         // Small bodies everywhere (sign-in JSON, forms); only CSV imports get the large limit.
         .layer(DefaultBodyLimit::max(SMALL_BODY_LIMIT))
         .layer(from_fn_with_state(st.clone(), core::csrf))
+        // Before the two checks above and every page's own: an agent's token decides alone.
+        .layer(from_fn_with_state(st.clone(), agent::guard))
         .layer(axum::middleware::from_fn(core::headers))
         // Phones on slow connections download about a third as much.
         .layer(CompressionLayer::new())
@@ -146,6 +149,8 @@ fn owner_routes() -> Router<AppState> {
         .route("/settings/security/sessions/{id}/revoke", post(settings::revoke_session))
         .route("/settings/security/recovery_codes", post(settings::regenerate_codes))
         .route("/settings/security/enroll_link", post(settings::enroll_link))
+        .route("/settings/security/agent_tokens", post(settings::create_agent_token))
+        .route("/settings/security/agent_tokens/{id}/revoke", post(settings::revoke_agent_token))
         .route("/settings/import", get(settings::import_page).post(settings::run_import).layer(import_limit()))
         .route("/settings/import/inspect", post(settings::inspect_import).layer(import_limit()))
         .route("/settings/import/{id}/undo", post(settings::undo_import))
@@ -156,6 +161,8 @@ fn owner_routes() -> Router<AppState> {
         .route("/settings/export/{kind}", get(settings::export_download))
         // JSON for the React app in web/ (served from /app/).
         .route("/api/v1/overview", get(api_v1::overview))
+        // For a personal assistant with a token; the others it may use are listed in agent.rs.
+        .route("/api/v1/agent/new", get(agent::new_transactions))
         .route("/api/v1/transactions", get(api_v1::transactions).post(by_hand::create))
         .route("/api/v1/transactions/{id}", post(by_hand::update))
         .route("/api/v1/transactions/{id}/delete", post(by_hand::delete))
