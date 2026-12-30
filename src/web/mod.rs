@@ -10,6 +10,7 @@ pub mod review;
 pub mod rewards;
 pub mod auth;
 pub mod by_hand;
+pub mod contributions;
 pub mod core;
 pub mod coverage;
 pub mod home;
@@ -201,6 +202,11 @@ fn owner_routes() -> Router<AppState> {
         .route("/api/v1/accounts/{id}", get(api_pages::account))
         .route("/api/v1/accounts/arrange", post(accounts::arrange))
         .route("/api/v1/cards", get(rewards::cards))
+        .route("/api/v1/contributions", get(contributions::show))
+        .route("/api/v1/contributions/settings", post(contributions::save_settings))
+        .route("/api/v1/contributions/totals", post(contributions::save_total))
+        .route("/api/v1/contributions/totals/{id}/delete", post(contributions::delete_total))
+        .route("/api/v1/transactions/{id}/contribution", get(contributions::one).post(contributions::choose))
         .route("/api/v1/cards/{id}", post(rewards::save))
         .route("/api/v1/categories", get(api_pages::categories))
         .route("/api/v1/settings", get(api_pages::settings))

@@ -8,6 +8,7 @@ import { SplitEditor } from "./SplitEditor"
 import { AlsoNote, AlsoPicker } from "./AlsoPicker"
 import { PANEL_CHANGE } from "./Toast"
 import { CategorySelect } from "./CategorySelect"
+import { TaxYearSection } from "./Contributions"
 
 /**
  * The row whose panel is open. A change can take it out of the list you're on (filed, so no longer To review):
@@ -273,6 +274,8 @@ export function TxnPanel({ t, categories, trips, onClose, run }: Props) {
             </>
           )}
         </section>
+
+        {t.amount_cents > 0 && !t.pending && (t.account_type === "retirement" || t.account_type === "hsa") && <TaxYearSection id={t.id} version={t} run={run} />}
 
         <section className="panel-sec">
           <h3>Trip</h3>

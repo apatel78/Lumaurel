@@ -1198,3 +1198,22 @@ button.also-add { width: auto; }
 .rate-edit .form-grid { width: 100%; max-width: none; margin: 0; }
 .rate-edit .form-grid .input { width: 100%; min-width: 0; }
 @media (max-width: 640px) { .rate-edit .form-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+
+/* IRA and HSA contributions for a tax year */
+.contrib .month-switch span { min-width: 52px; }
+.contrib-top { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 16px; margin-bottom: 10px; font-size: 14px; }
+.contrib-top b { font-size: 24px; font-weight: 600; }
+.contrib-note { margin: 8px 0 0; font-size: 13px; color: var(--text-2); }
+.contrib > .rec-list { margin-top: 10px; }
+.contrib-line > .rec { border-top: 1px solid var(--line-row); }
+.contrib-line .t .link-btn { margin-left: 8px; }
+.contrib-form { border: 1px solid var(--line); border-radius: 10px; padding: 14px; margin-bottom: 14px; }
+.contrib-form .hint { margin: 0; }
+.contrib-deposits { margin-left: 16px; }
+.contrib-deposits .select { width: 170px; }
+.contrib-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding-top: 14px; border-top: 1px solid var(--line-row); }
+.contrib-foot .link-btn { align-self: center; padding-block: 0; }
+@media (max-width: 640px) {
+  .contrib-deposits { margin-left: 0; }
+  .contrib-deposits .select { flex: 1 1 100%; width: auto; }
+}

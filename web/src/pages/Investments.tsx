@@ -5,6 +5,7 @@ import { api, type InvestPage, type LoanTerms, type LoansPage } from "../api"
 import { typeColor, cap, costBasis, payoff, money, shortDate, pct, percents, securityTypeLabel, securityTypeOne, shareOf, signed, shares, parseDate, toInput, txnDate, within } from "../format"
 import { AreaChart } from "../components/Charts"
 import { MonthBars, PageHead, PERIODS, Stat } from "../components/Bits"
+import { ContributionsCard } from "../components/Contributions"
 import { Card, FoldCard, FoldHead, useCollapsed } from "../components/Fold"
 import { Rebalance } from "../components/Rebalance"
 import type { PageProps } from "./types"
@@ -371,7 +372,10 @@ export function InvestmentsPage({ version, run }: PageProps) {
       </PageHead>
       {trouble}
       {d.empty ? (
+        <>
         <div className="card empty">No investment accounts yet. <a href="/settings/connections">Connect a brokerage</a> or <a href="#/accounts?add=1">add one by hand</a></div>
+        <ContributionsCard kind="ira" version={version} run={run} />
+        </>
       ) : (
         <>
           <div className="kpis">
@@ -420,6 +424,7 @@ export function InvestmentsPage({ version, run }: PageProps) {
               </div>
             </Card>
           </div>
+          <ContributionsCard kind="ira" version={version} run={run} />
           <Rebalance key={d.selected?.join() ?? "all"} d={d} run={run} />
           <Holdings d={d} />
         </>
@@ -428,7 +433,7 @@ export function InvestmentsPage({ version, run }: PageProps) {
   )
 }
 
-export function HsaPage({ version }: PageProps) {
+export function HsaPage({ version, run }: PageProps) {
   const { d, trouble, waiting, setPeriod } = useInvest("hsa", version)
   if (!d) return waiting
   const h = d.hsa
@@ -439,16 +444,20 @@ export function HsaPage({ version }: PageProps) {
       </PageHead>
       {trouble}
       {d.empty || !h ? (
+        <>
         <div className="card empty">No HSA account yet. <a href="/settings/connections">Connect one</a>, or <a href="#/accounts?add=1">add it by hand</a> (type “HSA”)</div>
+        <ContributionsCard kind="hsa" version={version} run={run} />
+        </>
       ) : (
         <>
           <div className="kpis">
             <Stat label="Balance" value={money(h.total_cents)} sub={d.holdings.length ? `${money(h.invested_cents)} invested · ${money(h.cash_cents)} cash` : undefined} />
-            <Stat label={`${h.year} deposits`} value={money(h.deposits_ytd_cents)} tone="good" />
+            <Stat label={`${h.year} contributions`} value={money(h.contributed_cents)} tone="good" sub={h.at_least ? "Some of the year is missing" : undefined} />
             <Stat label={`${h.year} withdrawals`} value={money(h.withdrawals_ytd_cents)} />
             <Stat label="Market gain" rate={d.chart.length > 1 ? d.perf!.return_rate : null} value={d.chart.length > 1 ? signed(d.perf!.gain_cents) : "—"} tone={d.chart.length < 2 ? undefined : d.perf!.gain_cents >= 0 ? "good" : "bad"} sub={d.chart.length < 2 ? "Not enough history yet" : periodPhrase(d.period.key, d.perf!.start, d.perf!.finish)} />
           </div>
           <Perf d={d} label="HSA value" picker={<PeriodPicker value={d.period.key} onChange={setPeriod} />} />
+          <ContributionsCard kind="hsa" version={version} run={run} />
           <Holdings d={d} />
         </>
       )}

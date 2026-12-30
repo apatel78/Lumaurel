@@ -65,6 +65,22 @@ export function Stat({ label, value, sub, tone, rate, rateTone = tone, rateTitle
   )
 }
 
+/** Steps through years, newest first in the list. */
+export function YearSwitch({ year, years, onPick }: { year: number; years: number[]; onPick: (y: number) => void }) {
+  const now = years.indexOf(year)
+  return (
+    <div className="month-switch">
+      <button type="button" className="icon-btn" aria-label="Previous year" aria-disabled={now < 0 || now >= years.length - 1} onClick={() => now >= 0 && now < years.length - 1 && onPick(years[now + 1])}>
+        <IPrev />
+      </button>
+      <span>{year}</span>
+      <button type="button" className="icon-btn" aria-label="Next year" aria-disabled={now <= 0} onClick={() => now > 0 && onPick(years[now - 1])}>
+        <INext />
+      </button>
+    </div>
+  )
+}
+
 /** The arrow back to a parent page, top left of the header. No text, just the arrow. */
 export function BackLink({ href, label }: { href: string; label: string }) {
   return (

@@ -1,0 +1,218 @@
+//! What went into your IRAs and HSAs for a tax year.
+
+use std::collections::HashMap;
+
+use axum::extract::{Path, Query, State};
+use axum::response::IntoResponse;
+use axum::Json;
+use chrono::{Datelike, NaiveDate};
+use serde::Deserialize;
+use serde_json::json;
+use uuid::Uuid;
+
+use super::core::*;
+use crate::contributions::{self as contrib, Family, Prefs};
+use crate::money;
+use crate::state::AppState;
+use crate::util::typed_name;
+
+#[derive(Deserialize)]
+pub struct Asked {
+    kind: Family,
+    year: Option<i32>,
+}
+
+/// GET /api/v1/contributions?kind=ira|hsa&year=
+pub async fn show(State(st): State<AppState>, ctx: Ctx, Query(q): Query<Asked>) -> Res {
+    let mut conn = st.db.acquire().await?;
+    let limits = contrib::limits(&mut conn, st.http.as_ref(), chrono::Utc::now()).await?;
+    let prefs = Prefs::load(&mut conn).await?;
+    let years = contrib::years(&mut conn, q.kind, ctx.today).await?;
+    let now = ctx.today.year();
+    let year = q.year.filter(|y| years.contains(y)).unwrap_or(now);
+    let y = contrib::year(&mut conn, q.kind, year, ctx.today, &limits, &prefs).await?;
+    // Until the deadline, what still fits in the year before.
+    let before = if year == now && ctx.today <= contrib::deadline(now - 1) {
+        let b = contrib::year(&mut conn, q.kind, now - 1, ctx.today, &limits, &prefs).await?;
+        b.limit_cents.map(|l| json!({ "year": b.year, "left_cents": l - b.total_cents, "at_least": b.at_least, "deadline": b.deadline })).filter(|b| b["left_cents"].as_i64() > Some(0))
+    } else {
+        None
+    };
+    let accounts = contrib::accounts(&mut conn, q.kind).await?;
+    let own = prefs.years.get(&year).cloned().unwrap_or_default();
+    Ok(Json(json!({ "today": ctx.today, "years": years, "y": y, "before": before, "accounts": accounts, "birth_year": prefs.birth_year, "own": own })).into_response())
+}
+
+#[derive(Deserialize)]
+pub struct Settings {
+    kind: Family,
+    year: i32,
+    #[serde(default)]
+    birth_year: String,
+    #[serde(default)]
+    family: bool,
+    /// Empty: the usual limit.
+    #[serde(default)]
+    limit: String,
+    #[serde(default)]
+    roth_limit: String,
+    /// The accounts whose kind changed.
+    #[serde(default)]
+    accounts: HashMap<Uuid, String>,
+}
+
+/// Dollars above 0 up to a million, or None when left empty.
+fn amount(s: &str) -> Result<Option<i64>, ()> {
+    if s.trim().is_empty() {
+        return Ok(None);
+    }
+    money::parse_dollars(s).ok().filter(|c| (0..=100_000_000).contains(c)).map(Some).ok_or(())
+}
+
+/// POST /api/v1/contributions/settings
+pub async fn save_settings(State(st): State<AppState>, ctx: Ctx, Json(b): Json<Settings>) -> Res {
+    let refuse = |why: &str| Ok(ctx.redirect_alert("/investments", why));
+    let now = ctx.today.year();
+    let birth_year = match b.birth_year.trim() {
+        "" => None,
+        s => match s.parse::<i32>() {
+            Ok(y) if (now - 120..=now).contains(&y) => Some(y),
+            _ => return refuse("Enter the year you were born, like 1990"),
+        },
+    };
+    let (Ok(limit), Ok(roth)) = (amount(&b.limit), amount(&b.roth_limit)) else { return refuse("Enter each limit as an amount, like 7,500") };
+    if !(now - 21..=now + 1).contains(&b.year) {
+        return refuse("Pick a year");
+    }
+    if !b.accounts.values().all(|k| b.kind.kinds().contains(&k.as_str())) {
+        return refuse("Pick what each account is");
+    }
+    let mut tx = st.db.begin().await?;
+    // Two saves at once don't lose each other's.
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext('contributions'))").execute(&mut *tx).await?;
+    let mut prefs = Prefs::load(&mut tx).await?;
+    prefs.birth_year = birth_year;
+    let was_family = prefs.family(b.year);
+    let y = prefs.years.entry(b.year).or_default();
+    match b.kind {
+        Family::Ira => (y.ira_cents, y.roth_cents) = (limit, roth),
+        Family::Hsa => {
+            y.hsa_cents = limit;
+            if was_family != b.family {
+                y.hsa_family = Some(b.family);
+            }
+        }
+    }
+    prefs.save(&mut tx).await?;
+    for (id, kind) in &b.accounts {
+        // On its other copies too, so there's one answer whichever is shown.
+        sqlx::query("UPDATE accounts SET tax_kind = $2 WHERE account_type = $3 AND (id = $1 OR duplicate_of = $1)").bind(id).bind(kind).bind(b.kind.account_type()).execute(&mut *tx).await?;
+    }
+    tx.commit().await?;
+    Ok(ctx.redirect_notice("/investments", "Saved"))
+}
+
+#[derive(Deserialize)]
+pub struct Total {
+    /// The one being changed.
+    id: Option<i64>,
+    /// None: an account that isn't linked, by name.
+    account_id: Option<Uuid>,
+    #[serde(default)]
+    name: String,
+    kind: String,
+    year: i32,
+    amount: String,
+    as_of: NaiveDate,
+}
+
+/// POST /api/v1/contributions/totals: what an account had taken for a year, as of a day.
+pub async fn save_total(State(st): State<AppState>, ctx: Ctx, Json(b): Json<Total>) -> Res {
+    let refuse = |why: &str| Ok(ctx.redirect_alert("/investments", why));
+    let Ok(Some(cents)) = amount(&b.amount) else { return refuse("Enter how much went in, like 3,000 (0 if nothing)") };
+    let family = if b.kind == "hsa" { Family::Hsa } else { Family::Ira };
+    if !["roth", "traditional", "hsa"].contains(&b.kind.as_str()) {
+        return refuse("Pick what kind of account it is");
+    }
+    if !(ctx.today.year() - 21..=ctx.today.year()).contains(&b.year) {
+        return refuse("Pick a year");
+    }
+    // The day before the year starts says nothing went in earlier than what's here.
+    if b.as_of > ctx.today || b.as_of.year() < b.year {
+        return refuse(&format!("Pick a day in {} or after, up to today", b.year));
+    }
+    let mut tx = st.db.begin().await?;
+    let name: String = match b.account_id {
+        Some(id) => {
+            let found: Option<String> = sqlx::query_scalar("SELECT left(coalesce(display_name, source_name), 100) FROM accounts WHERE id = $1 AND account_type = $2").bind(id).bind(family.account_type()).fetch_optional(&mut *tx).await?;
+            match found {
+                Some(n) => n,
+                None => return refuse("That account no longer exists"),
+            }
+        }
+        None => typed_name(&b.name).chars().take(100).collect(),
+    };
+    if name.is_empty() {
+        return refuse("Give the account a name");
+    }
+    if let Some(account) = b.account_id {
+        // The latest you typed is the one that counts, whichever copy it was typed on.
+        sqlx::query("DELETE FROM contribution_totals WHERE year = $2 AND account_id IN (SELECT id FROM accounts WHERE id = $1 OR duplicate_of = $1)").bind(account).bind(b.year as i16).execute(&mut *tx).await?;
+    } else if let Some(id) = b.id {
+        let n = sqlx::query("UPDATE contribution_totals SET name = $2, kind = $3, cents = $4, as_of = $5 WHERE id = $1 AND account_id IS NULL")
+            .bind(id)
+            .bind(&name)
+            .bind(&b.kind)
+            .bind(cents)
+            .bind(b.as_of)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+        if n == 0 {
+            return refuse("That one no longer exists");
+        }
+        tx.commit().await?;
+        return Ok(ctx.redirect_notice("/investments", "Saved"));
+    }
+    sqlx::query("INSERT INTO contribution_totals (account_id, name, kind, year, cents, as_of) VALUES ($1, $2, $3, $4, $5, $6)")
+        .bind(b.account_id)
+        .bind(&name)
+        .bind(&b.kind)
+        .bind(b.year as i16)
+        .bind(cents)
+        .bind(b.as_of)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(ctx.redirect_notice("/investments", "Saved"))
+}
+
+/// POST /api/v1/contributions/totals/{id}/delete
+pub async fn delete_total(State(st): State<AppState>, ctx: Ctx, Path(id): Path<i64>) -> Res {
+    sqlx::query("DELETE FROM contribution_totals WHERE id = $1").bind(id).execute(&st.db).await?;
+    Ok(ctx.redirect_notice("/investments", "Removed"))
+}
+
+/// GET /api/v1/transactions/{id}/contribution: null when it isn't money into an IRA or HSA.
+pub async fn one(State(st): State<AppState>, Path(id): Path<Uuid>) -> Res {
+    let mut conn = st.db.acquire().await?;
+    Ok(Json(json!({ "deposit": contrib::deposit(&mut conn, id).await? })).into_response())
+}
+
+#[derive(Deserialize)]
+pub struct Choice {
+    /// 0: not a contribution. None: worked out again.
+    year: Option<i32>,
+}
+
+/// POST /api/v1/transactions/{id}/contribution
+pub async fn choose(State(st): State<AppState>, ctx: Ctx, Path(id): Path<Uuid>, Json(b): Json<Choice>) -> Res {
+    let mut tx = st.db.begin().await?;
+    let Some(d) = contrib::deposit(&mut tx, id).await? else { return Ok(ctx.redirect_alert("/investments", "That isn't a deposit into an IRA or HSA")) };
+    if b.year.is_some_and(|y| y != 0 && !d.years.contains(&y)) {
+        return Ok(ctx.redirect_alert("/investments", "It can only count for the year it was made, or the one before until the April deadline"));
+    }
+    sqlx::query("UPDATE transactions SET contribution_year = $2, updated_at = now() WHERE id = $1").bind(id).bind(b.year.map(|y| y as i16)).execute(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(ctx.redirect_notice("/investments", "Saved"))
+}

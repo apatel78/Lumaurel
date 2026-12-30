@@ -14,6 +14,7 @@ use uuid::Uuid;
 
 use super::api_v1::txn_json;
 use super::core::*;
+use crate::contributions;
 use crate::recurring;
 use crate::categorize::payees;
 use crate::income::{detect, sources};
@@ -362,11 +363,22 @@ async fn invest_page(st: &AppState, ctx: &Ctx, q: &InvestQuery, hsa: bool) -> Re
         let total: i64 = series_by.values().map(|s| performance::value_on(s, today).unwrap_or(0)).sum();
         let invested: i64 = holdings.iter().filter(|h| h.security_type != "cash").map(|h| h.value_cents).sum();
         let jan1 = NaiveDate::from_ymd_opt(today.year(), 1, 1).unwrap_or(today);
-        // Real deposits this year, whatever period the chart shows.
+        // The same total as the contributions card's.
+        let prefs = contributions::Prefs::load(&mut conn).await?;
+        let limits = contributions::limits(&mut conn, st.http.as_ref(), chrono::Utc::now()).await?;
+        let put_in = contributions::year(&mut conn, contributions::Family::Hsa, today.year(), today, &limits, &prefs).await?;
+        // Real withdrawals this year, whatever period the chart shows. One that arrived in another of your HSAs only moved.
         let moved = report::moves(&mut conn, &ids).await?;
-        let ytd = || moved.values().flatten().filter(|m| m.date >= jan1 && m.date <= today);
+        let mut arrived: Vec<(Uuid, NaiveDate, i64)> = moved.iter().flat_map(|(id, l)| l.iter().filter(|m| m.cents > 0 && !m.refund).map(|m| (*id, m.date, m.cents))).collect();
+        let mut withdrawn = 0;
+        for (id, m) in moved.iter().flat_map(|(id, l)| l.iter().map(move |m| (id, m))).filter(|(_, m)| m.date >= jan1 && m.date <= today && (m.cents < 0 || m.refund)) {
+            match arrived.iter().position(|a| a.0 != *id && a.2 == -m.cents && (a.1 - m.date).num_days().abs() <= 5) {
+                Some(i) => drop(arrived.remove(i)),
+                None => withdrawn -= m.cents,
+            }
+        }
         body["hsa"] = json!({ "total_cents": total, "invested_cents": invested, "cash_cents": total - invested, "year": today.year(),
-                              "deposits_ytd_cents": ytd().filter(|m| m.cents > 0 && !m.refund).map(|m| m.cents).sum::<i64>(), "withdrawals_ytd_cents": -ytd().filter(|m| m.cents < 0 || m.refund).map(|m| m.cents).sum::<i64>() });
+                              "contributed_cents": put_in.total_cents, "at_least": put_in.at_least, "withdrawals_ytd_cents": withdrawn });
     }
     Ok(Json(body).into_response())
 }

@@ -5,12 +5,12 @@
 use std::collections::BTreeSet;
 use std::sync::LazyLock;
 
-use chrono::{DateTime, Duration, NaiveDate, Utc};
+use chrono::{DateTime, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 use sqlx::PgConnection;
 use uuid::Uuid;
 
-use crate::models::{settings, Account, Category};
+use crate::models::{Account, Category};
 use crate::providers::http::Http;
 
 /// One line of a card's rates.
@@ -104,12 +104,6 @@ const LATEST: &str = "https://raw.githubusercontent.com/apatel78/Lumaurel/main/s
 /// Where the last one fetched is kept, with when it was asked for.
 const KEPT: &str = "card_catalog";
 
-#[derive(Serialize, Deserialize)]
-struct Kept {
-    asked_at: DateTime<Utc>,
-    catalog: Option<Catalog>,
-}
-
 /// A catalog, unless something in it makes no sense.
 fn read(text: &str) -> Option<Catalog> {
     let c: Catalog = serde_json::from_str(text).ok()?;
@@ -124,21 +118,7 @@ fn read(text: &str) -> Option<Catalog> {
 
 /// The newest rates there are: asked for once a day, and the ones the app came with when that fails.
 pub async fn catalog(db: &mut PgConnection, http: &dyn Http, now: DateTime<Utc>) -> sqlx::Result<Catalog> {
-    let kept: Option<Kept> = settings::get(db, KEPT).await?.and_then(|v| serde_json::from_value(v).ok());
-    let mut have = None;
-    let mut due = true;
-    if let Some(k) = kept {
-        due = now - k.asked_at > Duration::days(1);
-        have = k.catalog;
-    }
-    if due {
-        let answer = http.call("GET", LATEST, vec![], None, std::time::Duration::from_secs(4)).await;
-        if let Some(c) = answer.ok().filter(|r| r.status == 200).and_then(|r| read(&r.body)) {
-            have = Some(c);
-        }
-        // Kept when it failed too, so a page never waits for it twice in a day.
-        settings::set(db, KEPT, &serde_json::json!(Kept { asked_at: now, catalog: have.clone() })).await?;
-    }
+    let have = crate::published::latest(db, http, now, LATEST, KEPT, read).await?;
     Ok(have.filter(|c| c.as_of > BUILT_IN.as_of).unwrap_or_else(|| BUILT_IN.clone()))
 }
 

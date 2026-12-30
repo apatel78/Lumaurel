@@ -1,10 +1,9 @@
 import { useEffect, useState } from "react"
 import { api, type Year } from "../api"
-import { MonthBars, PageHead, Stat } from "../components/Bits"
+import { MonthBars, PageHead, Stat, YearSwitch } from "../components/Bits"
 import { nest } from "../categories"
 import { CategoryRows } from "../components/CategoryRows"
 import { Card, FoldCard } from "../components/Fold"
-import { INext, IPrev } from "../components/Icons"
 import { useLoad } from "../components/load"
 import { money, shortDate, signed, within } from "../format"
 import type { PageProps } from "./types"
@@ -71,15 +70,7 @@ export function YearPage({ kind, o, version }: PageProps & { kind: keyof typeof 
   return (
     <>
       <PageHead title={`${k.title} by year`} back={{ href: `#/${kind}`, label: k.title }}>
-        <div className="month-switch">
-          <button className="icon-btn" aria-label="Previous year" aria-disabled={now < 0 || now >= d.years.length - 1} onClick={() => now >= 0 && now < d.years.length - 1 && pick(d.years[now + 1])}>
-            <IPrev />
-          </button>
-          <span>{d.year}</span>
-          <button className="icon-btn" aria-label="Next year" aria-disabled={now <= 0} onClick={() => now > 0 && pick(d.years[now - 1])}>
-            <INext />
-          </button>
-        </div>
+        <YearSwitch year={d.years[now] ?? d.year} years={d.years} onPick={pick} />
       </PageHead>
       {trouble}
       <div className="kpis">
