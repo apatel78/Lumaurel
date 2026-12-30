@@ -1,0 +1,51 @@
+name: Card rates
+
+# Weekly: reads the latest credit card rates and opens a pull request when any changed. Once it's merged, every copy of the app
+# picks them up within a day (src/rewards.rs), without updating.
+# Needs Settings → Actions → General → "Allow GitHub Actions to create and approve pull requests".
+on:
+  schedule:
+    - cron: "17 14 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: cards
+
+jobs:
+  update:
+    # Not in forks: they get theirs from here.
+    if: github.repository == 'apatel78/Lumaurel'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      # actions/checkout can't fetch SHA-256 repos (actions/checkout#1843), so clone by hand.
+      - name: Checkout (SHA-256)
+        run: |
+          set -euo pipefail
+          git init -q --object-format=sha256 .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+          git config http.extraheader "AUTHORIZATION: basic $auth"
+          git fetch -q --depth=1 origin main
+          git checkout -q -B card-rates FETCH_HEAD
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node script/update-cards.mjs
+      - name: Open a pull request
+        run: |
+          set -euo pipefail
+          if git diff --quiet; then echo "Nothing changed"; exit 0; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -qam "Update credit card rates"
+          git push -qf origin card-rates
+          if [ -z "$(gh pr list --head card-rates --state open --json number --jq '.[].number')" ]; then
+            gh pr create --base main --head card-rates --title "Update credit card rates" --body "From CardFacts, which reads them from each issuer's own page. Each line of src/cards.json is one card."
+          fi

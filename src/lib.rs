@@ -21,6 +21,7 @@ pub mod models;
 pub mod money;
 pub mod providers;
 pub mod recurring;
+pub mod rewards;
 pub mod spending;
 pub mod state;
 pub mod sync;

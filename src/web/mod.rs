@@ -6,6 +6,7 @@ pub mod api_pages;
 pub mod api_v1;
 pub mod organize;
 pub mod review;
+pub mod rewards;
 pub mod auth;
 pub mod by_hand;
 pub mod core;
@@ -192,6 +193,8 @@ fn owner_routes() -> Router<AppState> {
         .route("/api/v1/accounts", get(api_pages::accounts))
         .route("/api/v1/accounts/{id}", get(api_pages::account))
         .route("/api/v1/accounts/arrange", post(accounts::arrange))
+        .route("/api/v1/cards", get(rewards::cards))
+        .route("/api/v1/cards/{id}", post(rewards::save))
         .route("/api/v1/categories", get(api_pages::categories))
         .route("/api/v1/settings", get(api_pages::settings))
         .route("/api/v1/demo/lock", get(auth::demo_lock_status).post(auth::demo_lock_settings))

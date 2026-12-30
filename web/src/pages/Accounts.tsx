@@ -11,6 +11,7 @@ import { RowPanel, useOpenRow } from "../components/TxnPanel"
 import { Holdings, payoffLine } from "./Investments"
 import { confirmDialog } from "../confirm"
 import { Grip, SortableList, type Handle } from "../components/Sortable"
+import { CardRewards } from "../components/Rewards"
 import { Card, FoldCard, FoldHead, useCollapsed } from "../components/Fold"
 import type { PageProps } from "./types"
 
@@ -957,6 +958,7 @@ export function AccountPage({ id, o, version, run }: PageProps & { id: string })
       </div>
       {a.is_manual && !!d.balances?.length && <PastBalances d={d} run={run} />}
       {a.account_type === "hysa" && <ApyCard key={`${a.id}-${d.apy?.percent}-${d.apy?.source}`} id={a.id} apy={d.apy ?? null} run={run} />}
+      {a.account_type === "credit_card" && <CardRewards id={a.id} o={o} version={version} run={run} />}
       {d.loan && <LoanTermsCard key={`${a.id}-${d.loan.rate_bps}-${d.loan.payment_cents}`} id={a.id} balance={a.balance_cents} terms={d.loan} run={run} />}
       {!!d.holdings?.length && <Holdings d={{ holdings: d.holdings }} period={false} scope="account" onCost={(securityId, cost) => run(api.saveCost(a.id, securityId, cost))} />}
       <section className="tx-card">

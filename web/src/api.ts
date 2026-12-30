@@ -210,6 +210,47 @@ export interface TxnPage {
   elsewhere?: number
 }
 
+/** One line of what a credit card gives back. */
+export interface CardRate {
+  /** Percent back, or points per dollar. */
+  rate: number
+  /** They count for the categories under them too. */
+  category_ids: number[]
+  /** Only there ("Amazon"), so not the category's usual rate. Empty: anywhere. */
+  at: string
+  limit: string
+  from: string | null
+  until: string | null
+}
+
+export interface RewardCard {
+  id: string
+  name: string
+  /** A card the app knows. */
+  preset: string | null
+  point_cents: number
+  base: number
+  /** null until you say. */
+  rates: CardRate[] | null
+}
+
+export interface CardPreset {
+  key: string
+  name: string
+  issuer: string
+  points: boolean
+  base: number
+  rates: CardRate[]
+}
+
+export interface CardsPage {
+  today: string
+  cards: RewardCard[]
+  presets: CardPreset[]
+}
+
+export type SavedRewards = { preset: string; point_cents: number } | { preset: null; point_cents: number; base: number; rates: CardRate[] }
+
 /** POST a JSON body (the passkey and settings endpoints speak JSON, not forms). */
 async function json<T>(path: string, body: unknown): Promise<T> {
   const res = await ask(path, {
@@ -772,6 +813,10 @@ export const api = {
   demoLockStart: () => json<{ locked: boolean }>("/api/v1/demo/lock/start", {}),
   demoLeaveOptions: () => json<{ options: unknown }>("/api/v1/demo/leave/options", {}),
   demoLeave: (credential: unknown) => json<Done>("/api/v1/demo/leave", { credential }),
+
+  cards: () => get<CardsPage>("/api/v1/cards"),
+  /** null: back to what the card's name says. */
+  saveCard: (id: string, rewards: SavedRewards | null) => json<Done>(`/api/v1/cards/${id}`, { rewards }),
 
   categories: () => get<{ categories: CategoryFull[] }>("/api/v1/categories"),
   /** One kind's category ids, in their new order. */

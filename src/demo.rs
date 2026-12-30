@@ -183,6 +183,7 @@ impl Demo {
             self.fill(date).await?;
             sqlx::query("INSERT INTO app_settings (key, value) VALUES ('demo_built', to_jsonb($1::text))").bind(date.to_string()).execute(db).await?;
         }
+        sample_rates(db).await?;
         lock.commit().await?;
         *ready = Some(date);
         Ok(())
@@ -231,6 +232,30 @@ impl Demo {
         tx.commit().await?;
         Ok(())
     }
+}
+
+/// What the made-up cards give back, for the Cards page: base, then percent, category, only at, up to.
+async fn sample_rates(db: &PgPool) -> sqlx::Result<()> {
+    type Line = (f64, &'static str, &'static str, &'static str);
+    let cards: [(&str, f64, &[Line]); 4] = [
+        ("Beacon", 1.0, &[(5.0, "groceries", "", "$1,500 a quarter"), (3.0, "subscriptions", "", "")]),
+        ("Meridian", 1.0, &[(3.0, "dining", "", ""), (3.0, "travel", "", ""), (5.0, "travel", "Meridian Travel", "")]),
+        ("Cedar", 1.0, &[(4.0, "transportation", "", ""), (3.0, "entertainment", "", "")]),
+        ("Finch", 2.0, &[]),
+    ];
+    let ids: std::collections::HashMap<String, i64> = sqlx::query_as("SELECT key, id FROM categories WHERE key IS NOT NULL").fetch_all(db).await?.into_iter().collect();
+    for (name, base, lines) in cards {
+        let rates: Vec<_> = lines
+            .iter()
+            .filter_map(|(rate, key, at, limit)| Some(serde_json::json!({ "rate": rate, "category_ids": [ids.get(*key)?], "at": at, "limit": limit, "from": null, "until": null })))
+            .collect();
+        sqlx::query("UPDATE accounts SET card_rewards = $2 WHERE account_type = 'credit_card' AND card_rewards IS NULL AND source_name LIKE $1 || '%'")
+            .bind(name)
+            .bind(serde_json::json!({ "preset": null, "point_cents": 1.0, "base": base, "rates": rates }))
+            .execute(db)
+            .await?;
+    }
+    Ok(())
 }
 
 /// Locks a session that's in demo mode when a passkey is needed to leave it: one that signed in again with demo mode

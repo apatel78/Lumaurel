@@ -1172,3 +1172,29 @@ button.also-add { width: auto; }
   .switch span { border: 1px solid CanvasText; }
   .switch input:checked + span { background: Highlight; forced-color-adjust: none; }
 }
+
+/* Credit card rewards: the best card for each category, and a card's own rates */
+.rates { list-style: none; margin: 0; padding: 0; }
+.rates li { display: grid; grid-template-columns: 52px minmax(0, 1fr); gap: 8px; padding: 5px 0; font-size: 14px; }
+.rates.best li { padding: 10px 0; border-top: 1px solid var(--line-row); }
+.rates.best li:first-child { border-top: 0; padding-top: 0; }
+.rates .t { font-weight: 500; color: var(--text); }
+.rates .for { display: block; font-size: 13px; color: var(--text-2); }
+.rates .for a { color: inherit; }
+.rates .for a:hover, .rates a.t:hover { color: var(--accent); }
+.rates .s { display: block; font-size: 12px; color: var(--muted); }
+.rates .later { opacity: .65; }
+.best-cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(340px, 100%), 1fr)); gap: 20px 40px; }
+.best-cols h3 { margin: 0 0 12px; font-size: 13px; font-weight: 600; color: var(--muted); }
+.card-edit { display: flex; flex-direction: column; gap: 14px; }
+.card-edit > .btn-outline { align-self: flex-start; }
+.card-edit p { margin: 0; }
+.rate-edit { border: 1px solid var(--line); border-radius: 10px; margin: 0; padding: 12px; min-width: 0; display: flex; flex-direction: column; align-items: stretch; gap: 12px; }
+.rate-cats { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-start; gap: 8px; width: 100%; }
+.rate-cats > .input { width: 64px; }
+.rate-cats .pill { height: 32px; padding: 0 4px 0 12px; }
+.rate-cats .pill button { border: 0; background: none; color: var(--muted); font-size: 12px; width: 24px; height: 24px; border-radius: 50%; cursor: pointer; }
+.rate-cats .also-add { width: auto; }
+.rate-edit .form-grid { width: 100%; max-width: none; margin: 0; }
+.rate-edit .form-grid .input { width: 100%; min-width: 0; }
+@media (max-width: 640px) { .rate-edit .form-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }

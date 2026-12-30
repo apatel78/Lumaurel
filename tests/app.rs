@@ -4864,3 +4864,76 @@ async fn net_worth_follows_a_synced_accounts_recorded_balances(db: PgPool) {
     let day = (a.state.cfg.today() - chrono::Duration::days(20)).to_string();
     assert_eq!(o["net_worth"].as_array().unwrap().iter().find(|p| p[0] == day).unwrap()[1], 500_000);
 }
+
+#[sqlx::test(migrations = "./migrations")]
+async fn cards_know_their_rates_or_take_yours(db: PgPool) {
+    let a = signed_in_with_bank(db).await;
+    let find = async |name: &str| {
+        let v = a.get_api("/api/v1/cards").await;
+        v["cards"].as_array().unwrap().iter().find(|c| c["name"].as_str().unwrap().contains(name)).cloned().unwrap()
+    };
+    let (discover, us_bank) = (find("Discover").await, find("U.S. Bank").await);
+    assert_eq!(discover["preset"], "us-discover-it-cash-back");
+    assert_eq!(us_bank["rates"], Value::Null, "one it doesn't know has none until you say");
+
+    let path = format!("/api/v1/cards/{}", us_bank["id"].as_str().unwrap());
+    let save = async |rewards: Value| a.post_json(&path, json!({ "rewards": rewards }), None).await.status;
+    let dining = a.category_id("Dining").await;
+    let paycheck: i64 = a.scalar("SELECT id FROM categories WHERE kind = 'income' LIMIT 1").await;
+    let own = |rate: f64, cats: Value| json!({ "preset": null, "point_cents": 1.0, "base": 1.5, "rates": [{ "rate": rate, "category_ids": cats, "from": null, "until": null }] });
+    assert_eq!(save(own(4.0, json!([dining, dining]))).await, StatusCode::OK);
+    let c = find("U.S. Bank").await;
+    assert_eq!((&c["base"], &c["rates"][0]["rate"], &c["rates"][0]["category_ids"]), (&json!(1.5), &json!(4.0), &json!([dining])));
+    for bad in [own(400.0, json!([dining])), own(4.0, json!([])), own(4.0, json!([paycheck])), json!({ "preset": "nope" }), json!({ "preset": null, "point_cents": 0.0 })] {
+        assert_eq!(save(bad).await, StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    assert_eq!(find("U.S. Bank").await, c, "nothing wrong was kept");
+
+    assert_eq!(save(json!({ "preset": "us-capital-one-savor" })).await, StatusCode::OK);
+    assert_eq!(find("U.S. Bank").await["preset"], "us-capital-one-savor");
+    assert_eq!(save(Value::Null).await, StatusCode::OK);
+    assert_eq!(find("U.S. Bank").await["rates"], Value::Null);
+
+    // Set on the copy that becomes the hidden one, it still counts for the one shown.
+    assert_eq!(save(json!({ "preset": "us-capital-one-savor" })).await, StatusCode::OK);
+    sqlx::query("UPDATE accounts SET hidden = true, duplicate_of = $1::uuid WHERE id = $2::uuid").bind(discover["id"].as_str().unwrap()).bind(us_bank["id"].as_str().unwrap()).execute(&a.state.db).await.unwrap();
+    assert_eq!(find("Discover").await["preset"], "us-capital-one-savor");
+
+    let checking: Uuid = a.scalar("SELECT id FROM accounts WHERE account_type = 'checking' LIMIT 1").await;
+    assert_eq!(a.post_json(&format!("/api/v1/cards/{checking}"), json!({ "rewards": null }), None).await.status, StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+/// Answers the card rates with what it's given, and counts how often it's asked.
+struct Rates(std::sync::Mutex<(u32, String)>);
+
+#[async_trait::async_trait]
+impl Http for Rates {
+    async fn call(&self, _: &str, url: &str, _: Vec<(String, String)>, _: Option<String>, _: std::time::Duration) -> Result<lumaurel::providers::http::Response, lumaurel::providers::ProviderError> {
+        assert!(url.ends_with("/src/cards.json"));
+        let mut s = self.0.lock().unwrap();
+        s.0 += 1;
+        Ok(lumaurel::providers::http::Response { status: 200, body: s.1.clone() })
+    }
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn card_rates_update_themselves(db: PgPool) {
+    use lumaurel::rewards::{catalog, Catalog};
+    let newer = {
+        let mut c: Catalog = serde_json::from_str(include_str!("../src/cards.json")).unwrap();
+        (c.as_of, c.cards[0].base) = ("2090-01-01".parse().unwrap(), 9.0);
+        serde_json::to_string(&c).unwrap()
+    };
+    let http = Rates(std::sync::Mutex::new((0, "not json".into())));
+    let mut conn = db.acquire().await.unwrap();
+    let now = chrono::Utc::now();
+    let mut base = async |days: i64| catalog(&mut conn, &http, now + chrono::Duration::days(days)).await.unwrap().cards[0].base;
+    let own = base(0).await;
+    assert_ne!(own, 9.0, "a broken answer leaves the ones it came with");
+    http.0.lock().unwrap().1 = newer;
+    assert_eq!(base(0).await, own);
+    assert_eq!(http.0.lock().unwrap().0, 1, "asked once a day");
+    assert_eq!(base(2).await, 9.0);
+    http.0.lock().unwrap().1 = "gone".into();
+    assert_eq!(base(4).await, 9.0, "the last good one stays");
+}

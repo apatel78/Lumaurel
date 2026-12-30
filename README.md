@@ -38,6 +38,7 @@ Every number and account in these images is made up. The [quick start](#quick-st
 | 💵 **Income** | Finds paychecks and other regular deposits. |
 | 📅 **Recurring** | Tracks bills, subscriptions and interest, and shows what's due next. |
 | 📈 **Investments and HSA** | Value, gain and return for each holding over any time range. Deposits don't count as growth. Pick the accounts to count, set a target % for any stock, and see how much to buy or sell. |
+| 💳 **Card rewards** | Which credit card to use for each category. Knows the rates of about 140 US cards and keeps them current, or takes your own. |
 | 🏦 **Loans** | What you owe over time, with rate, minimum payment and due date. |
 | 💾 **Backup** | Downloads everything in one file, and restores it. |
 | 📱 **Home-screen app** | Installs on iPhone, Mac and Windows, in dark or light. |

@@ -9,6 +9,7 @@ import { MonthBars, MonthSwitch, PageHead, SpendBar, Stat, useReturnFocus } from
 import { CategoryRows, NestedRows, OwnRow } from "../components/CategoryRows"
 import { TxnTable } from "../components/TxnTable"
 import { alsoIn, childrenOf, hiddenText, listed, nest, parentsOf } from "../categories"
+import { BestCards, CategoryCards } from "../components/Rewards"
 import { CategoryHider } from "../components/FilterMenu"
 import { RowPanel, useOpenRow } from "../components/TxnPanel"
 import { Card, FoldCard } from "../components/Fold"
@@ -196,6 +197,7 @@ export function SpendingPage({ o, version, run }: PageProps) {
           own={(r) => <OwnRow cents={r.own_cents ?? 0} count={r.own_count ?? 0} one="purchase" href={listOf(`${r.category_id}x`)} />}
         />
       </FoldCard>
+      <BestCards o={o} version={version} />
       {phone && months}
       {phone && d.budget_cents == null && <MonthlyBudget d={d} run={run} />}
       {others.length > 0 && (
@@ -396,6 +398,7 @@ export function CategoryDetail({ id, o, version, run, kind }: PageProps & { id: 
           )}
         </FoldCard>
       )}
+      {!income && <CategoryCards category={c} version={version} />}
       <FoldCard id="cat-transactions" className="tx-card" title={d.rows.length === 1 ? "1 transaction" : `${d.rows.length} transactions`}>
         <TxnTable
           rows={d.rows}
