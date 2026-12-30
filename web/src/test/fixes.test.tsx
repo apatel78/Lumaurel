@@ -406,6 +406,67 @@ describe("saving only what changed", () => {
     await click("Pause")
     expect(sent).toEqual([{ url: "/api/v1/recurring/7", body: "active=0" }])
   })
+  describe("a recurring row's category", () => {
+    const cats = [
+      { id: 1, key: null, name: "Fitness", kind: "expense", color: "#338ced", icon: null },
+      { id: 2, key: null, name: "Health", kind: "expense", color: "#00a888", icon: null },
+      { id: 3, key: null, name: "Interest", kind: "income", color: "#0aac23", icon: null },
+    ]
+    const gym = { id: 7, name: "Gym", amount_cents: -3000, monthly_cents: -3000, cadence: "monthly", next_date: "2027-01-05", category_id: 1, active: true }
+    const savings = { ...gym, id: 8, name: "Savings interest", amount_cents: 0, monthly_cents: 0, category_id: 3, interest: { id: "s", apy: { percent: 4, source: "yours" } } }
+    const list = { items: [gym, savings], suggestions: [], summary: { year_in_cents: 0, year_out_cents: 36000 }, cadences: [], loans: [], hysa: [] }
+    const opener = (name: string) => el.querySelector<HTMLButtonElement>(`[aria-label^="Category for ${name}"]`)!
+    const pick = async (item: string, name: string) => {
+      await act(async () => opener(item).click())
+      await act(async () => [...document.querySelectorAll<HTMLElement>("[role=option]")].find((x) => x.textContent === name)!.click())
+    }
+    /** Each save waits until it's answered: true saves, false fails. */
+    let answers: ((ok: boolean) => void)[]
+    beforeEach(async () => {
+      answers = []
+      vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+        if (init?.method !== "POST") return new Response(JSON.stringify(list))
+        sent.push({ url, body: String(init.body) })
+        const ok = await new Promise<boolean>((r) => answers.push(r))
+        return new Response(JSON.stringify({ ok, message: ok ? "Saved" : "No", error: "No" }), { status: ok ? 200 : 500 })
+      })
+      const tryRun = (p: Promise<unknown>) => p.then(() => true, () => false)
+      await render(<RecurringPage {...page} run={tryRun} o={{ ...o, categories: cats } as unknown as Overview} />)
+    })
+    const answer = (n: number, ok: boolean) => act(async () => (answers[n](ok), await new Promise((r) => setTimeout(r, 0))))
+
+    it("shows at once and stays when saved", async () => {
+      await pick("Gym", "Health")
+      expect(sent).toEqual([{ url: "/api/v1/recurring/7", body: "category_id=2" }])
+      expect(opener("Gym").textContent).toBe("Health")
+      await answer(0, true)
+      expect(opener("Gym").textContent).toBe("Health")
+    })
+    it("goes back when saving fails", async () => {
+      await pick("Gym", "No category")
+      expect(sent[0].body).toBe("category_id=")
+      expect(opener("Gym").textContent).toBe("No category")
+      await answer(0, false)
+      expect(opener("Gym").textContent).toBe("Fitness")
+    })
+    it("saves one after another, and a failure goes back to the last one saved", async () => {
+      await pick("Gym", "Health")
+      await pick("Gym", "No category")
+      await click("Pause")
+      expect(sent.length).toBe(1)
+      await answer(0, true)
+      expect(opener("Gym").textContent, "the later pick still stands").toBe("No category")
+      await answer(1, false)
+      expect(opener("Gym").textContent).toBe("Health")
+      expect(sent.map((s) => s.body)).toEqual(["category_id=2", "category_id=", "active=0"])
+      await answer(2, true)
+    })
+    it("is on interest rows too, with income categories", async () => {
+      expect(opener("Savings").closest(".s")!.textContent).toContain("4.00% APY · Interest")
+      await act(async () => opener("Savings").click())
+      expect([...document.querySelectorAll("[role=option]")].map((x) => x.textContent)).toEqual(["No category", "Interest", "+New category"])
+    })
+  })
   it("sends a trip's cleared budget and nothing else", async () => {
     const trip = { id: 3, name: "Lake", start_date: "2026-07-01", end_date: "2026-07-01", note: null, budget_cents: 50000, currency: null, fx_rate: null, total_cents: 1000 }
     serve({ "/api/v1/trips/3": { trip, rows: [], candidates: [], bookings: [], by_category: [{ category_id: null, spent_cents: 1000 }] } })

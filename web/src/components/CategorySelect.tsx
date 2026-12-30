@@ -30,10 +30,12 @@ interface Props {
   noNew?: boolean
   /** Looks for the button other than a field's. */
   className?: string
+  /** Only the name on the button, where the category's icon is already beside it. */
+  noMark?: boolean
 }
 
 /** The one menu every category is picked from: type to find one, or make a new one at the bottom. */
-export function CategorySelect({ cats, value, onChange, label, placeholder = "Choose category", none, kinds = ALL, without = NONE, noNew, className }: Props) {
+export function CategorySelect({ cats, value, onChange, label, placeholder = "Choose category", none, kinds = ALL, without = NONE, noNew, className, noMark }: Props) {
   const button = useRef<HTMLButtonElement>(null)
   const [open, setOpen] = useState<{ q: string } | null>(null)
   // One made here, until the app's own list has it.
@@ -69,7 +71,7 @@ export function CategorySelect({ cats, value, onChange, label, placeholder = "Ch
           }
         }}
       >
-        {picked && <CategoryMark c={picked} />}
+        {picked && !noMark && <CategoryMark c={picked} />}
         <span className={picked || className ? "cat-select-name" : "cat-select-name muted"}>{picked?.name ?? placeholder}</span>
       </button>
       {open && button.current && (
