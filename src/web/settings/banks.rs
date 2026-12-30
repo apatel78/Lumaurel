@@ -49,6 +49,10 @@ impl Link {
     pub fn refused(&self) -> bool {
         self.messages.iter().any(|m| m.code == "error.auth")
     }
+    /// Banks behind a SimpleFIN link that want you to sign in again there.
+    fn signed_out(&self) -> impl Iterator<Item = &str> {
+        self.messages.iter().filter(|m| m.code == "con.auth").filter_map(|m| m.institution.as_deref())
+    }
     /// What this link says about `bank`: everything for a Plaid sign-in, only its own for SimpleFIN.
     fn about<'a>(&'a self, bank: &'a str) -> impl Iterator<Item = &'a Note> {
         self.messages.iter().filter(move |m| self.plaid || m.institution.as_deref().is_some_and(|i| same_institution(i, bank)))
@@ -418,6 +422,20 @@ pub async fn links(db: &mut sqlx::PgConnection) -> sqlx::Result<Vec<Link>> {
         .collect())
 }
 
+/// Just the names of the banks you have to sign in to again.
+pub fn sign_in_again(links: &[Link]) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    for l in links {
+        let named = l.refused().then_some(l.name.as_str()).into_iter().chain(l.signed_out());
+        for name in named {
+            if !out.iter().any(|o| o == name) {
+                out.push(name.into());
+            }
+        }
+    }
+    out
+}
+
 /// What needs you, for the sidebar and Overview: a bank that has to be signed in to, or a link that stopped working.
 pub fn attention(links: &[Link], now: DateTime<Utc>) -> Vec<String> {
     let mut out: Vec<String> = vec![];
@@ -431,7 +449,7 @@ pub fn attention(links: &[Link], now: DateTime<Utc>) -> Vec<String> {
         } else if l.messages.iter().any(Note::error) {
             out.push(format!("{} didn't sync last time", l.name));
         }
-        for i in l.messages.iter().filter(|m| m.code == "con.auth").filter_map(|m| m.institution.as_deref()) {
+        for i in l.signed_out() {
             out.push(format!("{i} needs you to sign in again on SimpleFIN"));
         }
     }

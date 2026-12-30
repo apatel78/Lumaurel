@@ -83,6 +83,7 @@ The same binary runs on your computer, in Docker and on Lambda.
 ### Security details
 
 - Bank credentials are encrypted with AES-256-GCM before they're stored. Session tokens are stored only as HMACs.
+- [Agent tokens](agent-api.md) are stored the same way, and work only on the routes listed in `src/web/agent.rs`. A new route is refused until it's added there.
 - Production settings are an encrypted Parameter Store entry, never in the repo or the build.
 - Repeated failed sign-ins are rate-limited.
 - The daily sync on AWS is an IAM-authorized call that the public address can't make.

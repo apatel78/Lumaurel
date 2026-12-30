@@ -319,6 +319,10 @@ pub fn add_cookie(r: &mut Response, cookie: &str) {
 /// Every page behind this needs your passkey session. A session started with a
 /// recovery code is "restricted": it can only add a new passkey.
 pub async fn require_owner(State(st): State<AppState>, mut req: Request, next: Next) -> Response {
+    // Its token was accepted for this very route (agent::guard).
+    if req.extensions().get::<super::agent::Agent>().is_some() {
+        return next.run(req).await;
+    }
     // Local development only; Config::check refuses this flag in production and off localhost.
     if st.cfg.dev_auth_bypass {
         return next.run(req).await;
@@ -346,7 +350,7 @@ pub async fn require_owner(State(st): State<AppState>, mut req: Request, next: N
             let accept = req.headers().get(header::ACCEPT).and_then(|v| v.to_str().ok()).unwrap_or("");
             if req.headers().contains_key("hx-request") {
                 (StatusCode::OK, [("hx-redirect", to)]).into_response()
-            } else if accept.contains("application/json") {
+            } else if accept.contains("application/json") || req.uri().path().starts_with("/api/") {
                 json_error(StatusCode::UNAUTHORIZED, "Not signed in")
             } else {
                 redirect(to)
@@ -361,6 +365,10 @@ pub async fn require_owner(State(st): State<AppState>, mut req: Request, next: N
 pub async fn csrf(State(st): State<AppState>, req: Request, next: Next) -> Response {
     let m = req.method();
     if m == Method::GET || m == Method::HEAD || m == Method::OPTIONS {
+        return next.run(req).await;
+    }
+    // An agent's token was accepted for this route, and its cookies are gone (agent::guard).
+    if req.extensions().get::<super::agent::Agent>().is_some() {
         return next.run(req).await;
     }
     let h = req.headers();

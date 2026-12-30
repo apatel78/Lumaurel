@@ -1,4 +1,4 @@
-//! Settings → Security: passkeys, sessions, enrollment links and recovery codes.
+//! Settings → Security: passkeys, sessions, enrollment links, recovery codes and agent tokens.
 
 use askama::Template;
 use axum::extract::{Path, Query, State};
@@ -10,7 +10,7 @@ use uuid::Uuid;
 
 use crate::web::auth::{clear_codes_cookie, codes_cookie, take_codes, SavedQuery};
 use crate::web::core::*;
-use crate::auth::{owner, passkeys, policy, sessions};
+use crate::auth::{agent_tokens, owner, passkeys, policy, sessions};
 use crate::state::AppState;
 use crate::ui;
 
@@ -27,6 +27,12 @@ pub struct SessionView {
     pub current: bool,
 }
 
+pub struct AgentTokenView {
+    pub id: Uuid,
+    pub name: String,
+    pub sub: String,
+}
+
 #[derive(Template)]
 #[template(path = "security.html")]
 struct SecurityPage {
@@ -35,6 +41,9 @@ struct SecurityPage {
     passkeys: Vec<PasskeyView>,
     sessions: Vec<SessionView>,
     codes_left: i64,
+    agent_tokens: Vec<AgentTokenView>,
+    /// Only in the answer to making it: it isn't kept anywhere.
+    new_token: Option<String>,
 }
 
 pub async fn security(State(st): State<AppState>, ctx: Ctx, Query(q): Query<SavedQuery>, headers: HeaderMap) -> Res {
@@ -43,11 +52,15 @@ pub async fn security(State(st): State<AppState>, ctx: Ctx, Query(q): Query<Save
         add_cookie(&mut r, &clear_codes_cookie(ctx.secure));
         return Ok(r);
     }
+    security_page(&st, &ctx, take_codes(&st, &headers), None).await
+}
+
+async fn security_page(st: &AppState, ctx: &Ctx, new_codes: Option<Vec<String>>, new_token: Option<String>) -> Res {
     let mut conn = st.db.acquire().await?;
     let pks = passkeys::all(&mut conn).await?;
     let current_id = ctx.session.as_ref().map(|s| s.id.clone()).unwrap_or_default();
     let sess = sessions::all(&mut conn).await?;
-    let new_codes = take_codes(&st, &headers);
+    let agents = agent_tokens::active(&mut conn).await?;
     let page = SecurityPage {
         l: ctx.layout("Security"),
         passkeys: pks
@@ -80,8 +93,46 @@ pub async fn security(State(st): State<AppState>, ctx: Ctx, Query(q): Query<Save
             .collect(),
         codes_left: owner::recovery_codes_remaining(&mut conn).await?,
         new_codes,
+        agent_tokens: agents
+            .into_iter()
+            .map(|t| AgentTokenView {
+                id: t.id,
+                sub: format!(
+                    "Created {} · {}",
+                    ui::within(ui::short_date(st.cfg.local_date(t.created_at), ctx.today)),
+                    t.last_used_at.map_or("Not used yet".to_string(), |at| format!("Used {}", ui::within(ui::time_label(Some(at), ctx.tz)))),
+                ),
+                name: t.name,
+            })
+            .collect(),
+        new_token,
     };
     render(page)
+}
+
+#[derive(Deserialize)]
+pub struct AgentTokenForm {
+    name: Option<String>,
+}
+
+/// Answers with the page itself instead of going back to it, so the token is in this one reply and nowhere else.
+pub async fn create_agent_token(State(st): State<AppState>, ctx: Ctx, Form(f): Form<AgentTokenForm>) -> Res {
+    let mut conn = st.db.acquire().await?;
+    let made = agent_tokens::create(&mut conn, &st.keys.agent, f.name.as_deref().unwrap_or_default()).await?;
+    drop(conn);
+    match made {
+        Ok(token) => security_page(&st, &ctx, None, Some(token)).await,
+        Err(m) => Ok(ctx.redirect_alert("/settings/security", m)),
+    }
+}
+
+pub async fn revoke_agent_token(State(st): State<AppState>, ctx: Ctx, Path(id): Path<Uuid>) -> Res {
+    let mut conn = st.db.acquire().await?;
+    Ok(if agent_tokens::revoke(&mut conn, id).await? {
+        ctx.redirect_notice("/settings/security", "Token revoked")
+    } else {
+        ctx.redirect_alert("/settings/security", "That token was already revoked")
+    })
 }
 
 #[derive(Deserialize)]

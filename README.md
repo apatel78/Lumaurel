@@ -151,6 +151,8 @@ An account that comes through both is counted once. [The bank guide](docs/banks.
 - **Encrypted bank access.** Plaid and SimpleFIN credentials are encrypted with AES-256-GCM. Lumaurel never sees your bank password.
 - **Read-only.** It can't move money.
 - **Only you.** Every page with your data needs your session, and changes sent from other sites are rejected.
+- **Your assistant, if you want.** A token you create, and can revoke, lets one read and organize transactions and nothing else.
+  See [the agent guide](docs/agent-api.md).
 
 ## Development
 

@@ -799,6 +799,7 @@ pub(super) const EDITED: &str = "(t.category_locked OR t.kind_locked OR t.note I
     OR EXISTS (SELECT 1 FROM transaction_splits s WHERE s.transaction_id = t.id))";
 
 /// Gives `to` what you set on `from` (category, kind, note, name, trip, splits) wherever `to` has nothing of its own.
+/// They're the same transaction, so it was first seen when either was.
 pub(super) async fn carry_edits(db: &mut PgConnection, from: Uuid, to: Uuid) -> sqlx::Result<()> {
     sqlx::query(
         "UPDATE transactions t SET
@@ -810,7 +811,7 @@ pub(super) async fn carry_edits(db: &mut PgConnection, from: Uuid, to: Uuid) -> 
            kind_locked = t.kind_locked OR f.kind_locked,
            review_ignored = t.review_ignored OR f.review_ignored,
            note = coalesce(t.note, f.note), display_name = coalesce(t.display_name, f.display_name), trip_id = coalesce(t.trip_id, f.trip_id),
-           updated_at = now()
+           first_seen_at = least(t.first_seen_at, f.first_seen_at), updated_at = now()
          FROM transactions f WHERE f.id = $1 AND t.id = $2",
     )
     .bind(from)
@@ -925,6 +926,12 @@ async fn pool_transactions(db: &mut PgConnection, dup: Uuid, kept: Uuid) -> sqlx
         .bind(&to)
         .execute(&mut *db)
         .await?;
+    // Whichever source had it first, it isn't new when the other one brings it.
+    sqlx::query("UPDATE transactions k SET first_seen_at = d.first_seen_at FROM UNNEST($1::uuid[], $2::uuid[]) AS v(d, k) JOIN transactions d ON d.id = v.d WHERE k.id = v.k AND d.first_seen_at < k.first_seen_at")
+        .bind(&from)
+        .bind(&to)
+        .execute(&mut *db)
+        .await?;
     let amount: HashMap<Uuid, i64> = theirs.iter().map(|r| (r.id, r.amount)).collect();
     let wanted: HashSet<Uuid> = theirs.iter().map(|r| r.id).filter(|id| !matched.contains_key(id)).collect();
     let copies: Vec<(Uuid, String, NaiveDate, i64, bool)> = sqlx::query_as(&format!(
@@ -946,9 +953,9 @@ async fn pool_transactions(db: &mut PgConnection, dup: Uuid, kept: Uuid) -> sqlx
     if !add.is_empty() {
         let new: Vec<Uuid> = sqlx::query_scalar(
             "INSERT INTO transactions (account_id, source_txn_id, posted_date, transacted_date, amount_cents, description_raw, payee_raw, payee_normalized,
-                                       memo, pending, category_id, transfer_group_id, category_locked, category_once, kind, kind_locked, note, display_name, trip_id, also_category_ids, review_ignored, source, merged_from)
+                                       memo, pending, category_id, transfer_group_id, category_locked, category_once, kind, kind_locked, note, display_name, trip_id, also_category_ids, review_ignored, source, first_seen_at, merged_from)
              SELECT $2, 'merged:' || d.id, d.posted_date, d.transacted_date, d.amount_cents, d.description_raw, d.payee_raw, d.payee_normalized,
-                    d.memo, d.pending, d.category_id, d.transfer_group_id, d.category_locked, d.category_once, d.kind, d.kind_locked, d.note, d.display_name, d.trip_id, d.also_category_ids, d.review_ignored, d.source, $1
+                    d.memo, d.pending, d.category_id, d.transfer_group_id, d.category_locked, d.category_once, d.kind, d.kind_locked, d.note, d.display_name, d.trip_id, d.also_category_ids, d.review_ignored, d.source, d.first_seen_at, $1
              FROM transactions d WHERE d.account_id = $1 AND d.id = ANY($3)
              ON CONFLICT DO NOTHING RETURNING id",
         )

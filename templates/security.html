@@ -11,6 +11,15 @@
   </section>
 {% endif %}
 
+{% if let Some(token) = new_token %}
+  <section class="card">
+    <h2>Your new agent token</h2>
+    <p class="muted">Copy it now. It won't be shown again.</p>
+    <ul class="codes" style="grid-template-columns:1fr"><li style="white-space:normal;overflow-wrap:anywhere">{{ token }}</li></ul>
+    <div class="row"><button class="btn" data-copy="{{ token }}">Copy token</button><a href="/settings/security" class="btn primary">I saved it</a></div>
+  </section>
+{% endif %}
+
 <section class="card">
   <div class="card-head"><h2>Passkeys</h2>
     {% if passkeys.len() < 2 %}<span class="badge">Add a spare</span>{% else %}<span class="badge">{{ passkeys.len() }} saved</span>{% endif %}
@@ -65,6 +74,25 @@
       </li>
     {% endfor %}
   </ul>
+</section>
+
+<section class="card">
+  <h2>Agent tokens</h2>
+  <p class="muted">For a personal assistant: a token lets it read your transactions and change their categories, notes, rules and trips. It can't reach your bank connections, sign-in settings, exports or backups. It works until you revoke it</p>
+  {% if agent_tokens.len() > 0 %}
+  <ul class="list">
+    {% for t in agent_tokens %}
+      <li class="item" style="padding-left:0;padding-right:0">
+        <div class="item-main"><strong>{{ t.name }}</strong><span class="item-sub">{{ t.sub }}</span></div>
+        <form method="post" action="/settings/security/agent_tokens/{{ t.id }}/revoke" class="inline" data-confirm="Revoke the token &quot;{{ t.name }}&quot;? Whatever uses it stops working right away."><button class="btn small danger">Revoke</button></form>
+      </li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+  <form method="post" action="/settings/security/agent_tokens" class="row">
+    <input type="text" name="name" maxlength="60" required placeholder="Name it, like Assistant" aria-label="New token name">
+    <button class="btn">Create token</button>
+  </form>
 </section>
 
 <section class="card">

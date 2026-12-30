@@ -208,6 +208,7 @@ async fn fold_transactions(db: &mut PgConnection, old: Uuid, new: Uuid) -> sqlx:
     sqlx::query(
         "UPDATE transactions o SET posted_date = n.posted_date, transacted_date = n.transacted_date, amount_cents = n.amount_cents, description_raw = n.description_raw,
            payee_raw = n.payee_raw, payee_normalized = n.payee_normalized, memo = n.memo, pending = n.pending, raw = n.raw, updated_at = now(),
+           first_seen_at = least(o.first_seen_at, n.first_seen_at),
            category_id = CASE WHEN o.category_id IS NULL AND NOT o.category_locked THEN n.category_id ELSE o.category_id END,
            also_category_ids = CASE WHEN o.category_id IS NULL AND NOT o.category_locked THEN n.also_category_ids ELSE o.also_category_ids END,
            kind = CASE WHEN o.category_id IS NULL AND NOT o.category_locked AND NOT o.kind_locked THEN n.kind ELSE o.kind END,
