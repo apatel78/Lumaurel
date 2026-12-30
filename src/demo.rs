@@ -184,6 +184,7 @@ impl Demo {
             sqlx::query("INSERT INTO app_settings (key, value) VALUES ('demo_built', to_jsonb($1::text))").bind(date.to_string()).execute(db).await?;
         }
         sample_rates(db).await?;
+        sample_contributions(db, date).await?;
         lock.commit().await?;
         *ready = Some(date);
         Ok(())
@@ -254,6 +255,29 @@ async fn sample_rates(db: &PgPool) -> sqlx::Result<()> {
             .bind(serde_json::json!({ "preset": null, "point_cents": 1.0, "base": base, "rates": rates }))
             .execute(db)
             .await?;
+    }
+    Ok(())
+}
+
+/// What went into the made-up IRAs and HSA this year: the bank data has none, so they're typed in.
+async fn sample_contributions(db: &PgPool, today: NaiveDate) -> sqlx::Result<()> {
+    let year = chrono::Datelike::year(&today) as i16;
+    let part = |yearly: i64| yearly * i64::from(chrono::Datelike::month(&today)) / 12 / 5_000 * 5_000;
+    if sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM contribution_totals WHERE year = $1)").bind(year).fetch_one(db).await? {
+        return Ok(());
+    }
+    for (name, kind, cents) in [("Oakridge Roth IRA", "roth", part(420_000)), ("Finch Traditional IRA", "traditional", part(150_000)), ("Health Savings", "hsa", part(312_000))] {
+        sqlx::query(
+            "INSERT INTO contribution_totals (account_id, name, kind, year, cents, as_of)
+             VALUES ((SELECT id FROM accounts WHERE account_type = 'hsa' AND source_name = $1 LIMIT 1), $1, $2, $3, $4, $5)",
+        )
+        .bind(name)
+        .bind(kind)
+        .bind(year)
+        .bind(cents)
+        .bind(today)
+        .execute(db)
+        .await?;
     }
     Ok(())
 }

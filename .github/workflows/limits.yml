@@ -1,0 +1,51 @@
+name: Contribution limits
+
+# Weekly: reads the IRS limits for IRAs and HSAs and opens a pull request when there is a new year. Once it's merged, every copy of the app
+# picks them up within a day (src/contributions.rs), without updating.
+# Needs Settings → Actions → General → "Allow GitHub Actions to create and approve pull requests".
+on:
+  schedule:
+    - cron: "37 14 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: limits
+
+jobs:
+  update:
+    # Not in forks: they get theirs from here.
+    if: github.repository == 'apatel78/Lumaurel'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      # actions/checkout can't fetch SHA-256 repos (actions/checkout#1843), so clone by hand.
+      - name: Checkout (SHA-256)
+        run: |
+          set -euo pipefail
+          git init -q --object-format=sha256 .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+          git config http.extraheader "AUTHORIZATION: basic $auth"
+          git fetch -q --depth=1 origin main
+          git checkout -q -B contribution-limits FETCH_HEAD
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node script/update-limits.mjs
+      - name: Open a pull request
+        run: |
+          set -euo pipefail
+          if git diff --quiet; then echo "Nothing changed"; exit 0; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -qam "Update contribution limits"
+          git push -qf origin contribution-limits
+          if [ -z "$(gh pr list --head contribution-limits --state open --json number --jq '.[].number')" ]; then
+            gh pr create --base main --head contribution-limits --title "Update contribution limits" --body "Read from irs.gov. Check the numbers in src/limits.json before merging."
+          fi

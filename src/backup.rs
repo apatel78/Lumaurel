@@ -20,7 +20,7 @@ const LEFT_OUT: [&str; 11] = [
     "_sqlx_migrations", "agent_tokens", "auth_attempts", "connections", "enroll_links", "owner_sessions", "passkeys", "provider_requests", "recovery_codes", "sync_runs", "webauthn_challenges",
 ];
 /// Settings that belong to this copy of the app rather than to your data.
-const OWN_SETTINGS: &str = "(key IN ('setup_tokens_used', 'webauthn_user_uuid', 'demo_requires_passkey', 'plaid_keys', 'card_catalog') OR key LIKE 'bulk_undo%' OR key LIKE 'ignore_undo%' OR key LIKE 'backfill:%' OR key LIKE 'sync_claim:%')";
+const OWN_SETTINGS: &str = "(key IN ('setup_tokens_used', 'webauthn_user_uuid', 'demo_requires_passkey', 'plaid_keys', 'card_catalog', 'limits_catalog') OR key LIKE 'bulk_undo%' OR key LIKE 'ignore_undo%' OR key LIKE 'backfill:%' OR key LIKE 'sync_claim:%')";
 /// The largest file taken, and what it may unpack to.
 pub const MAX_BYTES: usize = 20 * 1024 * 1024;
 /// A restore reads the whole file into memory at once, so this also caps how much RAM one can use.

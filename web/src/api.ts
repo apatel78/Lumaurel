@@ -40,6 +40,7 @@ export interface Txn {
   text: string
   account: string
   institution?: string
+  account_type?: string
   amount_cents: Cents
   pending: boolean
   kind: string
@@ -569,7 +570,57 @@ export interface InvestPage {
   accounts: { id: string; name: string; institution: string; type_label: string; value_cents: Cents | null; gain_cents: Cents | null; return_rate: number | null; /** Cash and money market positions. */ cash_cents?: Cents | null }[]
   holdings: InvestHolding[]
   without_holdings?: string[]
-  hsa?: { total_cents: Cents; invested_cents: Cents; cash_cents: Cents; year: number; deposits_ytd_cents: Cents; withdrawals_ytd_cents: Cents }
+  hsa?: { total_cents: Cents; invested_cents: Cents; cash_cents: Cents; year: number; contributed_cents: Cents; /** Some of the year is missing. */ at_least: boolean; withdrawals_ytd_cents: Cents }
+}
+
+/** "hsa_invest": where an HSA's cash is invested, so its deposits aren't new money. "other": not counted. */
+export type TaxKind = "roth" | "traditional" | "hsa" | "hsa_invest" | "other"
+
+/** Money into an IRA or HSA. */
+export interface Deposit {
+  id: string
+  date: string
+  text: string
+  account_id: string
+  account: string
+  cents: Cents
+  /** The tax year it counts for; null: it doesn't. */
+  year: number | null
+  /** The ones it can be for. */
+  years: number[]
+  /** You picked it. */
+  chosen: boolean
+  why: string | null
+  /** It can't be told; you're asked. */
+  ask: boolean
+}
+
+export interface Contributions {
+  today: string
+  years: number[]
+  y: {
+    year: number
+    deadline: string
+    open: boolean
+    limit_cents: Cents | null
+    usual_cents: Cents | null
+    catch_up: boolean
+    family: boolean
+    roth_limit_cents: Cents | null
+    roth_cents: Cents
+    total_cents: Cents
+    at_least: boolean
+    /** account_id null: one that isn't linked. */
+    lines: { account_id: string | null; name: string; institution: string; kind: TaxKind; cents: Cents; typed: { id: number; cents: Cents; as_of: string } | null; since: string | null; complete: boolean; deposits: Deposit[] }[]
+    ask: Deposit[]
+    not_counted: Deposit[]
+    sent: { cents: Cents; last: string; from: string } | null
+  }
+  /** What still fits in the year before, until its deadline. */
+  before: { year: number; left_cents: Cents; at_least: boolean; deadline: string } | null
+  accounts: { id: string; name: string; institution: string; kind: TaxKind }[]
+  birth_year: number | null
+  own: { ira_cents: Cents | null; roth_cents: Cents | null; hsa_cents: Cents | null }
 }
 
 export interface LoanTerms {
@@ -813,6 +864,15 @@ export const api = {
   demoLockStart: () => json<{ locked: boolean }>("/api/v1/demo/lock/start", {}),
   demoLeaveOptions: () => json<{ options: unknown }>("/api/v1/demo/leave/options", {}),
   demoLeave: (credential: unknown) => json<Done>("/api/v1/demo/leave", { credential }),
+
+  contributions: (kind: "ira" | "hsa", year?: number) => get<Contributions>(`/api/v1/contributions?kind=${kind}${year ? `&year=${year}` : ""}`),
+  saveContributionSettings: (f: { kind: "ira" | "hsa"; year: number; birth_year: string; family: boolean; limit: string; roth_limit: string; accounts: Record<string, TaxKind> }) => json<Done>("/api/v1/contributions/settings", f),
+  /** What an account had taken for a year up to a day. account_id null: one that isn't linked. */
+  saveContributionTotal: (f: { id: number | null; account_id: string | null; name: string; kind: TaxKind; year: number; amount: string; as_of: string }) => json<Done>("/api/v1/contributions/totals", f),
+  deleteContributionTotal: (id: number) => json<Done>(`/api/v1/contributions/totals/${id}/delete`, {}),
+  contribution: (id: string) => get<{ deposit: Deposit | null }>(`/api/v1/transactions/${id}/contribution`),
+  /** 0: not a contribution. null: work it out again. */
+  setContribution: (id: string, year: number | null) => json<Done>(`/api/v1/transactions/${id}/contribution`, { year }),
 
   cards: () => get<CardsPage>("/api/v1/cards"),
   /** null: back to what the card's name says. */

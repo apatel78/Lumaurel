@@ -3471,7 +3471,7 @@ async fn hsa_deposits_this_year_do_not_follow_the_chart(db: PgPool) {
     balance_on(&a, hsa, 0, 910_000).await;
     plain_txn(&a, hsa, 0, 10_000, "EMPLOYER CONTRIBUTION", "investment").await;
     for p in ["1D", "1M", "1Y", "ALL"] {
-        assert_eq!(a.get_api(&format!("/api/v1/hsa?p={p}")).await["hsa"]["deposits_ytd_cents"], 10_000, "{p}");
+        assert_eq!(a.get_api(&format!("/api/v1/hsa?p={p}")).await["hsa"]["contributed_cents"], 10_000, "{p}");
     }
 }
 
@@ -4909,7 +4909,7 @@ struct Rates(std::sync::Mutex<(u32, String)>);
 #[async_trait::async_trait]
 impl Http for Rates {
     async fn call(&self, _: &str, url: &str, _: Vec<(String, String)>, _: Option<String>, _: std::time::Duration) -> Result<lumaurel::providers::http::Response, lumaurel::providers::ProviderError> {
-        assert!(url.ends_with("/src/cards.json"));
+        assert!(url.ends_with("/src/cards.json") || url.ends_with("/src/limits.json"));
         let mut s = self.0.lock().unwrap();
         s.0 += 1;
         Ok(lumaurel::providers::http::Response { status: 200, body: s.1.clone() })
@@ -4936,4 +4936,171 @@ async fn card_rates_update_themselves(db: PgPool) {
     assert_eq!(base(2).await, 9.0);
     http.0.lock().unwrap().1 = "gone".into();
     assert_eq!(base(4).await, 9.0, "the last good one stays");
+}
+
+// ---- Yearly IRA and HSA contributions ------------------------------------------------
+
+async fn named(a: &App, kind: &str, name: &str) -> Uuid {
+    let id = plain_account(a, name, kind).await;
+    sqlx::query("UPDATE accounts SET institution = 'Example' WHERE id = $1").bind(id).execute(&a.state.db).await.unwrap();
+    id
+}
+
+async fn on(a: &App, account: Uuid, day: &str, cents: i64, text: &str, kind: &str) -> Uuid {
+    let id = plain_txn(a, account, 0, cents, text, kind).await;
+    sqlx::query("UPDATE transactions SET posted_date = $2 WHERE id = $1").bind(id).bind(day.parse::<chrono::NaiveDate>().unwrap()).execute(&a.state.db).await.unwrap();
+    id
+}
+
+/// A year, as the page for that day would show it.
+async fn put_in(a: &App, family: lumaurel::contributions::Family, year: i32, today: &str) -> Value {
+    use lumaurel::contributions::{self, Limits, Prefs};
+    let limits: Limits = serde_json::from_str(include_str!("../src/limits.json")).unwrap();
+    let mut c = a.state.db.acquire().await.unwrap();
+    let prefs = Prefs::load(&mut c).await.unwrap();
+    serde_json::to_value(contributions::year(&mut c, family, year, today.parse().unwrap(), &limits, &prefs).await.unwrap()).unwrap()
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn ira_contributions_leave_out_what_only_moved(db: PgPool) {
+    use lumaurel::contributions::Family::Ira;
+    let mut a = app(db);
+    a.sign_in().await;
+    let (roth, trad, plan, broker) = (named(&a, "retirement", "Roth IRA").await, named(&a, "retirement", "Traditional IRA").await, named(&a, "retirement", "ACME 401(k)").await, named(&a, "brokerage", "Individual").await);
+    for id in [roth, trad] {
+        on(&a, id, "2025-06-01", 100, "DIVIDEND", "investment").await;
+    }
+    on(&a, roth, "2026-03-02", 100_000, "ACH DEPOSIT", "investment").await;
+    on(&a, roth, "2026-03-02", 1_000, "Interest on Contribution (IRA Match)", "investment").await;
+    let moved = on(&a, trad, "2026-05-01", 900_000, "ROLLOVER FROM EXAMPLE CUSTODIAN", "investment").await;
+    on(&a, trad, "2026-06-10", -20_000, "Transfer out", "transfer").await;
+    on(&a, roth, "2026-06-12", 20_000, "Transfer in", "transfer").await;
+    on(&a, plan, "2026-06-15", 50_000, "contribution", "investment").await;
+    let maybe = on(&a, trad, "2026-07-01", 30_000, "Transfer in", "investment").await;
+    let early = on(&a, trad, "2027-02-01", 40_000, "ACH DEPOSIT", "investment").await;
+
+    let y = put_in(&a, Ira, 2026, "2027-02-10").await;
+    assert_eq!((&y["total_cents"], &y["limit_cents"], &y["open"], &y["at_least"]), (&json!(100_000), &json!(750_000), &json!(true), &json!(true)), "{y}");
+    assert_eq!(y["ask"].as_array().unwrap().iter().map(|d| d["cents"].as_i64().unwrap()).collect::<Vec<_>>(), [30_000]);
+    assert_eq!(y["not_counted"].as_array().unwrap().iter().map(|d| d["why"].as_str().unwrap()).collect::<Vec<_>>(), ["Match", "Rollover or transfer", "From another account of yours"]);
+    assert_eq!(y["lines"].as_array().unwrap().len(), 2, "not the 401(k)");
+
+    // Your word: one counts, one is for the year before, one that counted doesn't.
+    for (id, year) in [(maybe, json!(2026)), (early, json!(2026)), (moved, json!(2026))] {
+        let r = a.post_json(&format!("/api/v1/transactions/{id}/contribution"), json!({ "year": year }), None).await;
+        assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    }
+    a.post_json(&format!("/api/v1/transactions/{moved}/contribution"), json!({ "year": 0 }), None).await;
+    let y = put_in(&a, Ira, 2026, "2027-02-10").await;
+    assert_eq!((&y["total_cents"], &y["at_least"]), (&json!(170_000), &json!(false)), "{y}");
+    assert_eq!(put_in(&a, Ira, 2027, "2027-02-10").await["total_cents"], 0);
+    a.post_json(&format!("/api/v1/transactions/{early}/contribution"), json!({ "year": null }), None).await;
+    assert_eq!(put_in(&a, Ira, 2027, "2027-02-10").await["total_cents"], 40_000);
+    // Not a year it can be for, and not a deposit into an IRA.
+    let r = a.post_json(&format!("/api/v1/transactions/{early}/contribution"), json!({ "year": 2024 }), None).await;
+    assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY);
+    let sent = on(&a, broker, "2026-04-20", -80_000, "TRANSFERRED TO EXAMPLE CURRENT CONTRIBUTION", "transfer").await;
+    assert_eq!(a.get_api(&format!("/api/v1/transactions/{sent}/contribution")).await["deposit"], Value::Null);
+    // It went to an IRA that isn't linked: said so until that one's total is typed.
+    assert_eq!(put_in(&a, Ira, 2026, "2027-02-10").await["sent"]["cents"], 80_000);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn typed_contribution_totals_add_to_later_deposits(db: PgPool) {
+    let mut a = app(db);
+    a.sign_in().await;
+    let today = a.state.cfg.today();
+    let year = chrono::Datelike::year(&today);
+    let jan = |d: u32| chrono::NaiveDate::from_ymd_opt(year, 1, d).unwrap();
+    let roth = named(&a, "retirement", "Roth IRA").await;
+    let show = async |a: &App| a.get_api(&format!("/api/v1/contributions?kind=ira&year={year}")).await;
+    let total = |account: Option<Uuid>, id: Option<i64>, name: &str, amount: &str, as_of: String| json!({ "id": id, "account_id": account, "name": name, "kind": "roth", "year": year, "amount": amount, "as_of": as_of });
+    if today > jan(3) {
+        on(&a, roth, &jan(1).to_string(), 10_000, "ACH DEPOSIT", "investment").await;
+        on(&a, roth, &jan(3).to_string(), 5_000, "ACH DEPOSIT", "investment").await;
+        let r = a.post_json("/api/v1/contributions/totals", total(Some(roth), None, "", "1,200.50", jan(2).to_string()), None).await;
+        assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+        assert_eq!(show(&a).await["y"]["total_cents"], 125_050, "the first deposit is in what was typed");
+    }
+    a.post_json("/api/v1/contributions/totals", total(Some(roth), None, "", "2000", today.to_string()), None).await;
+    a.post_json("/api/v1/contributions/totals", total(None, None, "Old bank IRA", "300", today.to_string()), None).await;
+    let y = show(&a).await;
+    assert_eq!((&y["y"]["total_cents"], &y["y"]["at_least"]), (&json!(230_000), &json!(false)), "{y}");
+    let old = y["y"]["lines"][1].clone();
+    assert_eq!((&old["account_id"], &old["name"]), (&Value::Null, &json!("Old bank IRA")));
+    let id = old["typed"]["id"].as_i64().unwrap();
+    a.post_json("/api/v1/contributions/totals", total(None, Some(id), "Old bank IRA", "350", today.to_string()), None).await;
+    assert_eq!(show(&a).await["y"]["total_cents"], 235_000);
+    for bad in [total(None, None, "", "300", today.to_string()), total(Some(roth), None, "", "lots", today.to_string()), total(Some(roth), None, "", "-5", today.to_string()), total(Some(roth), None, "", "5", (today + chrono::Duration::days(1)).to_string())] {
+        assert_eq!(a.post_json("/api/v1/contributions/totals", bad, None).await.status, StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    a.post_json(&format!("/api/v1/contributions/totals/{id}/delete"), json!({}), None).await;
+    assert_eq!(show(&a).await["y"]["total_cents"], 200_000);
+
+    // Settings: a catch-up from your age, your own limit, and an account left out.
+    let set = |birth: &str, limit: &str, kind: &str| json!({ "kind": "ira", "year": year, "birth_year": birth, "limit": limit, "roth_limit": "1000", "accounts": { roth.to_string(): kind } });
+    a.post_json("/api/v1/contributions/settings", set("1950", "", "roth"), None).await;
+    let y = show(&a).await;
+    assert_eq!((&y["y"]["catch_up"], &y["y"]["roth_limit_cents"]), (&json!(true), &json!(100_000)));
+    a.post_json("/api/v1/contributions/settings", set("", "5,000", "other"), None).await;
+    let y = show(&a).await;
+    assert_eq!((&y["y"]["limit_cents"], &y["y"]["total_cents"], &y["y"]["catch_up"]), (&json!(500_000), &json!(0), &json!(false)), "{y}");
+    assert_eq!(a.post_json("/api/v1/contributions/settings", set("90", "", "roth"), None).await.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(a.post_json("/api/v1/contributions/settings", set("", "", "hsa"), None).await.status, StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn an_hsa_in_two_accounts_counts_a_deposit_once(db: PgPool) {
+    use lumaurel::contributions::Family::Hsa;
+    let mut a = app(db);
+    a.sign_in().await;
+    let (cash, invest) = (named(&a, "hsa", "Cash Account").await, named(&a, "hsa", "Investment Account").await);
+    on(&a, cash, "2026-01-02", 100, "INTEREST", "investment").await;
+    for id in [cash, invest] {
+        on(&a, id, "2026-02-02", 50_000, "Payroll Deduction", "investment").await;
+    }
+    let y = put_in(&a, Hsa, 2026, "2026-12-30").await;
+    assert_eq!((&y["total_cents"], &y["limit_cents"], &y["at_least"]), (&json!(50_000), &json!(440_000), &json!(false)), "{y}");
+    assert_eq!(y["not_counted"][0]["why"], "Moved to investments");
+    // Family coverage carries on into the next years, not back.
+    a.post_json("/api/v1/contributions/settings", json!({ "kind": "hsa", "year": 2026, "family": true, "birth_year": "1970" }), None).await;
+    assert_eq!(put_in(&a, Hsa, 2026, "2026-12-30").await["limit_cents"], 975_000);
+    assert_eq!(put_in(&a, Hsa, 2027, "2027-12-30").await["limit_cents"], 1_000_000);
+    assert_eq!(put_in(&a, Hsa, 2030, "2030-12-30").await["limit_cents"], Value::Null, "the total still shows");
+    // Two that can't be told apart by name: the second is asked about.
+    sqlx::query("UPDATE accounts SET display_name = 'Health ' || left(id::text, 4)").execute(&a.state.db).await.unwrap();
+    sqlx::query("UPDATE accounts SET source_name = 'Health'").execute(&a.state.db).await.unwrap();
+    let y = put_in(&a, Hsa, 2026, "2026-12-30").await;
+    assert_eq!((&y["total_cents"], y["ask"].as_array().unwrap().len()), (&json!(50_000), 1), "{y}");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn contribution_choices_follow_the_copy_that_is_shown(db: PgPool) {
+    use lumaurel::contributions::Family::Ira;
+    let mut a = app(db);
+    a.sign_in().await;
+    let (one, two) = (named(&a, "retirement", "Retirement one").await, named(&a, "retirement", "Retirement two").await);
+    sqlx::query("UPDATE accounts SET duplicate_of = $1, hidden = true, tax_kind = 'roth' WHERE id = $2").bind(one).bind(two).execute(&a.state.db).await.unwrap();
+    sqlx::query("INSERT INTO contribution_totals (account_id, name, kind, year, cents, as_of) VALUES ($1, 'x', 'roth', 2026, 70000, '2026-05-01')").bind(two).execute(&a.state.db).await.unwrap();
+    let y = put_in(&a, Ira, 2026, "2026-12-30").await;
+    assert_eq!((&y["total_cents"], &y["lines"][0]["name"], &y["lines"].as_array().unwrap().len()), (&json!(70_000), &json!("Retirement one"), &1), "{y}");
+    // A backup and its restore keep all of it.
+    let mut c = a.state.db.acquire().await.unwrap();
+    let file = lumaurel::backup::make(&mut c, chrono::Utc::now()).await.unwrap();
+    sqlx::query("DELETE FROM contribution_totals").execute(&mut *c).await.unwrap();
+    lumaurel::backup::restore(&mut c, &file).await.unwrap();
+    drop(c);
+    assert_eq!(put_in(&a, Ira, 2026, "2026-12-30").await["total_cents"], 70_000);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn contribution_limits_update_themselves(db: PgPool) {
+    let newer = include_str!("../src/limits.json").replacen("\"as_of\": \"20", "\"as_of\": \"30", 1).replace("7500", "9900");
+    let http = Rates(std::sync::Mutex::new((0, "{\"as_of\":\"2099-01-01\",\"years\":{\"2026\":{\"ira\":1}}}".into())));
+    let mut conn = db.acquire().await.unwrap();
+    let now = chrono::Utc::now();
+    let mut ira = async |days: i64| lumaurel::contributions::limits(&mut conn, &http, now + chrono::Duration::days(days)).await.unwrap().years[&2026].ira.unwrap();
+    assert_eq!(ira(0).await, 7_500, "a broken answer leaves the ones it came with");
+    http.0.lock().unwrap().1 = newer;
+    assert_eq!(ira(2).await, 9_900);
 }

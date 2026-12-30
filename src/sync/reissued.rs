@@ -123,11 +123,14 @@ async fn fold_one(db: &mut PgConnection, old: Uuid, new: Uuid) -> sqlx::Result<(
         "UPDATE category_rules SET account_id = $1 WHERE account_id = $2",
         "UPDATE recurring SET interest_account_id = $1 WHERE interest_account_id = $2 AND NOT EXISTS (SELECT 1 FROM recurring x WHERE x.interest_account_id = $1)",
         "UPDATE recurring SET loan_account_id = $1 WHERE loan_account_id = $2 AND NOT EXISTS (SELECT 1 FROM recurring x WHERE x.loan_account_id = $1)",
+        "UPDATE contribution_totals t SET account_id = $1 WHERE account_id = $2 AND NOT EXISTS (SELECT 1 FROM contribution_totals x WHERE x.account_id = $1 AND x.year = t.year)",
+        "DELETE FROM contribution_totals WHERE account_id = $2 AND account_id <> $1",
         "UPDATE accounts SET duplicate_of = $1 WHERE duplicate_of = $2 AND id <> $1",
         // Your settings: the old one's, then any you only put on the new one. One of the two hidden to stop the double count
         // stays counted once; one hidden before the new id came stays hidden.
         "UPDATE accounts o SET display_name = coalesce(o.display_name, n.display_name), interest_rate_bps = coalesce(o.interest_rate_bps, n.interest_rate_bps),
            monthly_payment_cents = coalesce(o.monthly_payment_cents, n.monthly_payment_cents),
+           card_rewards = coalesce(o.card_rewards, n.card_rewards), tax_kind = coalesce(o.tax_kind, n.tax_kind),
            account_type = CASE WHEN n.type_locked AND NOT o.type_locked THEN n.account_type ELSE o.account_type END, type_locked = o.type_locked OR n.type_locked,
            duplicate_of = nullif(o.duplicate_of, n.id), closed_on = n.closed_on,
            hidden = CASE WHEN o.duplicate_of IS NULL THEN o.hidden AND (n.hidden OR n.created_at > now() - interval '10 minutes') ELSE o.duplicate_of <> n.id END
