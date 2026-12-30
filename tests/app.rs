@@ -5003,6 +5003,12 @@ async fn ira_contributions_leave_out_what_only_moved(db: PgPool) {
     assert_eq!(a.get_api(&format!("/api/v1/transactions/{sent}/contribution")).await["deposit"], Value::Null);
     // It went to an IRA that isn't linked: said so until that one's total is typed.
     assert_eq!(put_in(&a, Ira, 2026, "2027-02-10").await["sent"]["cents"], 80_000);
+    // Dismissed for good, but a later one is mentioned.
+    a.post_json("/api/v1/contributions/sent/dismiss", json!({ "ids": [sent, early] }), None).await;
+    assert_eq!(put_in(&a, Ira, 2026, "2027-02-10").await["sent"], Value::Null);
+    assert_eq!(put_in(&a, Ira, 2027, "2027-02-10").await["total_cents"], 40_000, "a deposit isn't touched");
+    on(&a, broker, "2026-08-20", -5_000, "TRANSFERRED TO EXAMPLE CURRENT CONTRIBUTION", "transfer").await;
+    assert_eq!(put_in(&a, Ira, 2026, "2027-02-10").await["sent"]["cents"], 5_000);
 }
 
 #[sqlx::test(migrations = "./migrations")]

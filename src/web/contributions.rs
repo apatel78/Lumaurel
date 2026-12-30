@@ -193,6 +193,23 @@ pub async fn delete_total(State(st): State<AppState>, ctx: Ctx, Path(id): Path<i
     Ok(ctx.redirect_notice("/investments", "Removed"))
 }
 
+#[derive(Deserialize)]
+pub struct Dismissed {
+    ids: Vec<Uuid>,
+}
+
+/// POST /api/v1/contributions/sent/dismiss: don't mention these transfers to an account that isn't linked again.
+pub async fn dismiss_sent(State(st): State<AppState>, ctx: Ctx, Json(b): Json<Dismissed>) -> Res {
+    sqlx::query(
+        "UPDATE transactions t SET contribution_year = 0, updated_at = now() FROM accounts a
+         WHERE a.id = t.account_id AND t.id = ANY($1) AND t.amount_cents < 0 AND a.account_type NOT IN ('retirement', 'hsa')",
+    )
+    .bind(&b.ids)
+    .execute(&st.db)
+    .await?;
+    Ok(ctx.redirect_notice("/investments", "Dismissed"))
+}
+
 /// GET /api/v1/transactions/{id}/contribution: null when it isn't money into an IRA or HSA.
 pub async fn one(State(st): State<AppState>, Path(id): Path<Uuid>) -> Res {
     let mut conn = st.db.acquire().await?;

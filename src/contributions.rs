@@ -419,6 +419,8 @@ pub struct Line {
 
 #[derive(Debug, Serialize)]
 pub struct Sent {
+    /// The transactions it left in, to dismiss.
+    pub ids: Vec<Uuid>,
     pub cents: i64,
     pub last: NaiveDate,
     pub from: String,
@@ -525,10 +527,10 @@ pub async fn year(db: &mut PgConnection, family: Family, year: i32, today: Naive
 
 /// Contributions a brokerage says it sent on ("TRANSFERRED TO ... CURRENT CONTRIBUTION") that didn't arrive in a linked account.
 async fn sent(db: &mut PgConnection, family: Family, year: i32, found: &[Deposit], typed_to: Option<NaiveDate>) -> sqlx::Result<Option<Sent>> {
-    let rows: Vec<(NaiveDate, i64, String, String)> = sqlx::query_as(
-        r"SELECT t.posted_date, -t.amount_cents, t.description_raw, coalesce(a.display_name, a.source_name) FROM transactions t JOIN accounts a ON a.id = t.account_id
-          WHERE NOT a.hidden AND a.account_type NOT IN ('retirement', 'hsa') AND NOT t.pending AND t.amount_cents < 0 AND t.posted_date BETWEEN $1 AND $2
-            AND t.description_raw ~* '\m(CURRENT|PRIOR|IRA|ROTH|HSA)( YEAR| YR| IRA)? CONTRIB' AND (t.description_raw ~* '\mHSA\M') = $3 ORDER BY 1",
+    let rows: Vec<(Uuid, NaiveDate, i64, String, String)> = sqlx::query_as(
+        r"SELECT t.id, t.posted_date, -t.amount_cents, t.description_raw, coalesce(a.display_name, a.source_name) FROM transactions t JOIN accounts a ON a.id = t.account_id
+          WHERE NOT a.hidden AND a.account_type NOT IN ('retirement', 'hsa') AND NOT t.pending AND t.contribution_year IS DISTINCT FROM 0 AND t.amount_cents < 0 AND t.posted_date BETWEEN $1 AND $2
+            AND t.description_raw ~* '\m(CURRENT|PRIOR|IRA|ROTH|HSA)( YEAR| YR| IRA)? CONTRIB' AND (t.description_raw ~* '\mHSA\M') = $3 ORDER BY 2, 1",
     )
     .bind(NaiveDate::from_ymd_opt(year, 1, 1))
     .bind(deadline(year))
@@ -537,7 +539,7 @@ async fn sent(db: &mut PgConnection, family: Family, year: i32, found: &[Deposit
     .await?;
     let mut used: HashSet<Uuid> = HashSet::new();
     let mut out: Option<Sent> = None;
-    for (date, cents, text, from) in rows {
+    for (id, date, cents, text, from) in rows {
         if let Some(d) = found.iter().find(|d| d.cents == cents && (d.date - date).num_days().abs() <= MOVE_DAYS && !used.contains(&d.id)) {
             used.insert(d.id);
             continue;
@@ -545,7 +547,8 @@ async fn sent(db: &mut PgConnection, family: Family, year: i32, found: &[Deposit
         if guess_year(&text, date) != year || typed_to.is_some_and(|t| date <= t) {
             continue;
         }
-        let s = out.get_or_insert(Sent { cents: 0, last: date, from: from.clone() });
+        let s = out.get_or_insert(Sent { ids: vec![], cents: 0, last: date, from: from.clone() });
+        s.ids.push(id);
         (s.cents, s.last) = (s.cents + cents, date);
     }
     Ok(out)

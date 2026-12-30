@@ -170,9 +170,14 @@ export function ContributionsCard({ kind, version, run }: { kind: "ira" | "hsa";
                 From {y.sent.from}, last on {txnDate(y.sent.last)}
               </div>
             </div>
-            <button type="button" className="btn-outline" onClick={() => setForm("new")}>
-              Add it
-            </button>
+            <div className="btn-row">
+              <button type="button" className="btn-outline" onClick={() => setForm("new")}>
+                Add it
+              </button>
+              <button type="button" className="btn-ghost" onClick={() => run(api.dismissSent(y.sent!.ids))}>
+                Dismiss
+              </button>
+            </div>
           </li>
         )}
         {y.lines.map((l) => {

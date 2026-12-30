@@ -614,7 +614,7 @@ export interface Contributions {
     lines: { account_id: string | null; name: string; institution: string; kind: TaxKind; cents: Cents; typed: { id: number; cents: Cents; as_of: string } | null; since: string | null; complete: boolean; deposits: Deposit[] }[]
     ask: Deposit[]
     not_counted: Deposit[]
-    sent: { cents: Cents; last: string; from: string } | null
+    sent: { ids: string[]; cents: Cents; last: string; from: string } | null
   }
   /** What still fits in the year before, until its deadline. */
   before: { year: number; left_cents: Cents; at_least: boolean; deadline: string } | null
@@ -870,6 +870,7 @@ export const api = {
   /** What an account had taken for a year up to a day. account_id null: one that isn't linked. */
   saveContributionTotal: (f: { id: number | null; account_id: string | null; name: string; kind: TaxKind; year: number; amount: string; as_of: string }) => json<Done>("/api/v1/contributions/totals", f),
   deleteContributionTotal: (id: number) => json<Done>(`/api/v1/contributions/totals/${id}/delete`, {}),
+  dismissSent: (ids: string[]) => json<Done>("/api/v1/contributions/sent/dismiss", { ids }),
   contribution: (id: string) => get<{ deposit: Deposit | null }>(`/api/v1/transactions/${id}/contribution`),
   /** 0: not a contribution. null: work it out again. */
   setContribution: (id: string, year: number | null) => json<Done>(`/api/v1/transactions/${id}/contribution`, { year }),

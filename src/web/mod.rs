@@ -204,6 +204,7 @@ fn owner_routes() -> Router<AppState> {
         .route("/api/v1/cards", get(rewards::cards))
         .route("/api/v1/contributions", get(contributions::show))
         .route("/api/v1/contributions/settings", post(contributions::save_settings))
+        .route("/api/v1/contributions/sent/dismiss", post(contributions::dismiss_sent))
         .route("/api/v1/contributions/totals", post(contributions::save_total))
         .route("/api/v1/contributions/totals/{id}/delete", post(contributions::delete_total))
         .route("/api/v1/transactions/{id}/contribution", get(contributions::one).post(contributions::choose))

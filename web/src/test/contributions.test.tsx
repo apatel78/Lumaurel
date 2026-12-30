@@ -52,10 +52,13 @@ it("asks about a deposit it can't tell", async () => {
 
 it("takes a total for an account, and for one that isn't linked", async () => {
   const save = vi.spyOn(api, "saveContributionTotal").mockResolvedValue({ ok: true } as never)
-  const { press, box } = await draw(page({ sent: { cents: 90_000, last: "2026-06-05", from: "Brokerage" } }))
+  const { press, box } = await draw(page({ sent: { ids: ["s"], cents: 90_000, last: "2026-06-05", from: "Brokerage" } }))
   await press("Add the 2026 total for Roth IRA")
   await press("Nothing before Oct 16")
   expect(save).toHaveBeenLastCalledWith({ id: null, account_id: "r", name: "Roth IRA", kind: "roth", year: 2026, amount: "0", as_of: "2026-10-15" })
+  const dismiss = vi.spyOn(api, "dismissSent").mockResolvedValue({ ok: true } as never)
+  await press("Dismiss")
+  expect(dismiss).toHaveBeenCalledWith(["s"])
   await press("Add it")
   const inputs = [...box.querySelectorAll<HTMLInputElement>(".contrib-form input")]
   expect(inputs.map((i) => i.value)).toEqual(["", "900.00", "2026-12-30"])
