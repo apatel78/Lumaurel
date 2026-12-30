@@ -375,6 +375,10 @@ await step("recurring: add a bill, pause it, delete it", async () => {
   await form.getByRole("button", { name: "Add", exact: true }).click()
   await toast(/Tracking/)
   const row = page.locator(".rec", { hasText: `${tag} gym` })
+  // Its category changes right on the row.
+  await choose(row.getByRole("button", { name: /^Category for/ }), "Entertainment")
+  await row.getByRole("button", { name: /^Category for .*: Entertainment$/ }).waitFor()
+  await toast(/Saved/)
   await row.getByRole("button", { name: "Pause" }).click()
   await page.locator(".rec.paused", { hasText: `${tag} gym` }).waitFor()
   await page.locator(".rec", { hasText: `${tag} gym` }).getByRole("button", { name: /Delete/ }).click()

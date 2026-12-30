@@ -1,6 +1,6 @@
 import { FormCard, usePhone } from "../components/Phone"
 import { RowMenu } from "../components/Popover"
-import { useState } from "react"
+import { useRef, useState } from "react"
 import { useLoad } from "../components/load"
 import { CategoryMark } from "../components/CategoryMark"
 import { CategorySelect } from "../components/CategorySelect"
@@ -313,17 +313,40 @@ const perYear = (i: RecurringItem) => Math.abs(i.amount_cents) * (YEAR_TIMES[i.c
 
 export function RecurringPage({ o, version, run }: PageProps) {
   const phone = usePhone()
-  const { d: data, trouble, waiting } = useLoad<Data>(() => api.recurring(), [version])
+  const { d: data, setD: setData, trouble, waiting } = useLoad<Data>(() => api.recurring(), [version])
   const [editing, setEditing] = useState<number | "new" | "interest" | null>(null)
   const [splitting, setSplitting] = useState<number | null>(null)
   const [tracking, setTracking] = useState<Suggestion | null>(null)
   const [sort, setSort] = useState<Sort>(savedSort)
   const [view, setView] = useState<View>(savedView)
+  // Categories just picked on a row, shown until they're saved.
+  const [picked, setPicked] = useState<Record<number, { category_id: number | null }>>({})
+  // A save rewrites the whole item, so they go one after another: two at once could undo each other.
+  const saving = useRef<Promise<unknown>>(Promise.resolve())
   if (!data) return waiting
+  const inTurn = <T,>(send: () => Promise<T>) => {
+    const p = saving.current.then(send)
+    saving.current = p.catch(() => {})
+    return p
+  }
+  const setCategory = async (id: number, category_id: number | null) => {
+    const pick = { category_id }
+    setPicked((p) => ({ ...p, [id]: pick }))
+    const ok = await run(inTurn(() => api.saveRecurring(id, { category_id: category_id ?? "" })))
+    // Saved: keep it while the list loads again. If not, the row goes back to what it had.
+    if (ok) setData((d) => d && { ...d, items: d.items.map((i) => (i.id === id ? { ...i, ...pick } : i)) })
+    setPicked((p) => {
+      // A later pick on the same row still stands.
+      if (p[id] !== pick) return p
+      const { [id]: _, ...rest } = p
+      return rest
+    })
+  }
+  const items = data.items.map((i) => (picked[i.id] ? { ...i, ...picked[i.id] } : i))
   const cats = o.categories.filter((c) => c.kind !== "transfer" && !c.archived)
   // An edit sends only what you changed.
   const save = (id: number | null, was?: RecurringItem) => async (d: Draft) => {
-    const ok = await run(api.saveRecurring(id, was ? changed({ ...d, followsActual: undefined }, draftOf(was)) : { ...d }))
+    const ok = await run(inTurn(() => api.saveRecurring(id, was ? changed({ ...d, followsActual: undefined }, draftOf(was)) : { ...d })))
     if (ok) {
       setEditing(null)
       setTracking(null)
@@ -356,9 +379,9 @@ export function RecurringPage({ o, version, run }: PageProps) {
   // The amount each row shows: one charge, or what it comes to a month or a year.
   const shownCents = (i: RecurringItem) => (view === "month" ? i.monthly_cents : view === "year" ? Math.sign(i.amount_cents) * perYear(i) : i.amount_cents)
   // Paused ones always go last.
-  const sorted = [...data.items].sort((a, b) => Number(b.active) - Number(a.active) || order[sort](a, b) || a.name.localeCompare(b.name))
+  const sorted = [...items].sort((a, b) => Number(b.active) - Number(a.active) || order[sort](a, b) || a.name.localeCompare(b.name))
 
-  const pause = (i: RecurringItem) => run(api.saveRecurring(i.id, { active: !i.active }))
+  const pause = (i: RecurringItem) => run(inTurn(() => api.saveRecurring(i.id, { active: !i.active })))
   const remove = async (i: RecurringItem) => (await confirmDialog(`Delete ${i.name} from Recurring?\n\nIts transactions stay as they are.`, { confirm: "Delete" })) && run(api.deleteRecurring(i.id))
   const row = (i: RecurringItem) =>
     editing === i.id && i.interest ? (
@@ -371,7 +394,7 @@ export function RecurringPage({ o, version, run }: PageProps) {
           submit="Save"
           onSave={async (d) => {
             const before = i.interest!.apy?.source === "yours" ? String(i.interest!.apy.percent) : ""
-            const ok = await run(api.saveRecurring(i.id, changed({ ...d, apy: undefined }, draftOf(i))))
+            const ok = await run(inTurn(() => api.saveRecurring(i.id, changed({ ...d, apy: undefined }, draftOf(i)))))
             if (ok && (d.apy ?? "") !== before) await run(api.saveApy(i.interest!.id, d.apy ?? ""))
             if (ok) setEditing(null)
             return ok
@@ -400,7 +423,19 @@ export function RecurringPage({ o, version, run }: PageProps) {
         <div className="grow">
           <div className="t">{i.name}</div>
           <div className="s">
-            {i.interest ? `Monthly · ${i.interest.apy ? `${i.interest.apy.percent.toFixed(2)}% APY${i.interest.apy.source === "estimated" ? " (est.)" : ""}` : "No APY"}` : `${CADENCE_LABEL[i.cadence] ?? i.cadence} · ${cat(i.category_id)?.name ?? "No category"}`}
+            {i.interest ? `Monthly · ${i.interest.apy ? `${i.interest.apy.percent.toFixed(2)}% APY${i.interest.apy.source === "estimated" ? " (est.)" : ""}` : "No APY"}` : (CADENCE_LABEL[i.cadence] ?? i.cadence)}
+            {" · "}
+            <CategorySelect
+              className="rec-cat"
+              noMark
+              cats={o.categories}
+              kinds={[i.interest || i.amount_cents > 0 ? "income" : "expense"]}
+              value={i.category_id}
+              label={`Category for ${i.name}`}
+              placeholder="No category"
+              none="No category"
+              onChange={(c) => setCategory(i.id, c)}
+            />
             {i.active ? ` · Due ${within(shortDate(i.next_date))}` : " · Paused"}
           </div>
         </div>

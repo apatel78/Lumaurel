@@ -1094,6 +1094,12 @@ tr.is-pending td.num { font-style: italic; opacity: 0.8; }
 .cat-select-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .form-grid .cat-select, .split-row .cat-select { width: 100%; max-width: none; }
 button.also-add { width: auto; }
+/* A recurring row's category: reads as part of the line, opens the menu. The tap area is taller than the text. */
+.rec-cat { position: relative; display: inline-flex; max-width: 100%; vertical-align: bottom; border: 0; padding: 0 15px 0 0; font: inherit; color: var(--text-2); cursor: pointer;
+  background: transparent url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' fill='none' stroke='%238b8f97' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 4.5l3 3 3-3'/%3E%3C/svg%3E") no-repeat right center; }
+.rec-cat::after { content: ""; position: absolute; inset: -4px; }
+.rec-cat:is(:hover, [aria-expanded="true"]) { color: var(--accent); }
+@media (pointer: coarse) { .rec-cat::after { inset: -14px -6px; } }
 @media (max-width: 900px) { .cat-select { font-size: 16px; } }
 @media (pointer: coarse) { .pop-item { min-height: 44px; font-size: 15px; } }
 /* Splits: "Rest" beside the amount; on a narrow phone the category gets its own line. */
