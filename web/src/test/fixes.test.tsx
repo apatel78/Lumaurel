@@ -478,6 +478,16 @@ describe("saving only what changed", () => {
     await click("Save")
     expect(sent).toEqual([{ url: "/api/v1/trips/3", body: "budget=" }])
   })
+  it("names every category a trip's money went to, largest first", async () => {
+    const trip = { id: 4, name: "Lake", start_date: null, end_date: null, note: null, total_cents: 10000 }
+    const by_category = [{ category_id: 1, spent_cents: 2500 }, { category_id: null, spent_cents: 7600 }, { category_id: 2, spent_cents: -100 }]
+    const categories = [{ id: 1, key: "a", name: "Hotels", color: "#338ced", icon: "🏨" }, { id: 2, key: "b", name: "Shops", color: "#16b8d6", icon: null }]
+    serve({ "/api/v1/trips/4": { trip, rows: [], candidates: [], bookings: [], by_category } })
+    await render(<TripPage id={4} {...page} o={{ ...page.o, categories } as never} />)
+    const rows = [...el.querySelectorAll(".trip-where .meter")]
+    expect(rows.map((r) => r.textContent)).toEqual(["Uncategorized$7675%", "🏨Hotels$2525%", "Shops−$1"])
+    expect(rows[2].querySelector<HTMLElement>(".bar > div")!.style.width).toBe("0%")
+  })
   it("reorders accounts by sending only their order", async () => {
     const acct = (id: string) => ({ id, name: `Account ${id}`, source_name: id, group: "cash", account_type: "checking", type_label: "Checking", balance_cents: 100, stale: false, hidden: false, source: "Manual" })
     serve({ "/api/v1/accounts": { groups: [{ key: "cash", label: "Cash", total_cents: 200, accounts: [acct("a"), acct("b")] }], hidden: [], closed: [], duplicates: [], types: [], last_sync_label: "today", today: "2026-12-22" } })

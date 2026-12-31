@@ -328,6 +328,9 @@ code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 1
 .trip-card { color: var(--text); gap: 8px; }
 .trip-card:hover { color: var(--text); border-color: var(--hover-line); }
 .trip-card h2 { margin: 0; }
+.meter.muted { color: var(--muted); }
+.trip-where { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr)); gap: 16px 32px; }
+.trip-share { display: inline-block; min-width: 40px; text-align: right; }
 .trip-total { font-size: 26px; font-weight: 600; letter-spacing: -0.02em; }
 .stack-bar { display: flex; height: 8px; border-radius: 999px; overflow: hidden; gap: 2px; background: var(--chip); }
 

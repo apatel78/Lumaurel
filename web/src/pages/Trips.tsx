@@ -3,26 +3,60 @@ import { RowPanel, useOpenRow } from "../components/TxnPanel"
 import { useMemo, useState } from "react"
 import { useLoad } from "../components/load"
 import { api, type Category, type TripDetail, type TripInput, type TripSuggestion, type Txn } from "../api"
-import { categoryColor, changed, dateRange, money, inCurrency, pct, signed, toInput, txnDate } from "../format"
+import { categoryColor, changed, dateRange, money, inCurrency, signed, toInput, txnDate } from "../format"
+import { CategoryMark } from "../components/CategoryMark"
 import { CategoryPill } from "../components/Transactions"
 import { confirmDialog } from "../confirm"
 import { BackLink, PendingTag, useReturnFocus } from "../components/Bits"
 import { FoldCard } from "../components/Fold"
 import type { PageProps } from "./types"
 
-function CategoryBar({ parts, cats }: { parts: { category_id: number | null; spent_cents: number }[]; cats: Category[] }) {
-  parts = parts.filter((p) => p.spent_cents > 0)
-  const total = parts.reduce((s, p) => s + p.spent_cents, 0)
-  if (!total) return null
+type Part = { category_id: number | null; spent_cents: number }
+
+/** Where a trip's money went, largest first: each category's icon, name, amount and a bar against the largest. */
+function CategoryRows({ parts, cats, share }: { parts: Part[]; cats: Category[]; share?: boolean }) {
+  const all = parts.filter((p) => p.spent_cents !== 0).sort((a, b) => b.spent_cents - a.spent_cents)
+  const max = Math.max(...all.map((p) => p.spent_cents), 1)
+  const total = all.reduce((s, p) => s + Math.max(p.spent_cents, 0), 0)
+  // On a card: the top three, and the rest as one line (never a line that hides just one).
+  const rows = share || all.length <= 4 ? all : all.slice(0, 3)
+  const rest = all.slice(rows.length)
   return (
-    <div className="stack-bar" role="img" aria-label={`Spending by category: ${parts.map((p) => `${cats.find((x) => x.id === p.category_id)?.name ?? "Uncategorized"} ${pct(p.spent_cents / total)}`).join(", ")}`}>
-      {parts.map((p) => {
+    <div className={share ? "meter-list trip-where" : "meter-list"}>
+      {rows.map((p) => {
         const c = cats.find((x) => x.id === p.category_id)
-        return <div key={String(p.category_id)} title={c?.name ?? "Uncategorized"} style={{ flex: `${p.spent_cents / total} 1 0`, background: categoryColor(c) }} />
+        return (
+          <div className="meter" key={String(p.category_id)}>
+            <div className="top">
+              <span>
+                <CategoryMark c={c} fallback="var(--dash)" />
+                {c?.name ?? "Uncategorized"}
+              </span>
+              <span className="num muted">
+                {/* Money back can leave a category below zero: it has no share and no bar. */}
+                <b>{p.spent_cents < 0 ? signed(p.spent_cents) : money(p.spent_cents)}</b>
+                {share && p.spent_cents > 0 && <span className="trip-share">{portion(p.spent_cents / total)}</span>}
+              </span>
+            </div>
+            <div className="bar" aria-hidden="true">
+              <div style={{ width: `${(Math.max(p.spent_cents, 0) / max) * 100}%`, background: c ? categoryColor(c) : "var(--dash)" }} />
+            </div>
+          </div>
+        )
       })}
+      {rest.length > 0 && (
+        <div className="meter muted">
+          <div className="top">
+            <span>{rest.length} more</span>
+            <span className="num">{money(rest.reduce((s, p) => s + p.spent_cents, 0))}</span>
+          </div>
+        </div>
+      )}
     </div>
   )
 }
+
+const portion = (r: number) => (r < 0.01 ? "<1%" : `${Math.round(r * 100)}%`)
 
 function TripForm({ initial, onSave, onCancel, submit }: { initial?: Partial<TripDetail["trip"]>; onSave: (f: TripInput) => Promise<boolean>; onCancel?: () => void; submit: string }) {
   useReturnFocus()
@@ -181,10 +215,9 @@ export function TripsPage({ o, version, run }: PageProps) {
             </div>
             <h2>{t.name}</h2>
             <div className="num trip-total">{money(t.total_cents)}</div>
-            <CategoryBar parts={t.by_category} cats={o.categories} />
+            <CategoryRows parts={t.by_category} cats={o.categories} />
             <div className="muted" style={{ fontSize: 12 }}>
               {t.count} transaction{t.count === 1 ? "" : "s"}
-              {t.by_category[0] && ` · Mostly ${o.categories.find((c) => c.id === t.by_category[0].category_id)?.name ?? "uncategorized"}`}
             </div>
           </a>
         ))}
@@ -275,8 +308,6 @@ export function TripPage({ id, o, version, run }: PageProps & { id: number }) {
   }
   if (!d) return waiting
   const t = d.trip
-  // Money back can leave a category below zero; there's nothing to draw for it.
-  const parts = d.by_category.filter((p) => p.spent_cents > 0)
   const days = t.start_date && t.end_date ? Math.round((+new Date(t.end_date) - +new Date(t.start_date)) / 864e5) + 1 : null
 
   return (
@@ -340,22 +371,13 @@ export function TripPage({ id, o, version, run }: PageProps & { id: number }) {
             <span className="sub">of {money(t.budget_cents)}</span>
           </div>
         )}
-        <div className="kpi" style={{ gridColumn: "span 2" }}>
-          <span className="label">Where it went</span>
-          <CategoryBar parts={parts} cats={o.categories} />
-          <ul className="legend" style={{ display: "flex", flexWrap: "wrap", gap: "4px 16px" }}>
-            {d.by_category.filter((p) => p.spent_cents !== 0).map((p) => {
-              const c = o.categories.find((x) => x.id === p.category_id)
-              return (
-                <li key={String(p.category_id)}>
-                  <span className="sw" style={{ background: categoryColor(c) }} />
-                  {c?.name ?? "Uncategorized"} <span className="num muted">{p.spent_cents < 0 ? signed(p.spent_cents) : money(p.spent_cents)}</span>
-                </li>
-              )
-            })}
-          </ul>
-        </div>
       </div>
+      {d.by_category.some((p) => p.spent_cents !== 0) && (
+        <section className="card">
+          <h2>Where it went</h2>
+          <CategoryRows parts={d.by_category} cats={o.categories} share />
+        </section>
+      )}
       {t.note && <p className="muted">{t.note}</p>}
 
       <FoldCard id="tr-transactions" className="tx-card" title={`${d.rows.length} transaction${d.rows.length === 1 ? "" : "s"} in this trip`}>
