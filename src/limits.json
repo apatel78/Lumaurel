@@ -1,9 +1,9 @@
 {
-  "as_of": "2026-12-30",
+  "as_of": "2026-12-31",
   "source": "irs.gov, by script/update-limits.mjs",
   "years": {
-    "2025": { "ira": 7000, "ira_catch_up": 1000, "hsa_self": 4300, "hsa_family": 8550, "hsa_catch_up": 1000 },
-    "2026": { "ira": 7500, "ira_catch_up": 1100, "hsa_self": 4400, "hsa_family": 8750, "hsa_catch_up": 1000 },
-    "2027": { "ira": 7500, "ira_catch_up": 1100, "hsa_self": 4500, "hsa_family": 9000, "hsa_catch_up": 1000 }
+    "2025": { "ira": 7000, "ira_catch_up": 1000, "hsa_self": 4300, "hsa_family": 8550, "hsa_catch_up": 1000, "k401": 23500, "k401_catch_up": 7500, "k401_catch_up_60": 11250, "k401_pay": 350000 },
+    "2026": { "ira": 7500, "ira_catch_up": 1100, "hsa_self": 4400, "hsa_family": 8750, "hsa_catch_up": 1000, "k401": 24500, "k401_catch_up": 8000, "k401_catch_up_60": 11250, "k401_pay": 360000, "k401_roth_over": 150000 },
+    "2027": { "ira": 7500, "ira_catch_up": 1100, "hsa_self": 4500, "hsa_family": 9000, "hsa_catch_up": 1000, "k401": 25500, "k401_catch_up": 8500, "k401_catch_up_60": 11750, "k401_pay": 375000, "k401_roth_over": 155000 }
   }
 }

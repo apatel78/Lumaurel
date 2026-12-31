@@ -130,7 +130,7 @@ async fn fold_one(db: &mut PgConnection, old: Uuid, new: Uuid) -> sqlx::Result<(
         // stays counted once; one hidden before the new id came stays hidden.
         "UPDATE accounts o SET display_name = coalesce(o.display_name, n.display_name), interest_rate_bps = coalesce(o.interest_rate_bps, n.interest_rate_bps),
            monthly_payment_cents = coalesce(o.monthly_payment_cents, n.monthly_payment_cents),
-           card_rewards = coalesce(o.card_rewards, n.card_rewards), tax_kind = coalesce(o.tax_kind, n.tax_kind),
+           card_rewards = coalesce(o.card_rewards, n.card_rewards), tax_kind = coalesce(o.tax_kind, n.tax_kind), own_shares = coalesce(o.own_shares, n.own_shares),
            account_type = CASE WHEN n.type_locked AND NOT o.type_locked THEN n.account_type ELSE o.account_type END, type_locked = o.type_locked OR n.type_locked,
            duplicate_of = nullif(o.duplicate_of, n.id), closed_on = n.closed_on,
            hidden = CASE WHEN o.duplicate_of IS NULL THEN o.hidden AND (n.hidden OR n.created_at > now() - interval '10 minutes') ELSE o.duplicate_of <> n.id END

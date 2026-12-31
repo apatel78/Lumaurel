@@ -1,6 +1,6 @@
 name: Contribution limits
 
-# Weekly: reads the IRS limits for IRAs and HSAs and opens a pull request when there is a new year. Once it's merged, every copy of the app
+# Weekly: reads the IRS limits for 401(k)s, IRAs and HSAs and opens a pull request when there is a new year. Once it's merged, every copy of the app
 # picks them up within a day (src/contributions.rs), without updating.
 # Needs Settings → Actions → General → "Allow GitHub Actions to create and approve pull requests".
 on:

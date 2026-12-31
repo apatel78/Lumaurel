@@ -1212,6 +1212,18 @@ button.also-add { width: auto; }
 .contrib .month-switch span { min-width: 52px; }
 .contrib-top { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 16px; margin-bottom: 10px; font-size: 14px; }
 .contrib-top b { font-size: 24px; font-weight: 600; }
+.contrib-sides { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 0 28px; }
+.contrib-sides .k { font-size: 12px; color: var(--muted); }
+.contrib-side { padding-left: 28px; border-left: 1px solid var(--line-row); }
+.contrib-side b { font-size: 24px; font-weight: 600; }
+.contrib-line .amt { text-align: right; }
+.contrib-line .amt .s { font-size: 12px; font-weight: 400; color: var(--muted); }
+@media (max-width: 640px) {
+  .contrib-sides { grid-template-columns: 1fr 1fr; gap: 14px 16px; }
+  .contrib-sides > :first-child { grid-column: 1 / -1; }
+  .contrib-side { padding-left: 0; border-left: 0; }
+  .contrib-side b { font-size: 18px; }
+}
 .contrib-note { margin: 8px 0 0; font-size: 13px; color: var(--text-2); }
 .contrib > .rec-list { margin-top: 10px; }
 .contrib-line > .rec { border-top: 1px solid var(--line-row); }
@@ -1220,9 +1232,72 @@ button.also-add { width: auto; }
 .contrib-form .hint { margin: 0; }
 .contrib-deposits { margin-left: 16px; }
 .contrib-deposits .select { width: 170px; }
+.contrib-split { margin-top: 12px; }
+.contrib-split .btn-row { margin-top: 10px; }
 .contrib-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding-top: 14px; border-top: 1px solid var(--line-row); }
 .contrib-foot .link-btn { align-self: center; padding-block: 0; }
 @media (max-width: 640px) {
   .contrib-deposits { margin-left: 0; }
   .contrib-deposits .select { flex: 1 1 100%; width: auto; }
 }
+
+/* 401(k) calculator: the answer and the year on the left, what it's worked out from on the right */
+.k401-calc { display: grid; grid-template: "hero in" auto "pic in" auto "pic sums" 1fr / minmax(0, 1.7fr) minmax(280px, 1fr); gap: 16px 40px; }
+.k401-calc.done { grid-template: "hero in" auto / minmax(0, 1.7fr) minmax(280px, 1fr); }
+.k401-hero { grid-area: hero; min-width: 0; }
+.k401-in { grid-area: in; margin: 0; }
+.k401-calc .form-grid { grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); align-content: start; }
+.k401-calc .form-grid label { min-width: 0; }
+.k401-calc .form-grid label > :is(.input, .select) { width: 100%; min-width: 0; }
+.k401-pic { grid-area: pic; min-width: 0; }
+.k401-sums { grid-area: sums; }
+.k401-hero p { margin: 0; }
+.k401-set { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 10px; font-size: 14px; }
+.k401-set b { font-size: 40px; line-height: 1.15; font-weight: 700; letter-spacing: -0.02em; }
+.k401-hero .k401-also { margin-top: 4px; font-size: 14px; color: var(--text-2); }
+.k401-match-in { display: flex; flex-direction: column; gap: 6px; font-size: 12px; color: var(--muted); }
+.k401-own { display: grid; grid-template-columns: 56px auto 56px 1fr; align-items: center; gap: 8px; font-size: 13px; color: var(--text-2); }
+.k401-own .input { padding-inline: 10px; }
+.k401-own .hint { grid-column: 1 / -1; }
+.k401-how { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; min-height: 38px; margin-bottom: 8px; }
+.k401-at { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--text-2); }
+.k401-at .input { width: 60px; }
+.k401-at .input::placeholder { color: var(--text); opacity: 1; }
+.k401-in .hint { margin: 0; }
+.k401-year { --gap: 8px; }
+.k401-cols, .k401-lane, .k401-months { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: var(--gap); }
+.k401-cols { position: relative; height: 190px; align-items: end; border-bottom: 1px solid var(--line); }
+.k401-col { grid-row: 1; border-radius: 6px 6px 0 0; background: var(--good); min-width: 0; transition: height .2s ease-out; }
+.k401-col.in { background: var(--bar); }
+.k401-tag { position: absolute; font-size: 13px; font-weight: 600; white-space: nowrap; transition: bottom .2s ease-out; }
+.k401-lane { margin-top: 16px; }
+.k401-months { margin-top: 6px; font-size: 11px; color: var(--muted); text-align: center; }
+.k401-lane i { height: 6px; border-radius: 3px; overflow: hidden; background: color-mix(in srgb, var(--bad) 35%, transparent); }
+.k401-lane i.later { background: color-mix(in srgb, var(--good) 35%, transparent); }
+.k401-lane i.none { background: var(--grid); }
+.k401-lane span { display: block; height: 100%; background: var(--good); }
+.k401-match { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 2px 10px; margin-top: 6px; font-size: 13px; font-weight: 600; }
+.k401-match b { font-size: 20px; }
+.k401-ways { display: flex; flex-direction: column; margin-top: 4px; }
+.k401-ways .check { align-items: center; min-height: 32px; margin: 0; }
+.k401-ways .check input { margin: 0; }
+@media (pointer: coarse) { .k401-ways .check { min-height: 44px; } }
+.k401-sums { margin: 0; align-self: end; }
+.k401-sums > div { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; padding: 8px 0; border-top: 1px solid var(--line-row); }
+.k401-sums > div:last-child { padding-bottom: 0; }
+.k401-sums dt { font-size: 13px; color: var(--muted); }
+.k401-sums dd { margin: 0; font-size: 14px; font-weight: 600; }
+@media (max-width: 640px) {
+  .k401 .fold-head > .btn-row { flex: 1 1 100%; }
+  .k401 .fold-head .seg { flex: 1 1 100%; }
+  .k401 .fold-head .seg button { flex: 1; justify-content: center; }
+  .k401-calc { grid-template: "hero" auto "in" auto "pic" auto "sums" auto / minmax(0, 1fr); gap: 16px; }
+  .k401-calc.done { grid-template: "hero" auto "in" auto / minmax(0, 1fr); }
+  .k401-calc .form-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .k401-year { --gap: 4px; }
+  .k401-cols { height: 130px; }
+  .k401-col { border-radius: 4px 4px 0 0; }
+  .k401-months span span { display: none; }
+}
+@media (prefers-reduced-motion: reduce) { .k401-col, .k401-tag { transition: none; } }
+@media (forced-colors: active) { .k401-col, .k401-lane i, .k401-lane span { forced-color-adjust: none; } }

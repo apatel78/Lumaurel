@@ -574,9 +574,23 @@ export interface InvestPage {
 }
 
 /** "hsa_invest": where an HSA's cash is invested, so its deposits aren't new money. "other": not counted. */
-export type TaxKind = "roth" | "traditional" | "hsa" | "hsa_invest" | "other"
+export type TaxKind = "roth" | "traditional" | "hsa" | "hsa_invest" | "k401" | "other"
+export type ContributionKind = "ira" | "hsa" | "k401"
 
-/** Money into an IRA or HSA. */
+/** What's typed in the 401(k) calculator. */
+export interface CalcPlan {
+  pay_cents: Cents | null
+  paid: "weekly" | "biweekly" | "semimonthly" | "monthly"
+  /** Null: not known. Empty: no match. */
+  tiers: [rate: number, of: number][] | null
+  true_up: boolean | null
+  front: number | null
+  /** A percent of your own to try. */
+  mine: number | null
+  next_payday: string | null
+}
+
+/** Money into a 401(k), IRA or HSA. */
 export interface Deposit {
   id: string
   date: string
@@ -584,6 +598,12 @@ export interface Deposit {
   account_id: string
   account: string
   cents: Cents
+  /** Your own part, without your employer's. */
+  own_cents: Cents
+  /** In a 401(k): it can be split with your employer. */
+  splits: boolean
+  /** Split by hand. */
+  split: boolean
   /** The tax year it counts for; null: it doesn't. */
   year: number | null
   /** The ones it can be for. */
@@ -609,9 +629,10 @@ export interface Contributions {
     roth_limit_cents: Cents | null
     roth_cents: Cents
     total_cents: Cents
+    employer_cents: Cents
     at_least: boolean
     /** account_id null: one that isn't linked. */
-    lines: { account_id: string | null; name: string; institution: string; kind: TaxKind; cents: Cents; typed: { id: number; cents: Cents; as_of: string } | null; since: string | null; complete: boolean; deposits: Deposit[] }[]
+    lines: { account_id: string | null; name: string; institution: string; kind: TaxKind; cents: Cents; /** Your employer's, besides. */ employer_cents: Cents; typed: { id: number; cents: Cents; /** Null: not said. */ employer_cents: Cents | null; as_of: string } | null; since: string | null; complete: boolean; /** Its deposits may have employer money in them. */ whose: boolean; own_share: { from: string | null; share: number } | null; deposits: Deposit[] }[]
     ask: Deposit[]
     not_counted: Deposit[]
     sent: { ids: string[]; cents: Cents; last: string; from: string } | null
@@ -620,7 +641,9 @@ export interface Contributions {
   before: { year: number; left_cents: Cents; at_least: boolean; deadline: string } | null
   accounts: { id: string; name: string; institution: string; kind: TaxKind }[]
   birth_year: number | null
-  own: { ira_cents: Cents | null; roth_cents: Cents | null; hsa_cents: Cents | null }
+  own: { ira_cents: Cents | null; roth_cents: Cents | null; hsa_cents: Cents | null; k401_cents: Cents | null }
+  /** For the 401(k) calculator: this year and the next. */
+  calc: { plan: CalcPlan | null; so_far: { cents: Cents; sure: boolean }; years: ({ year: number; limit_cents: Cents; pay_cap_cents: Cents | null; /** The extra from 50, in the limit. */ catch_up_cents: Cents; /** Earning more makes that extra Roth. */ roth_over_cents: Cents | null; /** The IRS hasn't said yet: the last year's. */ guess: boolean } | null)[] } | null
 }
 
 export interface LoanTerms {
@@ -865,10 +888,14 @@ export const api = {
   demoLeaveOptions: () => json<{ options: unknown }>("/api/v1/demo/leave/options", {}),
   demoLeave: (credential: unknown) => json<Done>("/api/v1/demo/leave", { credential }),
 
-  contributions: (kind: "ira" | "hsa", year?: number) => get<Contributions>(`/api/v1/contributions?kind=${kind}${year ? `&year=${year}` : ""}`),
-  saveContributionSettings: (f: { kind: "ira" | "hsa"; year: number; birth_year: string; family: boolean; limit: string; roth_limit: string; accounts: Record<string, TaxKind> }) => json<Done>("/api/v1/contributions/settings", f),
+  contributions: (kind: ContributionKind, year?: number) => get<Contributions>(`/api/v1/contributions?kind=${kind}${year ? `&year=${year}` : ""}`),
+  saveContributionPlan: (f: CalcPlan) => json<Done>("/api/v1/contributions/plan", f),
+  /** Your part in dollars; null: the account's split again. */
+  splitContribution: (id: string, own: string | null) => json<Done>(`/api/v1/transactions/${id}/contribution/split`, { own }),
+  saveOwnShare: (account_id: string, own_share: number | null, from: string | null = null) => json<Done>("/api/v1/contributions/share", { account_id, own_share, from }),
+  saveContributionSettings: (f: { kind: ContributionKind; year: number; birth_year: string; family: boolean; limit: string; roth_limit: string; accounts: Record<string, TaxKind> }) => json<Done>("/api/v1/contributions/settings", f),
   /** What an account had taken for a year up to a day. account_id null: one that isn't linked. */
-  saveContributionTotal: (f: { id: number | null; account_id: string | null; name: string; kind: TaxKind; year: number; amount: string; as_of: string }) => json<Done>("/api/v1/contributions/totals", f),
+  saveContributionTotal: (f: { id: number | null; account_id: string | null; name: string; kind: TaxKind; year: number; amount: string; /** 401(k)s only. */ employer?: string; as_of: string }) => json<Done>("/api/v1/contributions/totals", f),
   deleteContributionTotal: (id: number) => json<Done>(`/api/v1/contributions/totals/${id}/delete`, {}),
   dismissSent: (ids: string[]) => json<Done>("/api/v1/contributions/sent/dismiss", { ids }),
   contribution: (id: string) => get<{ deposit: Deposit | null }>(`/api/v1/transactions/${id}/contribution`),

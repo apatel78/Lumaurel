@@ -374,6 +374,7 @@ export function InvestmentsPage({ version, run }: PageProps) {
       {d.empty ? (
         <>
         <div className="card empty">No investment accounts yet. <a href="/settings/connections">Connect a brokerage</a> or <a href="#/accounts?add=1">add one by hand</a></div>
+        <ContributionsCard kind="k401" version={version} run={run} />
         <ContributionsCard kind="ira" version={version} run={run} />
         </>
       ) : (
@@ -424,7 +425,8 @@ export function InvestmentsPage({ version, run }: PageProps) {
               </div>
             </Card>
           </div>
-          <ContributionsCard kind="ira" version={version} run={run} />
+          <ContributionsCard kind="k401" version={version} run={run} />
+        <ContributionsCard kind="ira" version={version} run={run} />
           <Rebalance key={d.selected?.join() ?? "all"} d={d} run={run} />
           <Holdings d={d} />
         </>

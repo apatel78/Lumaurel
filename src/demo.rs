@@ -259,17 +259,18 @@ async fn sample_rates(db: &PgPool) -> sqlx::Result<()> {
     Ok(())
 }
 
-/// What went into the made-up IRAs and HSA this year: the bank data has none, so they're typed in.
+/// What went into the made-up 401(k), IRAs and HSA this year: the bank data has none, so they're typed in.
 async fn sample_contributions(db: &PgPool, today: NaiveDate) -> sqlx::Result<()> {
     let year = chrono::Datelike::year(&today) as i16;
     let part = |yearly: i64| yearly * i64::from(chrono::Datelike::month(&today)) / 12 / 5_000 * 5_000;
-    if sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM contribution_totals WHERE year = $1)").bind(year).fetch_one(db).await? {
-        return Ok(());
-    }
-    for (name, kind, cents) in [("Oakridge Roth IRA", "roth", part(420_000)), ("Finch Traditional IRA", "traditional", part(150_000)), ("Health Savings", "hsa", part(312_000))] {
+    for (name, kind, cents) in [("Oakridge Roth IRA", "roth", part(420_000)), ("Finch Traditional IRA", "traditional", part(150_000)), ("Health Savings", "hsa", part(312_000)), ("Pinecrest 401(k)", "k401", part(1_440_000))] {
+        // One at a time: a demo built before there was a sort of account gets that one.
+        if sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM contribution_totals WHERE year = $1 AND kind = $2)").bind(year).bind(kind).fetch_one(db).await? {
+            continue;
+        }
         sqlx::query(
             "INSERT INTO contribution_totals (account_id, name, kind, year, cents, as_of)
-             VALUES ((SELECT id FROM accounts WHERE account_type = 'hsa' AND source_name = $1 LIMIT 1), $1, $2, $3, $4, $5)",
+             VALUES ((SELECT id FROM accounts WHERE account_type IN ('hsa', 'retirement') AND source_name = $1 LIMIT 1), $1, $2, $3, $4, $5)",
         )
         .bind(name)
         .bind(kind)

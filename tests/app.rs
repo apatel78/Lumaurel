@@ -5056,6 +5056,91 @@ async fn typed_contribution_totals_add_to_later_deposits(db: PgPool) {
 }
 
 #[sqlx::test(migrations = "./migrations")]
+async fn a_401k_counts_only_your_part(db: PgPool) {
+    use lumaurel::contributions::Family::{Ira, K401};
+    let mut a = app(db);
+    a.sign_in().await;
+    let (plan, roth) = (named(&a, "retirement", "ACME 401(k)").await, named(&a, "retirement", "Roth IRA").await);
+    on(&a, plan, "2026-01-02", 100, "DIVIDEND", "investment").await;
+    let first = on(&a, plan, "2026-03-02", 60_000, "INDEX FUND - contribution", "transfer").await;
+    on(&a, plan, "2026-03-02", 9_000, "EMPLOYER MATCH", "transfer").await;
+    let late = on(&a, plan, "2027-01-04", 60_000, "INDEX FUND - contribution", "transfer").await;
+    on(&a, roth, "2026-03-02", 50_000, "ACH DEPOSIT", "investment").await;
+
+    on(&a, roth, "2026-03-03", 1_500, "Interest on Contribution (IRA Match)", "investment").await;
+
+    let y = put_in(&a, K401, 2026, "2026-12-30").await;
+    assert_eq!((&y["total_cents"], &y["limit_cents"], &y["deadline"], &y["at_least"]), (&json!(60_000), &json!(2_450_000), &json!("2026-12-31"), &json!(false)), "{y}");
+    assert_eq!((y["lines"].as_array().unwrap().len(), &y["lines"][0]["whose"], &y["not_counted"][0]["why"]), (1, &json!(true), &json!("From your employer")), "{y}");
+    assert_eq!(put_in(&a, Ira, 2026, "2026-12-30").await["total_cents"], 50_000);
+    // The same deposit in a second copy of the account isn't a move between two.
+    let copy = named(&a, "retirement", "ACME plan").await;
+    let double = on(&a, copy, "2026-03-02", 60_000, "contribution", "transfer").await;
+    sqlx::query("UPDATE accounts SET duplicate_of = $1, hidden = true WHERE id = $2").bind(plan).bind(copy).execute(&a.state.db).await.unwrap();
+    sqlx::query("UPDATE transactions SET transfer_group_id = $1 WHERE id IN ($1, $2)").bind(first).bind(double).execute(&a.state.db).await.unwrap();
+    assert_eq!(put_in(&a, K401, 2026, "2026-12-30").await["total_cents"], 60_000);
+    // December's last paycheck, arriving in January.
+    let r = a.post_json(&format!("/api/v1/transactions/{late}/contribution"), json!({ "year": 2026 }), None).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(put_in(&a, K401, 2026, "2027-01-05").await["total_cents"], 120_000);
+    let r = a.post_json(&format!("/api/v1/transactions/{first}/contribution"), json!({ "year": 2025 }), None).await;
+    assert_eq!(r.status, StatusCode::UNPROCESSABLE_ENTITY);
+
+    // Two thirds of each deposit is your own.
+    a.post_json("/api/v1/contributions/share", json!({ "account_id": plan, "own_share": 6_667 }), None).await;
+    let y = put_in(&a, K401, 2026, "2027-01-05").await;
+    assert_eq!((&y["total_cents"], &y["lines"][0]["whose"]), (&json!(80_004), &json!(false)), "{y}");
+    assert_eq!(a.post_json("/api/v1/contributions/share", json!({ "account_id": plan, "own_share": 10_001 }), None).await.status, StatusCode::UNPROCESSABLE_ENTITY);
+
+    // A new split from a day on leaves the deposits before it as they were.
+    a.post_json("/api/v1/contributions/share", json!({ "account_id": plan, "own_share": 10_000, "from": "2027-01-01" }), None).await;
+    let y = put_in(&a, K401, 2026, "2027-01-05").await;
+    assert_eq!((&y["total_cents"], &y["lines"][0]["own_share"]), (&json!(40_002 + 60_000), &json!({ "from": "2027-01-01", "share": 10_000 })), "{y}");
+    a.post_json("/api/v1/contributions/share", json!({ "account_id": plan, "own_share": 6_667 }), None).await;
+    let y = put_in(&a, K401, 2026, "2027-01-05").await;
+    assert_eq!((&y["total_cents"], &y["lines"][0]["own_share"]["from"]), (&json!(80_004), &Value::Null), "{y}");
+
+    // One split by hand keeps its own numbers; the match beside it is your employer's too.
+    assert_eq!(y["employer_cents"], 60_000 - 40_002 + 60_000 - 40_002 + 9_000);
+    let split = async |a: &App, id: Uuid, own: Value| a.post_json(&format!("/api/v1/transactions/{id}/contribution/split"), json!({ "own": own }), None).await.status;
+    assert_eq!(split(&a, first, json!("500.50")).await, StatusCode::OK);
+    let y = put_in(&a, K401, 2026, "2027-01-05").await;
+    assert_eq!((&y["total_cents"], &y["employer_cents"]), (&json!(50_050 + 40_002), &json!(9_950 + 19_998 + 9_000)), "{y}");
+    assert_eq!(split(&a, first, json!("600.01")).await, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(split(&a, first, json!("lots")).await, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(split(&a, first, Value::Null).await, StatusCode::OK);
+    assert_eq!(put_in(&a, K401, 2026, "2027-01-05").await["total_cents"], 80_004);
+    let ira = on(&a, roth, "2026-04-02", 50_000, "ACH DEPOSIT", "investment").await;
+    assert_eq!(split(&a, ira, json!("5")).await, StatusCode::UNPROCESSABLE_ENTITY);
+
+    // A 401(k) that isn't linked, with your employer's part beside yours; a linked one's typed part stands for its deposits.
+    let total = |account: Option<Uuid>, employer: &str| json!({ "account_id": account, "name": "Old 401(k)", "kind": "k401", "year": 2026, "amount": "1000", "employer": employer, "as_of": "2026-12-30" });
+    assert_eq!(a.post_json("/api/v1/contributions/totals", total(None, "lots"), None).await.status, StatusCode::UNPROCESSABLE_ENTITY);
+    a.post_json("/api/v1/contributions/totals", total(None, "400"), None).await;
+    let y = put_in(&a, K401, 2026, "2027-01-05").await;
+    assert_eq!((&y["total_cents"], &y["employer_cents"]), (&json!(180_004), &json!(88_996)), "{y}");
+    a.post_json("/api/v1/contributions/totals", total(Some(plan), "300"), None).await;
+    let y = put_in(&a, K401, 2026, "2027-01-05").await;
+    assert_eq!((&y["total_cents"], &y["employer_cents"]), (&json!(100_000 + 100_000 + 40_002), &json!(40_000 + 30_000 + 19_998)), "{y}");
+
+    // The higher limit from 50, higher still from 60 to 63.
+    for (born, limit) in [("1977", 2_450_000), ("1976", 3_250_000), ("1966", 3_575_000), ("1963", 3_575_000), ("1962", 3_250_000)] {
+        a.post_json("/api/v1/contributions/settings", json!({ "kind": "k401", "year": 2026, "birth_year": born }), None).await;
+        assert_eq!(put_in(&a, K401, 2026, "2026-12-30").await["limit_cents"], limit, "{born}");
+    }
+
+    // The calculator remembers what was typed, and each card offers only its own accounts.
+    let ok = json!({ "pay_cents": 11_000_000, "paid": "biweekly", "tiers": [[50.0, 6.0]], "true_up": null, "front": 50.0, "mine": 10.0, "next_payday": "2027-01-08" });
+    assert_eq!(a.post_json("/api/v1/contributions/plan", ok.clone(), None).await.status, StatusCode::OK);
+    assert_eq!(a.post_json("/api/v1/contributions/plan", json!({ "pay_cents": -1, "paid": "biweekly" }), None).await.status, StatusCode::UNPROCESSABLE_ENTITY);
+    let d = a.get_api("/api/v1/contributions?kind=k401").await;
+    assert_eq!((&d["calc"]["plan"], d["calc"]["years"].as_array().unwrap().len()), (&ok, 2), "{d}");
+    let names = |d: &Value| d["accounts"].as_array().unwrap().iter().map(|a| a["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    assert_eq!(names(&d), ["ACME 401(k)"]);
+    assert_eq!(names(&a.get_api("/api/v1/contributions?kind=ira").await), ["Roth IRA"]);
+}
+
+#[sqlx::test(migrations = "./migrations")]
 async fn an_hsa_in_two_accounts_counts_a_deposit_once(db: PgPool) {
     use lumaurel::contributions::Family::Hsa;
     let mut a = app(db);
