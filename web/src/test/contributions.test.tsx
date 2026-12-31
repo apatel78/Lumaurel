@@ -88,14 +88,16 @@ async function fill(box: HTMLElement, label: string, value: string) {
     field.dispatchEvent(new Event(field.tagName === "SELECT" ? "change" : "input", { bubbles: true }))
   })
 }
+async function type(box: HTMLElement, label: string, value: string) {
+  const field = box.querySelector<HTMLInputElement>(`[aria-label="${label}"]`)!
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, value)
+    field.dispatchEvent(new Event("input", { bubbles: true }))
+  })
+}
 async function match(box: HTMLElement, add: string, of: string) {
-  for (const [label, value] of [["Percent they add", add], ["Percent of your pay", of]]) {
-    const field = box.querySelector<HTMLInputElement>(`[aria-label="${label}"]`)!
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, value)
-      field.dispatchEvent(new Event("input", { bubbles: true }))
-    })
-  }
+  await type(box, "Percent they add", add)
+  await type(box, "Percent of your pay", of)
 }
 
 it("works out what to put into a 401(k) to reach the limit", async () => {
@@ -129,10 +131,36 @@ it("works out what to put into a 401(k) to reach the limit", async () => {
   expect(hero()).toContain("$500over the limit")
   expect(hero()).toContain("50 or older?")
   await press("Tracker")
-  expect(save).toHaveBeenLastCalledWith({ pay_cents: 12_000_000, paid: "biweekly", tiers: [[100, 4]], true_up: false, front: null, mine: null, next_payday: null })
+  expect(save).toHaveBeenLastCalledWith({ pay_cents: 12_000_000, paid: "biweekly", tiers: [[100, 4]], auto: null, true_up: false, front: null, mine: null, next_payday: null })
   // Swapping back keeps what was typed.
   await press("Calculator")
   expect(box.querySelector<HTMLInputElement>(".k401-in input")!.value).toBe("$120,000")
+})
+
+it("adds what an employer puts in whatever you do, on top of the match", async () => {
+  const save = vi.spyOn(api, "saveContributionPlan").mockResolvedValue({ ok: true } as never)
+  const { box, press } = await draw(plan401("2026-12-31"), "k401")
+  await press("Calculator")
+  const sums = () => [...box.querySelectorAll(".k401-sums > div")].map((d) => d.textContent)
+  await fill(box, "Yearly pay", "100,000")
+  await match(box, "100", "6")
+  expect(sums().join()).not.toContain("Automatic")
+  await type(box, "Percent of your pay they add whatever you put in", "4")
+  await press("My percent")
+  // Past 6% nothing more is matched; under it, some is lost. The 4% comes either way.
+  await type(box, "Percent of pay to try", "10")
+  expect(sums().slice(1)).toEqual(["You put in$10,000", "Employer match$6,000", "Automatic from your employer$4,000", "Together$20,000"])
+  expect(box.textContent).not.toContain("match lost")
+  await type(box, "Percent of pay to try", "3")
+  expect(sums().slice(1)).toEqual(["You put in$3,000", "Employer match$3,000", "Automatic from your employer$4,000", "Together$10,000"])
+  expect(box.textContent).toContain("$3,000 match lost")
+  // It isn't your money, so it doesn't use the limit, and it keeps coming after it.
+  await fill(box, "Contributed so far", "25500")
+  expect(box.querySelector(".k401-hero")!.textContent).toContain("Your employer still adds $4,000")
+  await type(box, "Percent of your pay they add whatever you put in", "400")
+  expect(box.textContent).toContain("more than all of your pay")
+  await press("Tracker")
+  expect(save.mock.lastCall![0].auto).toBeNull()
 })
 
 it("reads 85k, and says so when it can't read an amount or a match", async () => {

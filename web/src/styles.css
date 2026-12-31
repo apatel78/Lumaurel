@@ -1258,6 +1258,7 @@ button.also-add { width: auto; }
 .k401-match-in { display: flex; flex-direction: column; gap: 6px; font-size: 12px; color: var(--muted); }
 .k401-own { display: grid; grid-template-columns: 56px auto 56px 1fr; align-items: center; gap: 8px; font-size: 13px; color: var(--text-2); }
 .k401-own .input { padding-inline: 10px; }
+.k401-rest { grid-column: 2 / -1; }
 .k401-own .hint { grid-column: 1 / -1; }
 .k401-how { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; min-height: 38px; margin-bottom: 8px; }
 .k401-at { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--text-2); }

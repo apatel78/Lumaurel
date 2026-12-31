@@ -5130,7 +5130,7 @@ async fn a_401k_counts_only_your_part(db: PgPool) {
     }
 
     // The calculator remembers what was typed, and each card offers only its own accounts.
-    let ok = json!({ "pay_cents": 11_000_000, "paid": "biweekly", "tiers": [[50.0, 6.0]], "true_up": null, "front": 50.0, "mine": 10.0, "next_payday": "2027-01-08" });
+    let ok = json!({ "pay_cents": 11_000_000, "paid": "biweekly", "tiers": [[50.0, 6.0]], "auto": 4.0, "true_up": null, "front": 50.0, "mine": 10.0, "next_payday": "2027-01-08" });
     assert_eq!(a.post_json("/api/v1/contributions/plan", ok.clone(), None).await.status, StatusCode::OK);
     assert_eq!(a.post_json("/api/v1/contributions/plan", json!({ "pay_cents": -1, "paid": "biweekly" }), None).await.status, StatusCode::UNPROCESSABLE_ENTITY);
     let d = a.get_api("/api/v1/contributions?kind=k401").await;

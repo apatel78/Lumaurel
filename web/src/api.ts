@@ -583,6 +583,8 @@ export interface CalcPlan {
   paid: "weekly" | "biweekly" | "semimonthly" | "monthly"
   /** Null: not known. Empty: no match. */
   tiers: [rate: number, of: number][] | null
+  /** The percent of your pay they add whatever you put in. */
+  auto?: number | null
   true_up: boolean | null
   front: number | null
   /** A percent of your own to try. */

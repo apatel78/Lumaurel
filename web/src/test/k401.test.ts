@@ -1,5 +1,5 @@
 import { expect, it } from "vitest"
-import { byMonth, checksLeft, front, frontKept, growth, madeUp, monthOf, plan, runs, type Job } from "../k401"
+import { automatic, byMonth, checksLeft, front, frontKept, growth, madeUp, monthOf, plan, runs, type Job } from "../k401"
 
 const job = (pay: number, more: Partial<Job> = {}): Job => ({ pay_cents: pay * 100, paid: "biweekly", checks: 26, so_far_cents: 0, limit_cents: 2_550_000, pay_cap_cents: 37_500_000, tiers: [[50, 6]], ...more })
 
@@ -84,4 +84,8 @@ it("puts paychecks in their months", () => {
   const all = byMonth({ paid: "biweekly", checks: 26 }, Array(26).fill(1200))
   expect(all.map(Math.round)).toEqual(Array(12).fill(2600))
   expect(byMonth({ paid: "monthly", checks: 2 }, [5, 7])).toEqual([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5, 7])
+})
+
+it("adds the automatic part up to the pay that counts, for the paychecks left", () => {
+  expect([automatic(job(100_000), 4), automatic(job(100_000, { checks: 13 }), 4), automatic(job(500_000), 4)]).toEqual([400_000, 200_000, 1_500_000])
 })

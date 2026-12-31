@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import { api, type CalcPlan } from "../api"
 import { money, toInput } from "../format"
-import { byMonth, checkPay, CHECKS, checksLeft, front, frontKept, growth, madeUp, monthOf, MOST, plan, runs, type Job, type Paid, type Tier, type Way } from "../k401"
+import { automatic, byMonth, checkPay, CHECKS, checksLeft, front, frontKept, growth, madeUp, monthOf, MOST, plan, runs, type Job, type Paid, type Tier, type Way } from "../k401"
 
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
 const PAID: Record<Paid, string> = { weekly: "Every week", biweekly: "Every 2 weeks", semimonthly: "Twice a month", monthly: "Monthly" }
@@ -20,6 +20,7 @@ export function Calculator({ today, aim, soFar, older, onBorn, start, put: first
   const [income, setIncome] = useState(shown(start?.pay_cents))
   const [paid, setPaid] = useState<Paid>(start?.paid ?? "biweekly")
   const [own, setOwn] = useState(() => [0, 1].flatMap((i) => (start?.tiers?.[i] ?? ["", ""]).map(String)))
+  const [auto, setAuto] = useState(start?.auto ? String(start.auto) : "")
   const [put, setPut] = useState(first ?? shown(soFar?.cents))
   const [born, setBorn] = useState("")
   const [trueUp, setTrueUp] = useState(start?.true_up ?? false)
@@ -37,7 +38,7 @@ export function Calculator({ today, aim, soFar, older, onBorn, start, put: first
     return tooMuch || !filled.length ? null : filled
   }, [own, tooMuch])
   // Kept for next time, a moment after the last change, or on leaving.
-  const now: CalcPlan = { pay_cents: number(income) ? Math.round(number(income) * 100) : null, paid, tiers, true_up: trueUp, front: number(at) ? Math.min(MOST, number(at)) : null, mine: number(mine) ? Math.min(MOST, number(mine)) : null, next_payday: next || null }
+  const now: CalcPlan = { pay_cents: number(income) ? Math.round(number(income) * 100) : null, paid, tiers, auto: number(auto) && number(auto) <= 100 ? number(auto) : null, true_up: trueUp, front: number(at) ? Math.min(MOST, number(at)) : null, mine: number(mine) ? Math.min(MOST, number(mine)) : null, next_payday: next || null }
   const text = JSON.stringify(now)
   const saved = useRef(text)
   const save = useRef(() => {})
@@ -56,6 +57,7 @@ export function Calculator({ today, aim, soFar, older, onBorn, start, put: first
   const checks = checksLeft(paid, today, aim.year, next)
   const job: Job = { pay_cents: now.pay_cents ?? 0, paid, checks, so_far_cents: Math.round(number(put) * 100), limit_cents: aim.limit_cents, pay_cap_cents: aim.pay_cap_cents, tiers }
   const p = plan(job)
+  const given = now.auto ? automatic(job, now.auto) : 0
   // Sooner than evenly, whatever the income.
   const rate = now.front ?? [50, 75].find((r) => r > p.exact + 4) ?? MOST
   const limit = usd(aim.limit_cents)
@@ -78,7 +80,7 @@ export function Calculator({ today, aim, soFar, older, onBorn, start, put: first
   const keeping = keep && !!kept && !trueUp
   const planning = over <= 0 && p.left_cents > 0 && checks > 0 && !!now.pay_cents
   if (over > 0) [big, side, also, bad] = [usd(over), "over the limit", older ? `Ask your plan to take it out by April 15, ${aim.year + 1}` : "50 or older? Add your birth year. If not, ask your plan to take it out by April 15", true]
-  else if (p.left_cents === 0) [big, also] = ["Maxed out", `All ${limit} is in for ${aim.year}`]
+  else if (p.left_cents === 0) [big, also] = ["Maxed out", `All ${limit} is in for ${aim.year}${given ? `. Your employer still adds ${usd(given)}` : ""}`]
   else if (!checks) [big, side, also] = [usd(p.left_cents), "left", `No paychecks left in ${aim.year}`]
   else if (!now.pay_cents) [big, side, also] = [usd(p.per_month_cents), "a month", `Maxes out ${aim.year}. Add your pay for a percent`]
   else {
@@ -174,6 +176,8 @@ export function Calculator({ today, aim, soFar, older, onBorn, start, put: first
     )
   }
   const adds = way ? way.match_cents + (trueUp ? made : 0) : 0
+  // What they've added already isn't known here.
+  const later = from > 0 && job.so_far_cents > 0
   const total = job.so_far_cents + (way?.put_cents ?? 0)
   const row = (label: string, cents: number) => (
     <div>
@@ -235,6 +239,14 @@ export function Calculator({ today, aim, soFar, older, onBorn, start, put: first
               </>
             )}
             {tooMuch && <span className="hint bad">That's more than all of your pay</span>}
+          </div>
+        </div>
+        <div className="wide k401-match-in" role="group" aria-labelledby="k401-auto">
+          <span id="k401-auto">Employer adds automatically (optional)</span>
+          <div className="k401-own">
+            <input className="input" inputMode="decimal" aria-label="Percent of your pay they add whatever you put in" placeholder="0" value={auto} onChange={(e) => setAuto(e.target.value)} />
+            <span className="k401-rest">% of your pay, whatever you put in</span>
+            {number(auto) > 100 && <span className="hint bad">That's more than all of your pay</span>}
           </div>
         </div>
         <label className="wide">
@@ -299,7 +311,9 @@ export function Calculator({ today, aim, soFar, older, onBorn, start, put: first
         <dl className="k401-sums">
           {row("Left of a paycheck, before taxes", checkPay(job) - way.puts[0])}
           {row("You put in", total)}
-          {p.match_cents > 0 && row(from && job.so_far_cents ? "Employer adds from now on" : "Employer adds", adds)}
+          {p.match_cents > 0 && row(later ? "Employer match from now on" : "Employer match", adds)}
+          {given > 0 && row(later ? "Automatic from now on" : "Automatic from your employer", given)}
+          {given > 0 && !later && row("Together", total + adds + given)}
           {gains >= 5_000 && row("Extra growth by December, at 7%", gains)}
         </dl>
       )}

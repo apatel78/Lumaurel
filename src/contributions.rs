@@ -113,6 +113,8 @@ pub struct Plan {
     /// They add the first number's percent of what you put in, up to the second's percent of your pay; then the next pair.
     /// None: you don't know. Empty: no match.
     pub tiers: Option<Vec<(f64, f64)>>,
+    /// The percent of your pay they add whatever you put in.
+    pub auto: Option<f64>,
     /// Your employer makes up a missed match after the year. None: you don't know.
     pub true_up: Option<bool>,
     /// The percent of pay to front-load at.
@@ -128,7 +130,7 @@ impl Plan {
             && ["weekly", "biweekly", "semimonthly", "monthly"].contains(&self.paid.as_str())
             && self.tiers.iter().flatten().all(|(rate, of)| (0.0..=1000.0).contains(rate) && (0.0..=100.0).contains(of))
             && self.tiers.as_ref().is_none_or(|t| t.len() <= 2)
-            && [self.front, self.mine].iter().flatten().all(|f| (0.0..=100.0).contains(f))
+            && [self.front, self.mine, self.auto].iter().flatten().all(|f| (0.0..=100.0).contains(f))
     }
 }
 

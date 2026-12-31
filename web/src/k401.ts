@@ -83,6 +83,9 @@ export function byMonth(j: Pick<Job, "paid" | "checks">, each: number[]): number
 
 export const checkPay = (j: Job) => j.pay_cents / CHECKS[j.paid]
 
+/** What they add over the paychecks left whatever you put in, also once you've reached the limit. */
+export const automatic = (j: Job, percent: number) => cents((((Math.min(j.pay_cents, j.pay_cap_cents ?? Infinity) / CHECKS[j.paid]) * percent) / 100) * j.checks)
+
 /** What they add for one paycheck at this rate. */
 function matched(j: Job, rate: number, tiers: Tier[]): number {
   const pay = Math.min(j.pay_cents, j.pay_cap_cents ?? Infinity) / CHECKS[j.paid]
