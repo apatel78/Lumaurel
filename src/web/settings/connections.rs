@@ -28,7 +28,8 @@ pub struct Service {
     /// The link its forms act on (any of Plaid's: they apply to all of them).
     pub id: Uuid,
     pub sub: String,
-    pub messages: Vec<(bool, String)>,
+    /// How it's colored, and what it says.
+    pub messages: Vec<(&'static str, String)>,
     pub paused: Vec<String>,
     /// How far back it has reached.
     pub history: Option<String>,
@@ -44,6 +45,12 @@ pub struct Service {
 
 /// What a past sync's note says, short and without "try again in 15 minutes" (which means nothing
 /// once the moment has passed). Older runs repeated the same sentence once per connection.
+/// "SimpleFIN didn't answer", or how runs before that wording put it.
+fn no_answer(why: &str) -> bool {
+    let why = why.trim_end_matches('.');
+    why.starts_with("Could not reach ") || why.ends_with(" didn't answer") || why.ends_with(" couldn't be reached")
+}
+
 fn reason(text: &str) -> String {
     let mut out: Vec<String> = vec![];
     for s in text.split(". ").map(|s| s.trim().trim_end_matches('.')).filter(|s| !s.is_empty()) {
@@ -94,6 +101,8 @@ pub struct RunView {
 struct ConnectionsPage {
     l: Layout,
     banks: Vec<Bank>,
+    /// Services that didn't answer, which needs nothing from you.
+    unanswered: Option<String>,
     /// Banks that sync, and how many of those are fine.
     synced: usize,
     current: usize,
@@ -182,14 +191,14 @@ async fn service(conn: &mut sqlx::PgConnection, st: &AppState, ctx: &Ctx, links:
         name: first.service(),
         plaid,
         id: first.id,
-        sub: format!("{} · Last success {}", pluralize(count as i64, "bank"), ui::within(ui::time_label(last, ctx.tz))),
+        sub: format!("{} · Last synced {}", pluralize(count as i64, "bank"), ui::within(ui::time_label(last, ctx.tz))),
         // A Plaid link's messages are on its bank's row.
         messages: links
             .iter()
             .filter(|l| !l.plaid)
             .flat_map(|l| &l.messages)
             .filter(|m| m.code != "error.auth" && !m.institution.as_deref().is_some_and(listed))
-            .map(|m| (m.code.starts_with("error"), m.institution.as_deref().map(|i| format!("{i}: ")).unwrap_or_default() + &banks::plain(&m.text, m.institution.as_deref())))
+            .map(|m| (if m.no_answer() { "muted" } else if m.code.starts_with("error") { "danger" } else { "warn" }, m.institution.as_deref().map(|i| format!("{i}: ")).unwrap_or_default() + &banks::plain(&m.text, m.institution.as_deref())))
             .collect(),
         paused: links
             .iter()
@@ -243,6 +252,8 @@ pub async fn connections_page(State(st): State<AppState>, ctx: Ctx, Query(q): Qu
                 "partial" => ("Partly synced", "warn"),
                 "skipped" => ("Skipped", "muted"),
                 "running" => ("Running", "muted"),
+                // It's asked again without you, so it doesn't look like something broke.
+                _ if !parts.is_empty() && parts.iter().all(|p| no_answer(p)) => ("No answer", "warn"),
                 _ => ("Failed", "danger"),
             };
             // Every run says what it found, in the same place.
@@ -279,6 +290,7 @@ pub async fn connections_page(State(st): State<AppState>, ctx: Ctx, Query(q): Qu
     let follows = |b: &&Bank| !b.by_hand;
     render(ConnectionsPage {
         l: ctx.layout("Connections"),
+        unanswered: banks::unanswered(&links, Utc::now(), ctx.tz),
         synced: banks.iter().filter(follows).count(),
         current: banks.iter().filter(follows).filter(|b| b.tone == "ok").count(),
         has_simplefin: simplefin.is_some(),
@@ -539,6 +551,14 @@ mod tests {
         let named = "Used 16 of 16 SimpleFIN requests in the last 24 hours. Try again in 4 hours. Plaid is already up to date. Try again in 1 minute";
         assert_eq!(reason(named), "SimpleFIN daily limit reached (16 of 16 requests used). Too soon after the last Plaid sync");
         assert_eq!(reason("SimpleFIN is already up to date. Try again in 9 minutes"), "Too soon after the last SimpleFIN sync");
+    }
+
+    #[test]
+    fn a_service_that_did_not_answer_is_told_apart_from_a_failure() {
+        for why in ["SimpleFIN didn't answer", "Plaid (Finch): Plaid couldn't be reached.", "Could not reach SimpleFIN: timed out"] {
+            assert!(no_answer(why), "{why}");
+        }
+        assert!(!no_answer("SimpleFIN rejected the saved access") && !no_answer("Something went wrong here"));
     }
 
     #[test]

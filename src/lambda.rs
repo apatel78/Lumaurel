@@ -1,5 +1,5 @@
 //! Runs the app on AWS Lambda. Two kinds of event reach the function: web
-//! requests through its public Function URL, and the daily sync, which
+//! requests through its public Function URL, and the daily and catch-up syncs, which
 //! EventBridge Scheduler sends straight to the function.
 
 use std::net::{IpAddr, SocketAddr};
@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 use tower::ServiceExt;
 
 use crate::state::AppState;
+use crate::sync::daily;
 use crate::sync::policy::Trigger;
 use crate::sync::runner::Runner;
 use crate::web;
@@ -36,14 +37,25 @@ pub async fn handle(st: AppState, app: Router, event: LambdaEvent<Value>) -> Res
         let reply = Adapter::from(app).oneshot(LambdaEvent::new(request, context)).await?;
         return Ok(serde_json::to_value(reply)?);
     }
-    if payload == json!({ "task": "sync" }) {
+    let catch_up = payload == json!({ "task": "sync", "only": "behind" });
+    if catch_up || payload == json!({ "task": "sync" }) {
+        let runner = Runner::new(st.db.clone(), st.cfg.clone(), st.http.clone());
         // Awaited here, so the work is done before the invocation ends (Lambda freezes the instance
         // after it answers). If Lambda's time limit cuts it off anyway, every window already written
         // stays, the history download resumes from there, and its claims go stale in a few minutes.
-        let result = Runner::new(st.db.clone(), st.cfg.clone(), st.http.clone()).run(Trigger::Cron).await?;
-        // An error here makes Lambda retry a scheduled sync, up to twice.
-        if result.status == "error" {
-            return Err(format!("Sync failed: {}", result.errors.join("; ")).into());
+        let result = if catch_up {
+            let late = daily::behind(&st.db, 0).await?;
+            if late.is_empty() {
+                return Ok(json!({ "status": "skipped", "note": "Nothing is behind" }));
+            }
+            runner.run_only(Trigger::CatchUp, Some(&late)).await?
+        } else {
+            runner.run(Trigger::Cron).await?
+        };
+        // Not an error for Lambda: it would run everything again, and the run has already tried again itself.
+        // (A database that can't be reached is one, above, and Lambda does retry that.)
+        if !result.errors.is_empty() {
+            tracing::error!("Sync {}: {}", result.status, result.errors.join("; "));
         }
         return Ok(serde_json::to_value(result)?);
     }

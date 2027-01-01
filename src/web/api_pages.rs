@@ -628,7 +628,7 @@ pub async fn accounts(State(st): State<AppState>, ctx: Ctx) -> Res {
         .into_iter()
         .map(|(id, txns, first, last, holdings)| (id, json!({ "txns": txns, "first": first, "last": last, "holdings": holdings })))
         .collect();
-    let last_sync = last_sync_success(&mut conn).await?;
+    let sync = super::settings::banks::sync_state(&mut conn, ctx.tz).await?;
     Ok(Json(json!({
         "groups": groups,
         "hidden": all.iter().filter(|a| a.hidden && a.duplicate_of.is_none()).map(&with_rate).collect::<Vec<_>>(),
@@ -649,7 +649,9 @@ pub async fn accounts(State(st): State<AppState>, ctx: Ctx) -> Res {
             Some(json!({ "kept": find(kept)?, "duplicate": find(dup)?, "why": why }))
         }).collect::<Vec<_>>(),
         "types": types_json(),
-        "last_sync_label": ui::time_label(last_sync, ctx.tz),
+        "last_sync_label": sync["last_sync_label"],
+        "attention": sync["attention"],
+        "retrying": sync["retrying"],
         "today": ctx.today,
     }))
     .into_response())
@@ -714,7 +716,9 @@ pub async fn account(State(st): State<AppState>, ctx: Ctx, Path(id): Path<Uuid>,
     let loan = if a.account_type == "loan" { Some(loan_json(&mut conn, id, ctx.today).await?) } else { None };
     let apy = if a.account_type == "hysa" { crate::apy::for_id(&mut conn, id, &a.name(), ctx.today).await? } else { None };
     let holdings = if a.investment() { report::holdings(&mut conn, &[id], ctx.today - Duration::days(30)).await? } else { vec![] };
-    let last_sync = last_sync_success(&mut conn).await?;
+    // When this account's own service last brought it, not when any sync last ran.
+    let last_sync: Option<chrono::DateTime<chrono::Utc>> =
+        sqlx::query_scalar("SELECT max(c.last_success_at) FROM accounts x JOIN connections c ON c.id = x.connection_id WHERE x.id = $1 OR x.duplicate_of = $1").bind(id).fetch_one(&mut *conn).await?;
     let sources: Vec<String> = sqlx::query_scalar(
         "SELECT DISTINCT c.provider FROM accounts x JOIN connections c ON c.id = x.connection_id WHERE x.id = $1 OR x.duplicate_of = $1 ORDER BY 1 DESC",
     )

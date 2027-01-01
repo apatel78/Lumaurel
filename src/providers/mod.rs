@@ -122,6 +122,10 @@ impl ProviderError {
     pub fn with_status(message: impl Into<String>, kind: ErrorKind, status: u16) -> Self {
         ProviderError { message: message.into(), kind, status: Some(status) }
     }
+    /// Likely to work if asked again soon: no answer, or the source's own trouble. Not a refusal, a bill or "slow down".
+    pub fn passing(&self) -> bool {
+        self.status.map_or(self.kind == ErrorKind::Network, |s| s >= 500)
+    }
 }
 
 /// Called with the HTTP status (or -1 on network failure) of every request, for the request budget.

@@ -13,7 +13,7 @@ use regex::Regex;
 use rust_decimal::Decimal;
 use serde_json::Value;
 
-use super::http::Http;
+use super::http::{unreached, Http};
 use super::{Account, ErrorKind, Holding, Message, OnRequest, Provider, ProviderError, Range, Snapshot, Txn, quantities};
 use crate::money;
 
@@ -131,7 +131,7 @@ impl Provider for SimpleFin {
             Ok(r) => r,
             Err(e) => {
                 (self.on_request)(-1);
-                return Err(ProviderError::new(format!("Could not reach SimpleFIN: {}", e.message), ErrorKind::Network));
+                return Err(ProviderError::new(unreached("SimpleFIN", &e), ErrorKind::Network));
             }
         };
         (self.on_request)(res.status as i32);

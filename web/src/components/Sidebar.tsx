@@ -147,22 +147,25 @@ export function Sidebar({ page, accounts, uncategorized, lastSync, syncing, onSy
         )}
         {(accounts.some(synced) || attention.length > 0) && (
           <>
-        <div className="sync-status">
-          <span className="dot" style={{ background: trouble ? "#d28e05" : "#16a34a" }} />
-          Synced {within(lastSync)}
-        </div>
-        <div className="muted" style={{ fontSize: 12 }}>
-          {institutions} institution{institutions === 1 ? "" : "s"} · {accounts.length} account{accounts.length === 1 ? "" : "s"}
-        </div>
         {attention.length > 0 && (
           <div className="attention">
-            {attention.slice(0, 3).map((t) => (
+            {(attention.length > 3 ? [...attention.slice(0, 2), `And ${attention.length - 2} more`] : attention).map((t) => (
               <a key={t} href="/settings/connections" onClick={() => setMore(false)}>
                 {t}
               </a>
             ))}
           </div>
         )}
+        {/* Only when it's true of everything: what's behind says so itself, above. */}
+        {!trouble && (
+          <div className="sync-status">
+            <span className="dot" style={{ background: "#16a34a" }} />
+            Synced {within(lastSync)}
+          </div>
+        )}
+        <div className="muted" style={{ fontSize: 12 }}>
+          {institutions} institution{institutions === 1 ? "" : "s"} · {accounts.length} account{accounts.length === 1 ? "" : "s"}
+        </div>
         <button className="btn-outline" onClick={onSync} disabled={syncing || locked} title={locked ? "Locked in demo mode" : undefined} aria-busy={syncing || undefined}>
           <ISync />
           {syncing ? "Syncing…" : "Sync now"}

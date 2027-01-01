@@ -83,3 +83,9 @@ SKIP_TESTS=1 deploy/deploy.sh                 # prints your app's address
 deploy/scheduler.sh                           # turns on the daily sync
 echo "$(deploy/deploy.sh --print-url)/setup?token=$(grep '^SETUP_TOKEN=' deploy/production.env | cut -d= -f2)"
 ```
+
+The daily sync runs around 3 AM, at a minute that's your copy's own. If a bank's service doesn't answer, it's asked twice more, a minute
+apart, and once again about three hours later.
+
+**Set up before January 2027?** Deploys don't change the schedule. Once the new version is live, run `deploy/scheduler.sh` one
+more time to move off 3:00 exactly and add the later try. A schedule you chose yourself stays.

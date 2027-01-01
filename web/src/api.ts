@@ -140,12 +140,14 @@ export interface Overview {
   sync_running?: boolean
   /** Banks that need you: sign in again, a new setup token. */
   attention?: string[]
+  /** All of `attention` is about services that didn't answer, and they're asked again without you. False once it has gone on for days. */
+  retrying?: boolean
   /** These are the made-up accounts from `lumaurel demo-data`. */
   sample?: boolean
 }
 
 /** What the sidebar shows (GET /api/v1/sidebar; also a subset of Overview). */
-export type SidebarData = Pick<Overview, "accounts" | "uncategorized" | "last_sync_label" | "sync_running" | "attention" | "sample">
+export type SidebarData = Pick<Overview, "accounts" | "uncategorized" | "last_sync_label" | "retrying" | "sync_running" | "attention" | "sample">
 
 /**
  * The last data loaded in this browser tab, so a page can draw at once and refresh after.
@@ -697,6 +699,8 @@ export interface AccountsPage {
   same_maybe?: { kept: AccountFull; duplicate: AccountFull; why: string }[]
   types: { key: string; label: string; group: string; group_label: string }[]
   last_sync_label: string
+  /** As in Overview. */
+  attention?: string[]
   today: string
 }
 

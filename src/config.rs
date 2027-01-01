@@ -6,6 +6,8 @@ use chrono_tz::Tz;
 
 #[derive(Clone)]
 pub struct Config {
+    /// How long an automatic sync waits before it asks a source that didn't answer again.
+    pub sync_retry_wait: std::time::Duration,
     /// The address you open the app at, without a trailing slash. Also the passkey origin.
     pub app_url: String,
     pub tz: Tz,
@@ -96,6 +98,7 @@ impl Config {
         let tz_name = env("APP_TIMEZONE").unwrap_or_else(|| "America/New_York".into());
         let tz: Tz = tz_name.parse().map_err(|_| format!("APP_TIMEZONE \"{tz_name}\" is not a time zone name like America/New_York"))?;
         let cfg = Config {
+            sync_retry_wait: std::time::Duration::from_secs(60),
             app_url,
             tz,
             secret_key_base: env("SECRET_KEY_BASE").unwrap_or_default(),
@@ -149,6 +152,7 @@ impl Config {
     /// A configuration for tests.
     pub fn for_tests() -> Self {
         Config {
+            sync_retry_wait: std::time::Duration::from_millis(20),
             app_url: "http://localhost:3000".into(),
             tz: chrono_tz::America::New_York,
             secret_key_base: "test-secret-key-base-0123456789abcdef0123456789abcdef0123456789abcdef".into(),

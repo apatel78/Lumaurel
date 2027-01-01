@@ -105,7 +105,7 @@
   .side .more-btn .dots { font-size: 22px; line-height: 20px; height: 20px; }
   .side .more-btn.here, .side.more .more-btn { color: var(--accent); }
   .side.more .nv:not(.more-btn)[aria-current="page"]:not(.extra) { color: var(--text-3); }
-  .side .warn-dot { position: absolute; top: 6px; left: calc(50% + 10px); background: #d28e05; }
+  .side .warn-dot { position: absolute; top: 6px; left: calc(50% + 10px); background: var(--warn); }
   .side .nv.extra, .side .sync { display: none; }
   .side.more .nv.extra {
     display: flex; order: -1; grid-column: 1 / -1; flex-direction: row; justify-content: flex-start; gap: 14px;
@@ -119,8 +119,9 @@
   .side.more .demo-toggle { order: -1; }
   .side.more .demo-toggle .grow { flex: 1; }
   .side.more .sync-status, .side.more .sync > .muted { grid-column: 1; justify-self: start; }
+  /* Beside the first of what it says: how up to date things are, or what is behind. */
   .side.more .sync > .btn-outline { grid-column: 2; grid-row: 3 / 5; align-self: center; }
-  .side.more .attention { grid-column: 1 / -1; order: 0; }
+  .side.more .attention { grid-column: 1; order: 0; }
   .side.more .theme-row, .side.more .demo-toggle {
     grid-column: 1 / -1; display: flex; align-items: center; gap: 14px; min-height: 44px; padding: 0; margin: 0; border: 0; background: none; font-size: 15px; color: var(--text); text-align: left;
   }
@@ -130,6 +131,7 @@
   .side .side-menu { padding-left: 2px; padding-right: 2px; }
   .side .nv { font-size: 10.5px; }
 }
-.side .attention { font-size: 12px; color: var(--muted); display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-.side .attention a { padding-bottom: 3px; color: var(--text); text-decoration: underline; text-underline-offset: 2px; text-decoration-color: var(--dash, #8a8d96); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-@media (pointer: coarse) { .side .attention a { padding: 10px 0; } }
+.side .attention { font-size: 13px; font-weight: 500; color: var(--muted); display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.side .attention a::before { content: ""; position: absolute; left: 0; top: calc(var(--pad) + 5px); width: 8px; height: 8px; border-radius: 50%; background: var(--warn); }
+.side .attention a { --pad: 0px; position: relative; padding: var(--pad) 0 calc(var(--pad) + 3px) 16px; color: var(--text); text-decoration: underline; text-underline-offset: 2px; text-decoration-color: var(--dash, #8a8d96); }
+@media (pointer: coarse) { .side .attention a { --pad: 12px; } }

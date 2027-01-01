@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react"
 import { CATEGORY_MADE } from "./components/CategorySelect"
 import { api, tabCache, type Msg, type Overview } from "./api"
 import { InvestmentsCard, Kpis, MonthCard, NetWorthCard, GetStarted, UpcomingCard } from "./components/Cards"
-import { Failed } from "./components/Bits"
+import { Failed, Fresh } from "./components/Bits"
 import { INext, IPrev, ISearch } from "./components/Icons"
 import { usePhone } from "./components/Phone"
 import { Sidebar } from "./components/Sidebar"
@@ -80,7 +80,7 @@ export default function App() {
         setData(d)
         if (!month) {
           tabCache.set("overview", d)
-          tabCache.set("sidebar", { accounts: d.accounts, uncategorized: d.uncategorized, last_sync_label: d.last_sync_label, sample: d.sample })
+          tabCache.set("sidebar", { accounts: d.accounts, uncategorized: d.uncategorized, last_sync_label: d.last_sync_label, attention: d.attention, retrying: d.retrying, sample: d.sample })
         }
         setError(null)
       })
@@ -216,6 +216,20 @@ export default function App() {
       </div>
     )
   }
+  // A tab left open, or a walk between pages, shouldn't go on saying what was true hours ago.
+  const asked = useRef(Date.now())
+  useEffect(() => {
+    const look = () => {
+      if (document.visibilityState !== "visible" || Date.now() - asked.current < 60_000) return
+      asked.current = Date.now()
+      const inDemo = isDemo()
+      api.sidebar().then((s) => isDemo() === inDemo && setData((d) => d && { ...d, last_sync_label: s.last_sync_label, attention: s.attention, retrying: s.retrying }), () => {})
+    }
+    look()
+    document.addEventListener("visibilitychange", look)
+    return () => document.removeEventListener("visibilitychange", look)
+  }, [route[0]])
+
   if (!data) {
     return (
       <div className="shell">
@@ -366,6 +380,7 @@ export default function App() {
         {!query.trim() && data.accounts.length === 0 && <GetStarted onDemo={toggleDemo} />}
         {!query.trim() && data.accounts.length > 0 && (
           <>
+            {phone && current >= thisMonth && <Fresh o={data} />}
             <Kpis o={data} />
             <div className="row">
               <NetWorthCard o={data} />
@@ -412,7 +427,8 @@ export default function App() {
         )}
         {page === "" && !!data.attention?.length && (
           <div className="demo-banner warn-banner" role="status">
-            {data.attention.join(". ")}. <a href="/settings/connections">Open Connections</a>
+            {data.attention.join(". ")}. {data.retrying && "Trying again within a day. "}
+            <a href="/settings/connections">{data.retrying ? "See which" : "Open Connections"}</a>
           </div>
         )}
         {data.accounts.length === 0 && ["transactions", "spending", "income"].includes(page) && (

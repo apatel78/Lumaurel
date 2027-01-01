@@ -92,7 +92,7 @@ pub async fn post(cfg: &Config, http: &dyn Http, path: &str, mut body: Value) ->
     let res = http
         .call("POST", &format!("{}{path}", base_url(cfg)), headers, Some(body.to_string()), Duration::from_secs(45))
         .await
-        .map_err(|e| PostError::Network(format!("Could not reach Plaid: {}", e.message)))?;
+        .map_err(|e| PostError::Network(super::http::unreached("Plaid", &e)))?;
     let parsed: Result<Value, _> = serde_json::from_str(&res.body);
     // Taken for an empty answer, a garbled one would look like every pending charge had been dropped.
     if (200..300).contains(&res.status) && !matches!(&parsed, Ok(v) if v.is_object()) {
