@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react"
-import type { Series } from "../api"
-import { addMonths, money, nameTab, parseDate, pct } from "../format"
+import type { Overview, Series } from "../api"
+import { addMonths, money, nameTab, parseDate, pct, within } from "../format"
 import { INext, IPrev } from "./Icons"
 
 /** ‹ December 2026 › — never past the current month. */
@@ -104,6 +104,13 @@ export function PageHead({ title, sub, children, back }: { title: string; sub?: 
       {children && <div className="head-right">{children}</div>}
     </header>
   )
+}
+
+/** How current the balances are, when nothing is behind. For phones: the sidebar that says this is a tap away under More. */
+export function Fresh({ o }: { o: Pick<Overview, "accounts" | "attention" | "last_sync_label"> }) {
+  const linked = o.accounts.some((a) => !a.is_manual && a.connected !== false)
+  if (!linked || o.attention?.length || !/^(Today|Yesterday)/.test(o.last_sync_label)) return null
+  return <p className="fresh">Balances updated {within(o.last_sync_label)}</p>
 }
 
 export function Loading() {

@@ -3,6 +3,8 @@
 //! Each source has its own limits, applied to each connection on its own: a SimpleFIN login that
 //! is out of requests or cooling down never holds back a Plaid link, and the other way round.
 
+use std::time::Duration as StdDuration;
+
 use chrono::{DateTime, Duration, Utc};
 use chrono_tz::Tz;
 use serde::{Deserialize, Serialize};
@@ -18,6 +20,12 @@ pub const MAX_WINDOW_DAYS: i64 = 90;
 pub const BACKFILL_DAYS: i64 = 365;
 /// At most this many connections are fetched at once within one run.
 pub const PARALLEL_CONNECTIONS: usize = 3;
+/// An automatic sync asks a source that didn't answer this many more times.
+pub const RETRIES: usize = 2;
+/// Lambda stops a run after five minutes; retries have to fit in this much of it, counted from the start.
+pub const RUN_LIMIT: StdDuration = StdDuration::from_secs(285);
+/// Time one more try needs: a source gets 45 seconds to answer, then it's written.
+pub const TRY_NEEDS: StdDuration = StdDuration::from_secs(55);
 
 /// How hard one connection of a source may be used.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -58,6 +66,8 @@ pub fn source_name(provider: &str, label: &str) -> String {
 pub enum Trigger {
     /// The daily job.
     Cron,
+    /// A few hours after the daily job, for only what it couldn't reach.
+    CatchUp,
     /// "Sync now".
     Manual,
     /// "Download now" / "Load 2 years" on Settings → Connections.
@@ -72,6 +82,7 @@ impl Trigger {
     pub fn as_str(self) -> &'static str {
         match self {
             Trigger::Cron => "cron",
+            Trigger::CatchUp => "catch_up",
             Trigger::Manual => "manual",
             Trigger::Backfill => "backfill",
             Trigger::Connect => "connect",
@@ -84,9 +95,15 @@ impl Trigger {
         matches!(self, Trigger::Backfill | Trigger::Connect | Trigger::Reconnect)
     }
 
+    /// Nobody is watching, so it tries again by itself.
+    pub fn automatic(self) -> bool {
+        matches!(self, Trigger::Cron | Trigger::CatchUp)
+    }
+
     /// How Recent syncs names a run with this trigger (as stored in sync_runs.trigger).
     pub fn label(stored: &str) -> &'static str {
         match stored {
+            "catch_up" => "Automatic retry",
             "manual" => "Manual sync",
             "backfill" => "History download",
             "connect" => "New connection",

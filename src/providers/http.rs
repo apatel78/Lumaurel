@@ -91,13 +91,21 @@ impl Http for RealHttp {
     }
 }
 
+/// Connected, but nothing came back in time.
+const NO_ANSWER: &str = "timed out";
+
+/// "SimpleFIN didn't answer", for a request that got nowhere.
+pub fn unreached(who: &str, e: &ProviderError) -> String {
+    format!("{who} {}", if e.message == NO_ANSWER { "didn't answer" } else { "couldn't be reached" })
+}
+
 /// reqwest errors can include the URL, which for SimpleFIN would carry credentials,
 /// so only the kind of failure is reported.
 fn clean(e: &reqwest::Error) -> String {
-    if e.is_timeout() {
-        "timed out".into()
-    } else if e.is_connect() {
+    if e.is_connect() {
         "could not connect".into()
+    } else if e.is_timeout() {
+        NO_ANSWER.into()
     } else {
         "request failed".into()
     }

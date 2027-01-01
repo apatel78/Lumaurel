@@ -63,7 +63,7 @@ Each integration test creates its own temporary database, so your local data isn
 flowchart LR
     B[Browser or phone] --> U[Function URL]
     U --> L[Lambda<br/>Rust, arm64]
-    E[EventBridge Scheduler<br/>daily] --> L
+    E[EventBridge Scheduler<br/>daily + catch-up] --> L
     L --> P[(Postgres<br/>Neon)]
     L --> S[Plaid and SimpleFIN]
     M[SSM Parameter Store<br/>encrypted settings] --> L

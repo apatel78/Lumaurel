@@ -1475,7 +1475,9 @@ async fn copy_account_into(db: &PgPool, from: Uuid, connection: Uuid, name: &str
 /// Net worth (and its parts), this month's spending, and every transaction's count and sum.
 async fn totals(a: &App) -> (Value, Value, Value, Value, Value) {
     let o = a.get_api("/api/v1/overview").await;
-    let s = a.get_api("/api/v1/spending").await;
+    // Last month: on the 1st this one is still empty.
+    let last = lumaurel::util::add_months(a.state.cfg.today(), -1);
+    let s = a.get_api(&format!("/api/v1/spending?month={}", last.format("%Y-%m"))).await;
     let t = a.get_api("/api/v1/transactions").await;
     (o["totals"].clone(), s["total_cents"].clone(), t["count"].clone(), t["inflow_cents"].clone(), t["outflow_cents"].clone())
 }
@@ -2958,7 +2960,7 @@ async fn a_later_successful_download_clears_an_old_could_not_reach_error(db: PgP
         .await
         .unwrap();
     let page = a.get("/settings/connections").await.body;
-    assert!(page.contains("Could not reach SimpleFIN: timed out") && page.contains("Last sync failed"));
+    assert!(page.contains("Could not reach SimpleFIN: timed out") && page.contains("Will retry"));
     let fake = Arc::new(FakeSimpleFin::new(a.state.cfg.today(), 120, a.state.cfg.tz));
     let r = Runner::new(a.state.db.clone(), a.state.cfg.clone(), fake).run(Trigger::Backfill).await.unwrap();
     assert_ne!(r.status, "error", "{r:?}");

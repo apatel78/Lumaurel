@@ -102,6 +102,7 @@
 {% if !banks.is_empty() %}
 <section class="card">
   <div class="spread"><h2>Your banks</h2>{% if synced > 0 %}<span class="muted">{{ current }} of {{ synced }} up to date</span>{% endif %}</div>
+  {% if let Some(u) = unanswered %}<p class="muted">{{ u }}</p>{% endif %}
   <div>
   {% for b in banks %}
   <div class="bank">
@@ -119,7 +120,7 @@
         {% when Need::SimpleFinSite %}<a class="btn small primary" href="https://beta-bridge.simplefin.org" rel="noreferrer" target="_blank">Open SimpleFIN</a>
         {% when Need::Connect(label) %}<a class="btn small" href="/settings/connections?add=1" data-show="add-bank">{{ label }}</a>
       {% endmatch %}{% endif %}
-{% for n in b.notes %}<span class="{% if b.tone == "ok" %}muted{% else %}{{ b.tone }}{% endif %} bank-note">{{ n }}</span>{% endfor %}
+{% for n in b.notes %}<span class="{% if b.tone == "ok" || b.status == "Will retry" %}muted{% else %}{{ b.tone }}{% endif %} bank-note">{{ n }}</span>{% endfor %}
     </summary>
     <div class="bank-body">
       {% if !b.accounts.is_empty() %}
@@ -191,7 +192,7 @@
       {% endif %}
       {% if !s.plaid %}<form method="post" action="/settings/connections/{{ s.id }}/remove" class="inline" data-confirm="Remove SimpleFIN? The accounts and history of {{ crate::ui::plural(s.banks as i64, "bank") }} are kept, but SimpleFIN stops updating them."><button class="btn small danger">Remove</button></form>{% endif %}
     </div>
-    {% for (error, m) in s.messages %}<p class="{% if *error %}danger{% else %}warn{% endif %} bank-note">{{ m }}</p>{% endfor %}
+    {% for (tone, m) in s.messages %}<p class="{{ tone }} bank-note">{{ m }}</p>{% endfor %}
     {% for p in s.paused %}<p class="warn bank-note">{{ p }}</p>{% endfor %}
     {% if let Some(h) = s.history %}<p class="muted bank-note">{{ h }}</p>{% endif %}
     {% if let Some(n) = s.history_note %}<p class="muted bank-note">{{ n }}</p>{% endif %}

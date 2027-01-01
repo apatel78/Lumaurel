@@ -16,7 +16,7 @@ use crate::categorize::classifier;
 use crate::investments::performance;
 use crate::investments::report;
 use crate::ledger::search::{Params, Search};
-use crate::models::{last_sync_success, Account, Category, TxnRow};
+use crate::models::{Account, Category, TxnRow};
 use crate::state::AppState;
 use crate::util::{month_end, month_start, parse_month};
 use crate::{income, spending, ui};
@@ -179,7 +179,7 @@ pub async fn overview(State(st): State<AppState>, ctx: Ctx, Query(q): Query<Over
     upcoming.truncate(8);
     let (recent, _) = Search::new(&Params::default()).rows(&mut conn).await?;
     let uncategorized = classifier::uncategorized_count(&mut conn).await?;
-    let last_sync = last_sync_success(&mut conn).await?;
+    let sync = super::settings::banks::sync_state(&mut conn, ctx.tz).await?;
 
     Ok(Json(json!({
         "today": today,
@@ -202,18 +202,13 @@ pub async fn overview(State(st): State<AppState>, ctx: Ctx, Query(q): Query<Over
         "upcoming": upcoming,
         "recent": recent.iter().take(50).map(txn_json).collect::<Vec<_>>(),
         "uncategorized": uncategorized,
-        "last_sync_label": ui::time_label(last_sync, ctx.tz),
+        "last_sync_label": sync["last_sync_label"],
+        "attention": sync["attention"],
+        "retrying": sync["retrying"],
         "sync_running": crate::sync::runner::sync_running(&mut conn).await?,
-        "attention": attention(&mut conn).await?,
         "sample": crate::demo::is_sample(&mut conn).await?,
     }))
     .into_response())
-}
-
-/// Banks that need you (sign in again, a new setup token), for the sidebar and Overview.
-async fn attention(conn: &mut sqlx::PgConnection) -> sqlx::Result<Vec<String>> {
-    let links = super::settings::banks::links(conn).await?;
-    Ok(super::settings::banks::attention(&links, chrono::Utc::now()))
 }
 
 /// GET /api/v1/sidebar — just what the sidebar shows (for the server-rendered settings pages).
@@ -221,7 +216,7 @@ pub async fn sidebar(State(st): State<AppState>, ctx: Ctx) -> Res {
     let mut conn = st.db.acquire().await?;
     let accounts = Account::visible(&mut conn).await?;
     let uncategorized = classifier::uncategorized_count(&mut conn).await?;
-    let last_sync = last_sync_success(&mut conn).await?;
+    let sync = super::settings::banks::sync_state(&mut conn, ctx.tz).await?;
     Ok(Json(json!({
         "accounts": accounts.iter().map(|a| AccountJson {
             id: a.id, name: a.name(), institution: Some(a.institution.clone()).filter(|s| !s.is_empty()), group: a.group(),
@@ -229,9 +224,10 @@ pub async fn sidebar(State(st): State<AppState>, ctx: Ctx) -> Res {
             connected: a.provider.is_some() || a.other_provider.is_some(),
         }).collect::<Vec<_>>(),
         "uncategorized": uncategorized,
-        "last_sync_label": ui::time_label(last_sync, ctx.tz),
+        "last_sync_label": sync["last_sync_label"],
+        "attention": sync["attention"],
+        "retrying": sync["retrying"],
         "sync_running": crate::sync::runner::sync_running(&mut conn).await?,
-        "attention": attention(&mut conn).await?,
         "sample": crate::demo::is_sample(&mut conn).await?,
     }))
     .into_response())

@@ -9,6 +9,9 @@
 //! the other way round. Only the short database writes take turns (one advisory lock), so two
 //! sources writing at once can't deadlock on shared rows such as transfers.
 //!
+//! An automatic run asks a source that didn't answer again, a minute apart (`policy::RETRIES`), once the
+//! others are done. What still fails is left to the catch-up sync a few hours later (daily.rs).
+//!
 //! A run can be cut off (the app closed, Lambda timing out): every window is written in one
 //! transaction together with the history download's progress, so nothing is half-written and
 //! the download resumes where it stopped; a claim nobody refreshes for LOCK_STALE_MIN minutes
@@ -35,7 +38,7 @@ use crate::providers::http::Http;
 use crate::providers::plaid::{Item, NOT_READY, Plaid};
 use crate::providers::plaid_keys;
 use crate::providers::simplefin::SimpleFin;
-use crate::providers::{Message, Provider, Txn, ProviderError, Range, Snapshot, secret_box};
+use crate::providers::{ErrorKind, Message, Provider, Txn, ProviderError, Range, Snapshot, secret_box};
 
 /// Held (per transaction) while a sync writes, so writes from two connections take turns.
 pub const WRITE_LOCK: i64 = 7_204_611;
@@ -128,6 +131,10 @@ pub struct Runner {
     pub http: Arc<dyn Http>,
     pub now: Option<DateTime<Utc>>,
     pub backfill_time_budget: StdDuration,
+    /// How many more times an automatic run asks a source that didn't answer.
+    pub retries: usize,
+    pub run_limit: StdDuration,
+    pub try_needs: StdDuration,
 }
 
 /// "Load 2 years" pressed while this run was going is kept: the saved target only ever grows.
@@ -142,6 +149,11 @@ async fn keep_asked(db: &mut PgConnection, connection_id: Uuid, b: &mut Backfill
         }
     }
     Ok(())
+}
+
+/// Why a fetch failed, for its request's record: never any of the bank's own data, which an unreadable answer can quote.
+fn said(e: &ProviderError) -> &str {
+    if e.kind == ErrorKind::InvalidResponse && e.status.is_none() { "Sent an answer that couldn't be read" } else { &e.message }
 }
 
 /// The source answered but is still loading this login's transactions.
@@ -257,6 +269,10 @@ struct Outcome {
     /// A fetch was tried.
     attempted: bool,
     succeeded: bool,
+    /// Today's state arrived; anything after that is older history.
+    current: bool,
+    /// It didn't answer before anything was written, and may if asked again.
+    again: bool,
     /// Something was written, so duplicates and income are worth re-checking.
     wrote: bool,
     /// Left out in a way that leaves its data behind (out of requests, asked to slow down).
@@ -284,6 +300,8 @@ impl Outcome {
             limits: policy::limits(&c.provider),
             attempted: false,
             succeeded: false,
+            current: false,
+            again: false,
             wrote: false,
             held_back: false,
             accounts_seen: 0,
@@ -339,7 +357,7 @@ async fn release(db: &PgPool, connection_ids: &[Uuid], run_id: Uuid) -> sqlx::Re
 
 impl Runner {
     pub fn new(db: PgPool, cfg: Arc<Config>, http: Arc<dyn Http>) -> Self {
-        Runner { db, cfg, http, now: None, backfill_time_budget: StdDuration::from_secs(35) }
+        Runner { db, cfg, http, now: None, backfill_time_budget: StdDuration::from_secs(35), retries: policy::RETRIES, run_limit: policy::RUN_LIMIT, try_needs: policy::TRY_NEEDS }
     }
 
     fn provider_for(&self, c: &Conn, statuses: Statuses) -> Result<Box<dyn Provider>, String> {
@@ -363,13 +381,16 @@ impl Runner {
     }
 
     /// Counts the requests a fetch sent against this connection's own budget.
-    async fn record_requests(&self, connection_id: Uuid, statuses: &Statuses, now: DateTime<Utc>) -> sqlx::Result<i64> {
+    /// `took` and `error` are the fetch's (one counted request for each).
+    async fn record_requests(&self, connection_id: Uuid, statuses: &Statuses, at: DateTime<Utc>, took: StdDuration, error: Option<&str>) -> sqlx::Result<i64> {
         let drained: Vec<i32> = std::mem::take(&mut *statuses.lock().unwrap());
         for s in &drained {
-            sqlx::query("INSERT INTO provider_requests (connection_id, endpoint, status, requested_at) VALUES ($1, 'accounts', $2, $3)")
+            sqlx::query("INSERT INTO provider_requests (connection_id, endpoint, status, requested_at, took_ms, error) VALUES ($1, 'accounts', $2, $3, $4, $5)")
                 .bind(connection_id)
                 .bind(if *s < 0 { None } else { Some(*s) })
-                .bind(now)
+                .bind(at)
+                .bind(took.as_millis() as i32)
+                .bind(error)
                 .execute(&self.db)
                 .await?;
         }
@@ -390,10 +411,13 @@ impl Runner {
         backfill: Option<&Backfill>,
         o: &mut Outcome,
     ) -> Result<(Ingested, Snapshot, Option<Backfill>), Failure> {
+        // A retry is minutes after the run began.
+        let at = self.now.unwrap_or_else(Utc::now);
+        let started = Instant::now();
         let fetched = provider.fetch_snapshot(Range { start: w.start, finish: w.finish, include_transactions: true, include_pending: pending }).await;
         let sent = statuses.lock().unwrap().len() as i64;
         o.source.requests += sent;
-        self.record_requests(c.id, statuses, now).await?;
+        self.record_requests(c.id, statuses, at, started.elapsed(), fetched.as_ref().err().map(said)).await?;
         let snap = fetched?;
         let mut tx = self.db.begin().await?;
         // Writes from two connections take turns: classifying matches transfers across every account.
@@ -521,20 +545,147 @@ impl Runner {
     }
 
     async fn run_inner(&self, trigger: Trigger, only: Option<&[Uuid]>, now: DateTime<Utc>, run_id: Uuid, guard: &mut RunGuard) -> sqlx::Result<RunResult> {
-        let deadline = Instant::now() + self.backfill_time_budget;
-        let conns: Vec<Conn> = sqlx::query_as(
+        let began = Instant::now();
+        let deadline = began + self.backfill_time_budget;
+        let conns = self.connections(only).await?;
+        let mut notes: Vec<String> = vec![];
+        if conns.is_empty() {
+            notes.push(if only.is_some() { "Nothing to sync" } else { "No data source connected yet" }.into());
+        }
+
+        let mut outcomes = self.sync_all(&conns, trigger, now, deadline, run_id, guard).await?;
+        // What did arrive is finished first, so it's right during the waits below and if they are cut off.
+        self.settle(&outcomes, now, &mut notes).await?;
+        let wait = self.cfg.sync_retry_wait;
+        for _ in 0..if trigger.automatic() { self.retries } else { 0 } {
+            if !outcomes.iter().any(|o| o.again) || began.elapsed() + wait + self.try_needs > self.run_limit {
+                break;
+            }
+            tokio::time::sleep(wait).await;
+            self.try_again(&mut outcomes, &mut notes, trigger, now, (began, deadline), run_id, guard).await?;
+            self.settle(&outcomes, now, &mut notes).await?;
+        }
+
+        let mut errors: Vec<String> = vec![];
+        let mut messages: Vec<Message> = vec![];
+        for o in &outcomes {
+            errors.extend(o.errors.iter().cloned());
+            messages.extend(o.messages.iter().cloned());
+            for n in &o.notes {
+                // Several connections held back for the same reason say it once.
+                if !notes.contains(n) {
+                    notes.push(n.clone());
+                }
+            }
+        }
+        let mut sources: Vec<Limits> = vec![];
+        for o in &outcomes {
+            if !sources.contains(&o.limits) {
+                sources.push(o.limits);
+            }
+        }
+        let busy = outcomes.iter().filter(|o| o.source.status == "busy").count();
+        if busy > 0 && busy == outcomes.len() {
+            notes.push("Another sync is already running".into());
+        }
+        for limits in &sources {
+            let mine: Vec<&Outcome> = outcomes.iter().filter(|o| o.limits == *limits).collect();
+            if busy < outcomes.len() && mine.iter().any(|o| o.source.status == "busy") {
+                notes.push(format!("{} is already syncing", limits.source));
+            }
+            // A used-up daily limit is always worth saying, with when it's over. "Fetched moments ago"
+            // only when none of this source's connections were fetched, so it's clear which source waited.
+            let out_of = mine.iter().filter_map(|o| o.wait.and_then(|(m, used)| used.map(|u| (m, u)))).max();
+            let cooldown = mine.iter().filter_map(|o| o.wait.filter(|(_, used)| used.is_none()).map(|(m, _)| m)).min();
+            match (out_of, cooldown) {
+                (Some((mins, used)), _) => notes.push(policy::wait_message(*limits, mins, Some(used))),
+                (None, Some(mins)) if !mine.iter().any(|o| o.attempted) => notes.push(policy::wait_message(*limits, mins, None)),
+                _ => {}
+            }
+        }
+        if let Some(i) = notes.iter().position(|n| n == HISTORY_CONTINUES) {
+            let n = notes.remove(i);
+            notes.push(n);
+        }
+
+        let attempted = outcomes.iter().filter(|o| o.attempted).count();
+        let succeeded = outcomes.iter().filter(|o| o.succeeded).count();
+        let held_back = outcomes.iter().any(|o| o.held_back);
+        let status = if attempted == 0 {
+            "skipped"
+        } else if succeeded == attempted && !held_back {
+            "ok"
+        } else if succeeded > 0 {
+            "partial"
+        } else {
+            "error"
+        };
+        let accounts_seen: i64 = outcomes.iter().map(|o| o.accounts_seen).sum();
+        let mut added: i64 = outcomes.iter().map(|o| o.source.txns_added).sum();
+        if added > 0 {
+            // One that came from both sources, or that the account already had from the other one, is new once or not at all.
+            let counted: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM transactions t JOIN accounts a ON a.id = t.account_id
+                 LEFT JOIN transactions o ON t.merged_from IS NOT NULL AND o.account_id = t.merged_from AND t.source_txn_id = 'merged:' || o.id
+                 WHERE a.duplicate_of IS NULL AND coalesce(o.created_at, t.created_at) = $1",
+            )
+            .bind(now)
+            .fetch_one(&self.db)
+            .await?;
+            // A pending one that settled was already there.
+            let settled: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM archived_transactions x JOIN accounts a ON a.id = x.account_id
+                 WHERE x.reason = 'replaced_by_posted' AND x.archived_at >= $1 AND a.duplicate_of IS NULL
+                   -- Only ones this run brought the posted copy of: another may have synced meanwhile.
+                   AND EXISTS (SELECT 1 FROM transactions t WHERE t.account_id = x.account_id AND t.source_txn_id = x.replaced_by_source_txn_id AND t.created_at = $1)",
+            )
+            .bind(now)
+            .fetch_one(&self.db)
+            .await?;
+            added = added.min((counted - settled).max(0));
+        }
+        let updated: i64 = outcomes.iter().map(|o| o.updated).sum();
+        let note = if notes.is_empty() { None } else { Some(crate::util::sentences(&notes)) };
+        sqlx::query(
+            "UPDATE sync_runs SET finished_at = now(), status = $2, accounts_seen = $3, txns_added = $4, txns_updated = $5,
+               errors_list = $6, provider_messages = $7, note = $8 WHERE id = $1",
+        )
+        .bind(run_id)
+        .bind(status)
+        .bind(accounts_seen as i32)
+        .bind(added as i32)
+        .bind(updated as i32)
+        .bind(json!(errors))
+        .bind(json!(messages))
+        .bind(&note)
+        .execute(&self.db)
+        .await?;
+        Ok(RunResult {
+            run_id,
+            status: status.into(),
+            accounts_seen,
+            txns_added: added,
+            txns_updated: updated,
+            errors,
+            messages,
+            note,
+            sources: outcomes.into_iter().map(|o| o.source).collect(),
+        })
+    }
+
+    async fn connections(&self, only: Option<&[Uuid]>) -> sqlx::Result<Vec<Conn>> {
+        sqlx::query_as(
             "SELECT id, provider, label, secret_encrypted, last_success_at, backoff_until, created_at,
                EXISTS (SELECT 1 FROM jsonb_array_elements(last_messages) m WHERE m->>'code' LIKE 'error.%') AS last_failed FROM connections
              WHERE $1::uuid[] IS NULL OR id = ANY($1) ORDER BY created_at",
         )
         .bind(only.map(<[Uuid]>::to_vec))
         .fetch_all(&self.db)
-        .await?;
-        let mut notes: Vec<String> = vec![];
-        if conns.is_empty() {
-            notes.push(if only.is_some() { "Nothing to sync" } else { "No data source connected yet" }.into());
-        }
+        .await
+    }
 
+    /// Syncs these side by side, one outcome for each, in order.
+    async fn sync_all(&self, conns: &[Conn], trigger: Trigger, now: DateTime<Utc>, deadline: Instant, run_id: Uuid, guard: &mut RunGuard) -> sqlx::Result<Vec<Outcome>> {
         // Each connection is claimed on its own; one that another run is syncing right now is left to it.
         let mut outcomes: Vec<Option<Outcome>> = conns.iter().map(|_| None).collect();
         let mut todo = vec![];
@@ -583,50 +734,53 @@ impl Runner {
             release(&self.db, &[conns[i].id], run_id).await?;
             guard.claims.retain(|id| *id != conns[i].id);
         }
-        let outcomes: Vec<Outcome> = outcomes.into_iter().flatten().collect();
+        Ok(outcomes.into_iter().flatten().collect())
+    }
 
-        let mut errors: Vec<String> = vec![];
-        let mut messages: Vec<Message> = vec![];
-        for o in &outcomes {
-            errors.extend(o.errors.iter().cloned());
-            messages.extend(o.messages.iter().cloned());
-            for n in &o.notes {
-                // Several connections held back for the same reason say it once.
-                if !notes.contains(n) {
-                    notes.push(n.clone());
+    /// Asks the connections that didn't answer once more, each in place of its first outcome.
+    #[allow(clippy::too_many_arguments)]
+    async fn try_again(&self, outcomes: &mut [Outcome], notes: &mut Vec<String>, trigger: Trigger, now: DateTime<Utc>, (began, deadline): (Instant, Instant), run_id: Uuid, guard: &mut RunGuard) -> sqlx::Result<()> {
+        let ids: Vec<Uuid> = outcomes.iter().filter(|o| o.again).map(|o| o.source.connection_id).collect();
+        for o in outcomes.iter_mut() {
+            o.wrote = false;
+        }
+        // Read again: "Sync now" may have been pressed during the wait, or the connection removed.
+        let (done, todo): (Vec<Conn>, Vec<Conn>) = self.connections(Some(&ids)).await?.into_iter().partition(|c| c.last_success_at.is_some_and(|t| t > now));
+        for o in outcomes.iter_mut().filter(|o| o.again && !todo.iter().any(|c| c.id == o.source.connection_id)) {
+            let synced = done.iter().any(|c| c.id == o.source.connection_id);
+            (o.again, o.attempted, o.succeeded, o.source.status) = (false, synced, synced, if synced { "ok" } else { "removed" });
+            o.errors.clear();
+            if !synced {
+                notes.push(format!("{} was removed during the sync", o.source.name));
+            }
+        }
+        // Many slow banks could take longer than Lambda allows: what isn't done by then is left to the catch-up sync.
+        let left = self.run_limit.saturating_sub(began.elapsed());
+        let Ok(tried) = tokio::time::timeout(left, self.sync_all(&todo, trigger, now, deadline, run_id, guard)).await else {
+            // Some may have made it before the rest were stopped.
+            let made = self.connections(Some(&ids)).await?;
+            for o in outcomes.iter_mut().filter(|o| o.again && made.iter().any(|c| c.id == o.source.connection_id && c.last_success_at.is_some_and(|t| t >= now))) {
+                (o.again, o.succeeded, o.wrote, o.source.status) = (false, true, true, "ok");
+                o.errors.clear();
+            }
+            return Ok(());
+        };
+        for mut new in tried? {
+            if let Some(old) = outcomes.iter_mut().find(|o| o.source.connection_id == new.source.connection_id) {
+                if new.held_back {
+                    // Out of requests now: what went wrong before is still what happened.
+                    old.again = false;
+                    continue;
                 }
+                new.source.requests += old.source.requests;
+                *old = new;
             }
         }
-        let mut sources: Vec<Limits> = vec![];
-        for o in &outcomes {
-            if !sources.contains(&o.limits) {
-                sources.push(o.limits);
-            }
-        }
-        let busy = outcomes.iter().filter(|o| o.source.status == "busy").count();
-        if busy > 0 && busy == outcomes.len() {
-            notes.push("Another sync is already running".into());
-        }
-        for limits in &sources {
-            let mine: Vec<&Outcome> = outcomes.iter().filter(|o| o.limits == *limits).collect();
-            if busy < outcomes.len() && mine.iter().any(|o| o.source.status == "busy") {
-                notes.push(format!("{} is already syncing", limits.source));
-            }
-            // A used-up daily limit is always worth saying, with when it's over. "Fetched moments ago"
-            // only when none of this source's connections were fetched, so it's clear which source waited.
-            let out_of = mine.iter().filter_map(|o| o.wait.and_then(|(m, used)| used.map(|u| (m, u)))).max();
-            let cooldown = mine.iter().filter_map(|o| o.wait.filter(|(_, used)| used.is_none()).map(|(m, _)| m)).min();
-            match (out_of, cooldown) {
-                (Some((mins, used)), _) => notes.push(policy::wait_message(*limits, mins, Some(used))),
-                (None, Some(mins)) if !mine.iter().any(|o| o.attempted) => notes.push(policy::wait_message(*limits, mins, None)),
-                _ => {}
-            }
-        }
-        if let Some(i) = notes.iter().position(|n| n == HISTORY_CONTINUES) {
-            let n = notes.remove(i);
-            notes.push(n);
-        }
+        Ok(())
+    }
 
+    /// What follows new data: accounts seen twice, recurring amounts and income.
+    async fn settle(&self, outcomes: &[Outcome], now: DateTime<Utc>, notes: &mut Vec<String>) -> sqlx::Result<()> {
         if outcomes.iter().any(|o| o.wrote) {
             // Taken in turn with other runs' writes; held on a connection of its own so it is
             // released even if this is cut off.
@@ -649,68 +803,7 @@ impl Runner {
             drop(conn);
             lock.commit().await?;
         }
-
-        let attempted = outcomes.iter().filter(|o| o.attempted).count();
-        let succeeded = outcomes.iter().filter(|o| o.succeeded).count();
-        let held_back = outcomes.iter().any(|o| o.held_back);
-        let status = if attempted == 0 {
-            "skipped"
-        } else if succeeded == attempted && !held_back {
-            "ok"
-        } else if succeeded > 0 {
-            "partial"
-        } else {
-            "error"
-        };
-        let accounts_seen: i64 = outcomes.iter().map(|o| o.accounts_seen).sum();
-        let mut added: i64 = outcomes.iter().map(|o| o.source.txns_added).sum();
-        if added > 0 {
-            // One that came from both sources, or that the account already had from the other one, is new once or not at all.
-            let counted: i64 = sqlx::query_scalar(
-                "SELECT count(*) FROM transactions t JOIN accounts a ON a.id = t.account_id
-                 LEFT JOIN transactions o ON t.merged_from IS NOT NULL AND o.account_id = t.merged_from AND t.source_txn_id = 'merged:' || o.id
-                 WHERE a.duplicate_of IS NULL AND coalesce(o.created_at, t.created_at) = $1",
-            )
-            .bind(now)
-            .fetch_one(&self.db)
-            .await?;
-            // A pending one that settled was already there.
-            let settled: i64 = sqlx::query_scalar(
-                "SELECT count(*) FROM archived_transactions x JOIN accounts a ON a.id = x.account_id
-                 WHERE x.reason = 'replaced_by_posted' AND x.replaced_by_source_txn_id IS NOT NULL AND x.archived_at >= $1 AND a.duplicate_of IS NULL",
-            )
-            .bind(now)
-            .fetch_one(&self.db)
-            .await?;
-            added = added.min((counted - settled).max(0));
-        }
-        let updated: i64 = outcomes.iter().map(|o| o.updated).sum();
-        let note = if notes.is_empty() { None } else { Some(crate::util::sentences(&notes)) };
-        sqlx::query(
-            "UPDATE sync_runs SET finished_at = now(), status = $2, accounts_seen = $3, txns_added = $4, txns_updated = $5,
-               errors_list = $6, provider_messages = $7, note = $8 WHERE id = $1",
-        )
-        .bind(run_id)
-        .bind(status)
-        .bind(accounts_seen as i32)
-        .bind(added as i32)
-        .bind(updated as i32)
-        .bind(json!(errors))
-        .bind(json!(messages))
-        .bind(&note)
-        .execute(&self.db)
-        .await?;
-        Ok(RunResult {
-            run_id,
-            status: status.into(),
-            accounts_seen,
-            txns_added: added,
-            txns_updated: updated,
-            errors,
-            messages,
-            note,
-            sources: outcomes.into_iter().map(|o| o.source).collect(),
-        })
+        Ok(())
     }
 
     /// One connection's part of a run. Never fails as a whole: what went wrong is in the outcome,
@@ -787,6 +880,7 @@ impl Runner {
                 .bind(if rate_limited { Some(now + Duration::hours(limits.backoff_hours)) } else { None })
                 .execute(&self.db)
                 .await?;
+            o.current = true;
             if rate_limited {
                 o.succeeded = true;
                 return Ok(());
@@ -840,24 +934,36 @@ impl Runner {
     /// Notes a failed connection on its own row (its messages, and a pause if it was rate-limited).
     async fn record_failure(&self, c: &Conn, now: DateTime<Utc>, f: Failure, o: &mut Outcome) {
         o.succeeded = false;
+        o.again = !o.wrote && matches!(&f, Failure::Provider(e) if e.passing());
         // Removed while this run was going: its accounts and history are kept, and there is nothing to report.
         let exists: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM connections WHERE id = $1)").bind(c.id).fetch_one(&self.db).await.unwrap_or(true);
         if !exists {
             o.attempted = false;
+            o.again = false;
             o.source.status = "removed";
             o.notes.push(format!("{} was removed during the sync", o.source.name));
+            return;
+        }
+        // Everything up to today is in and only older history is missing, which the next sync carries on with.
+        if o.current && matches!(&f, Failure::Provider(e) if e.passing()) {
+            o.succeeded = true;
+            o.notes.push(HISTORY_CONTINUES.into());
             return;
         }
         o.source.status = "error";
         // Each error says which source it came from.
         let inst = c.label.trim_end_matches("(Plaid)").trim();
         let named = |m: &str| {
+            if let Some(rest) = m.strip_prefix("Plaid ").filter(|_| c.provider == "plaid" && !m.contains(inst)) {
+                // "Plaid (Chase) didn't answer"
+                return format!("{} {rest}", o.source.name);
+            }
             if m.contains(&o.source.name) || (c.provider == "plaid" && !inst.is_empty() && m.contains(inst)) { m.to_string() } else { format!("{}: {m}", o.source.name) }
         };
         let saved = match &f {
             Failure::Provider(e) => {
                 o.errors.push(named(&e.message));
-                let backoff = if e.kind == crate::providers::ErrorKind::RateLimit { Some(now + Duration::hours(o.limits.backoff_hours)) } else { c.backoff_until };
+                let backoff = if e.kind == ErrorKind::RateLimit { Some(now + Duration::hours(o.limits.backoff_hours)) } else { c.backoff_until };
                 sqlx::query("UPDATE connections SET last_sync_at = $2, last_messages = $3, backoff_until = $4 WHERE id = $1")
                     .bind(c.id)
                     .bind(now)
@@ -870,7 +976,14 @@ impl Runner {
                 let msg = other.to_string();
                 tracing::warn!("Sync of connection {} failed: {msg}", c.id);
                 o.errors.push(named(&msg));
-                sqlx::query("UPDATE connections SET last_sync_at = $2 WHERE id = $1").bind(c.id).bind(now).execute(&self.db).await
+                // Kept on the connection too: without it a sync that never got to ask would look fine.
+                let text = if matches!(other, Failure::Other(_)) { msg } else { "Something went wrong while saving it".into() };
+                sqlx::query("UPDATE connections SET last_sync_at = $2, last_messages = $3 WHERE id = $1")
+                    .bind(c.id)
+                    .bind(now)
+                    .bind(json!([Message::simple("error.internal", text)]))
+                    .execute(&self.db)
+                    .await
             }
         };
         if let Err(e) = saved {

@@ -1,6 +1,7 @@
 //! The list on Settings → Connections: one row per bank, whichever services bring it in, with what it needs from you.
 
 use chrono::{DateTime, Duration, NaiveDate, Utc};
+use chrono_tz::Tz;
 use regex::Regex;
 use serde_json::Value;
 use std::sync::LazyLock;
@@ -35,6 +36,9 @@ pub struct Note {
 impl Note {
     fn error(&self) -> bool {
         self.code.starts_with("error")
+    }
+    pub fn no_answer(&self) -> bool {
+        ["error.network", "error.invalid_response"].contains(&self.code.as_str())
     }
     fn wants_permission(&self) -> bool {
         self.code == "plaid.no_investments" && (self.text.contains("ADDITIONAL_CONSENT_REQUIRED") || self.text.contains("needs your permission"))
@@ -308,7 +312,10 @@ fn bank(g: Group, links: &[Link], today: NaiveDate, now: DateTime<Utc>, tz: chro
         notes.push("Plaid needs your permission to share investments: holdings, what you paid and activity".into());
         ("Needs permission", "warn", Some(Need::Plaid(l.id, "Allow investments")))
     } else if failing {
-        ("Last sync failed", "warn", None)
+        // Nothing for you to do, so it doesn't read like a job.
+        if live.iter().filter(|l| l.messages.iter().any(Note::error)).all(|l| l.no_answer()) {
+            (if live.iter().any(|l| l.given_up_on(now)) { "Not answering" } else { "Will retry" }, "warn", None)
+        } else { ("Last sync failed", "warn", None) }
     } else if accounts.is_empty() {
         notes.push("No accounts were shared from this bank".into());
         match live.iter().find(|l| l.plaid) {
@@ -436,25 +443,173 @@ pub fn sign_in_again(links: &[Link]) -> Vec<String> {
     out
 }
 
-/// What needs you, for the sidebar and Overview: a bank that has to be signed in to, or a link that stopped working.
-pub fn attention(links: &[Link], now: DateTime<Utc>) -> Vec<String> {
-    let mut out: Vec<String> = vec![];
-    for l in links {
-        if l.refused() {
-            out.push(if l.plaid { format!("{} needs you to sign in again", l.name) } else { "SimpleFIN needs a new setup token".into() });
-        } else if now - l.last_success.unwrap_or(l.created_at) > Duration::days(2) {
-            out.push(format!("{} hasn't synced for {}", l.name, pluralize((now - l.last_success.unwrap_or(l.created_at)).num_days(), "day")));
-        } else if l.paused_until.is_some_and(|t| t > now) {
-            out.push(format!("{} asked for a break, so syncing is paused", l.name));
-        } else if l.messages.iter().any(Note::error) {
-            out.push(format!("{} didn't sync last time", l.name));
-        }
-        for i in l.signed_out() {
-            out.push(format!("{i} needs you to sign in again on SimpleFIN"));
+/// A daily sync missed is a day plus a few hours without one.
+const BEHIND_HOURS: i64 = 30;
+
+/// No answer for this long is more than a bad night: time to look into it yourself.
+const PATIENCE_DAYS: i64 = 3;
+
+/// Why a link isn't current.
+#[derive(Clone, Copy, PartialEq)]
+enum Late {
+    /// Only you can fix it.
+    Refused,
+    Payment,
+    /// It never got to ask: saved keys that can't be read, say.
+    Broken,
+    Paused,
+    /// Nothing came back. `retrying`: that's what the last try found, and not for so long that it's worth looking into.
+    Quiet { retrying: bool },
+}
+
+impl Link {
+    fn no_answer(&self) -> bool {
+        self.messages.iter().any(Note::no_answer)
+    }
+    /// It has gone without an answer for so long that waiting isn't the advice any more.
+    fn given_up_on(&self, now: DateTime<Utc>) -> bool {
+        self.no_answer() && now - self.last_success.unwrap_or(self.created_at) > Duration::days(PATIENCE_DAYS)
+    }
+    fn late(&self, now: DateTime<Utc>, tz: Tz) -> Option<Late> {
+        let has = |code: &str| self.messages.iter().any(|m| m.code == code);
+        let last = self.last_success.unwrap_or(self.created_at);
+        let day = |t: DateTime<Utc>| t.with_timezone(&tz).date_naive();
+        if self.refused() {
+            Some(Late::Refused)
+        } else if has("error.payment") {
+            Some(Late::Payment)
+        } else if has("error.internal") {
+            Some(Late::Broken)
+        } else if self.paused_until.is_some_and(|t| t > now) {
+            Some(Late::Paused)
+        // A try that failed after one that worked today leaves today's numbers: nothing to warn about yet.
+        } else if now - last > Duration::hours(BEHIND_HOURS) || (self.no_answer() && (self.last_success.is_none() || day(last) < day(now))) {
+            Some(Late::Quiet { retrying: self.no_answer() && !self.given_up_on(now) })
+        } else {
+            None
         }
     }
-    out.dedup();
-    out
+}
+
+/// An account and every link that brings it: two for one that comes through both services.
+#[derive(Clone, Debug)]
+pub struct Fed {
+    pub bank: String,
+    pub from: Vec<Uuid>,
+}
+
+/// What the sidebar, Overview and Accounts say about syncing.
+#[derive(Debug, PartialEq)]
+pub struct Freshness {
+    /// Everything that isn't behind was synced at least this recently. None when nothing has.
+    pub last: Option<DateTime<Utc>>,
+    /// What needs you first, then what's behind, by bank: a service's name means little to most people.
+    pub attention: Vec<String>,
+    /// What's behind is asked for again, and there's nothing for you to do yet.
+    pub retrying: bool,
+}
+
+pub fn freshness(links: &[Link], fed: &[Fed], now: DateTime<Utc>, tz: Tz) -> Freshness {
+    let late: Vec<(&Link, Late)> = links.iter().filter_map(|l| Some((l, l.late(now, tz)?))).collect();
+    let mut attention: Vec<String> = vec![];
+    for l in links {
+        match l.late(now, tz) {
+            Some(Late::Refused) if l.plaid => attention.push(format!("{} needs you to sign in again", l.name)),
+            Some(Late::Refused) => attention.push("SimpleFIN needs a new setup token".into()),
+            Some(Late::Payment) => attention.push(format!("{} needs a payment to keep syncing", l.name)),
+            Some(Late::Broken) => attention.push(format!("{} couldn't sync", l.name)),
+            _ => {}
+        }
+        attention.extend(l.signed_out().map(|i| format!("{i} needs you to sign in again on SimpleFIN")));
+    }
+    for (l, _) in late.iter().filter(|(_, w)| *w == Late::Paused) {
+        attention.push(format!("{} asked for a break, so syncing is paused", l.name));
+    }
+    // Banks that nothing current brings, by the day they're from.
+    let quiet = |id: &Uuid| late.iter().any(|(l, w)| l.id == *id && matches!(w, Late::Quiet { .. }));
+    let mut days: std::collections::BTreeMap<NaiveDate, Vec<&str>> = Default::default();
+    for f in fed.iter().filter(|f| f.from.iter().any(quiet) && f.from.iter().all(|id| late.iter().any(|(l, _)| l.id == *id))) {
+        let Some(last) = links.iter().filter(|l| f.from.contains(&l.id)).filter_map(|l| l.last_success).max() else { continue };
+        let banks = days.entry(last.with_timezone(&tz).date_naive()).or_default();
+        if !banks.iter().any(|b| same_institution(b, &f.bank)) {
+            banks.push(&f.bank);
+        }
+    }
+    let today = now.with_timezone(&tz).date_naive();
+    attention.extend(days.iter().map(|(day, banks)| {
+        let who = match banks.as_slice() {
+            [one] => one.to_string(),
+            [a, b] => format!("{a} and {b}"),
+            many => format!("{} banks", many.len()),
+        };
+        format!("{who} last updated {}", ui::within(ui::day_label(*day, today)))
+    }));
+    let unheard = late.iter().filter(|(l, w)| matches!(w, Late::Quiet { .. }) && l.last_success.is_none());
+    attention.extend(unheard.map(|(l, _)| format!("No data from {} yet", l.name)));
+    let mut seen = std::collections::HashSet::new();
+    attention.retain(|a| seen.insert(a.clone()));
+    Freshness {
+        last: links.iter().filter(|l| l.late(now, tz).is_none()).filter_map(|l| l.last_success).min(),
+        retrying: !attention.is_empty() && !late.is_empty() && late.iter().all(|(_, w)| *w == Late::Quiet { retrying: true }) && links.iter().all(|l| l.signed_out().next().is_none()),
+        attention,
+    }
+}
+
+/// "last_sync_label", "attention" and "retrying", for the pages that say how current things are.
+pub async fn sync_state(db: &mut sqlx::PgConnection, tz: Tz) -> sqlx::Result<Value> {
+    // The made-up accounts never sync, so they're never behind.
+    let links = if crate::demo::is_sample(&mut *db).await? { vec![] } else { links(&mut *db).await? };
+    let fed: Vec<(String, Vec<Uuid>)> = sqlx::query_as(
+        "SELECT a.institution, array_agg(DISTINCT x.connection_id) FROM accounts a JOIN accounts x ON x.id = a.id OR x.duplicate_of = a.id
+         WHERE a.duplicate_of IS NULL AND NOT a.hidden AND a.closed_on IS NULL AND x.connection_id IS NOT NULL GROUP BY a.id ORDER BY a.institution",
+    )
+    .fetch_all(&mut *db)
+    .await?;
+    let fed: Vec<Fed> = fed.into_iter().map(|(bank, from)| Fed { bank, from }).collect();
+    let f = freshness(&links, &fed, Utc::now(), tz);
+    let last = match f.last {
+        Some(t) => Some(t),
+        None => crate::models::last_sync_success(&mut *db).await?,
+    };
+    Ok(serde_json::json!({ "last_sync_label": ui::time_label(last, tz), "attention": f.attention, "retrying": f.retrying }))
+}
+
+/// Services that aren't answering, for the line above the list: since when, when they're asked again, and when to worry.
+pub fn unanswered(links: &[Link], now: DateTime<Utc>, tz: Tz) -> Option<String> {
+    let today = now.with_timezone(&tz).date_naive();
+    let quiet: Vec<&Link> = links.iter().filter(|l| l.no_answer() && !l.refused()).collect();
+    // By the day each last answered, the longest ago first; never at all before that.
+    let mut since: std::collections::BTreeMap<Option<NaiveDate>, Vec<String>> = Default::default();
+    for l in &quiet {
+        // Plaid as a whole isn't to blame when it answers for other banks.
+        let partly = l.plaid && links.iter().any(|o| o.plaid && !o.no_answer());
+        let who = if partly { format!("Plaid ({})", l.name) } else { l.service().to_string() };
+        let names = since.entry(l.last_success.map(|t| t.with_timezone(&tz).date_naive())).or_default();
+        if !names.contains(&who) {
+            names.push(who);
+        }
+    }
+    let mut said: Vec<String> = since
+        .iter()
+        .map(|(day, names)| {
+            let (who, has) = (names.join(" and "), if names.len() == 1 { "hasn't" } else { "haven't" });
+            match day {
+                None => format!("{who} {has} answered yet"),
+                Some(d) if *d >= today => format!("{who} didn't answer the last sync"),
+                Some(d) => format!("{who} {has} answered since {}", ui::within(ui::day_label(*d, today))),
+            }
+        })
+        .collect();
+    let mut stuck: Vec<&str> = quiet.iter().filter(|l| l.given_up_on(now)).map(|l| l.service()).collect();
+    stuck.sort();
+    stuck.dedup();
+    said.push(if stuck.is_empty() {
+        format!("Lumaurel tries again at least once a day, so there's nothing you need to do unless it lasts more than {PATIENCE_DAYS} days")
+    } else {
+        let sites: Vec<String> = stuck.iter().map(|s| format!("{s}'s")).collect();
+        format!("Lumaurel keeps trying every day, but this is longer than usual. Press Sync now, and if that doesn't help, check {} website for an outage", sites.join(" and "))
+    });
+    (!quiet.is_empty()).then(|| said.join(". "))
 }
 
 #[cfg(test)]
@@ -576,17 +731,105 @@ mod tests {
         assert!(banks(&[], vec![gone]).is_empty());
     }
 
+    fn fed(bank: &str, from: &[&Link]) -> Fed {
+        Fed { bank: bank.into(), from: from.iter().map(|l| l.id).collect() }
+    }
+    fn says(links: &[Link], fed: &[Fed]) -> (Vec<String>, bool) {
+        let f = freshness(links, fed, now(), chrono_tz::America::New_York);
+        (f.attention, f.retrying)
+    }
+    fn hours(l: &mut Link, n: i64) {
+        l.last_success = Some(now() - Duration::hours(n));
+    }
+
     #[test]
-    fn attention_is_only_for_what_you_can_fix() {
+    fn what_is_behind_is_said_by_bank_and_day() {
         let (mut sf, mut chase) = (link(1, false, "SimpleFIN"), link(2, true, "Chase"));
-        assert!(attention(&[sf.clone(), chase.clone()], now()).is_empty());
+        let four = [fed("Ally", &[&sf]), fed("Ally", &[&sf]), fed("Beacon", &[&sf]), fed("Citi", &[&sf]), fed("Chase", &[&chase, &sf])];
+        let all = |sf: &Link, chase: &Link| says(&[sf.clone(), chase.clone()], &four);
+        assert_eq!(all(&sf, &chase), (vec![], false));
+        // It didn't answer, but today's numbers are in.
+        sf.messages = vec![note("error.network", "", None)];
+        assert_eq!(all(&sf, &chase), (vec![], false));
+        // Chase comes through Plaid too, so it's current.
+        hours(&mut sf, 31);
+        assert_eq!(all(&sf, &chase), (vec!["3 banks last updated yesterday".into()], true));
+        assert_eq!(says(&[sf.clone(), chase.clone()], &four[..3]).0, ["Ally and Beacon last updated yesterday"]);
+        // Both down: one sentence when it's the same day, two when it isn't.
+        chase.messages = sf.messages.clone();
+        hours(&mut chase, 31);
+        assert_eq!(all(&sf, &chase).0, ["4 banks last updated yesterday"]);
+        hours(&mut sf, 24 * 8);
+        assert_eq!(all(&sf, &chase).0, ["3 banks last updated Nov 30", "Chase last updated yesterday"]);
+        // A night missed without an error on record (the app was off): behind, but no promise about it.
+        sf.messages = vec![];
+        hours(&mut chase, 3);
+        assert_eq!(all(&sf, &chase), (vec!["3 banks last updated Nov 30".into()], false));
+        hours(&mut sf, 29);
+        assert_eq!(all(&sf, &chase), (vec![], false));
+        // Everything it brings also comes another way.
+        hours(&mut sf, 24 * 8);
+        assert!(says(&[sf.clone(), chase.clone()], &four[4..]).0.is_empty());
+        sf.last_success = None;
+        assert_eq!(says(&[sf], &[]).0, ["No data from SimpleFIN yet"]);
+    }
+
+    #[test]
+    fn what_needs_you_comes_first_and_is_never_called_retrying() {
+        let (mut sf, mut chase) = (link(1, false, "SimpleFIN"), link(2, true, "Chase"));
+        let both = [fed("Ally", &[&sf]), fed("Chase", &[&chase])];
+        sf.messages = vec![note("error.network", "", None)];
+        hours(&mut sf, 31);
         chase.messages = vec![note("error.auth", "", None)];
-        let mut failed = sf.clone();
-        failed.messages = vec![note("error.network", "timed out", None)];
-        assert_eq!(attention(std::slice::from_ref(&failed), now()), ["SimpleFIN didn't sync last time"]);
-        failed.paused_until = Some(now() + Duration::hours(5));
-        assert_eq!(attention(&[failed], now()), ["SimpleFIN asked for a break, so syncing is paused"]);
-        sf.last_success = Some(now() - Duration::days(4));
-        assert_eq!(attention(&[sf, chase], now()), ["SimpleFIN hasn't synced for 4 days", "Chase needs you to sign in again"]);
+        assert_eq!(says(&[sf.clone(), chase.clone()], &both), (vec!["Chase needs you to sign in again".into(), "Ally last updated yesterday".into()], false));
+        for (code, said) in [("error.payment", "SimpleFIN needs a payment to keep syncing"), ("error.internal", "SimpleFIN couldn't sync"), ("error.auth", "SimpleFIN needs a new setup token")] {
+            // However recent the last success.
+            hours(&mut sf, 1);
+            sf.messages = vec![note(code, "", None)];
+            assert_eq!(says(std::slice::from_ref(&sf), &both), (vec![said.into()], false));
+        }
+        sf.messages = vec![note("error.rate_limit", "", None)];
+        sf.paused_until = Some(now() + Duration::hours(5));
+        assert_eq!(says(std::slice::from_ref(&sf), &both).0, ["SimpleFIN asked for a break, so syncing is paused"]);
+        sf.paused_until = None;
+        sf.messages = vec![note("con.auth", "", Some("Ally"))];
+        assert_eq!(says(&[sf], &both), (vec!["Ally needs you to sign in again on SimpleFIN".into()], false));
+    }
+
+    #[test]
+    fn synced_is_the_oldest_of_what_is_current() {
+        let last = |l: &[Link]| freshness(l, &[], now(), chrono_tz::America::New_York).last;
+        let (mut sf, mut chase) = (link(1, false, "SimpleFIN"), link(2, true, "Chase"));
+        assert_eq!(last(&[]), None);
+        hours(&mut chase, 1);
+        assert_eq!(last(&[sf.clone(), chase.clone()]), sf.last_success);
+        hours(&mut sf, 50);
+        assert_eq!(last(&[sf, chase.clone()]), chase.last_success);
+    }
+
+    #[test]
+    fn a_service_that_does_not_answer_says_since_when_and_when_to_worry() {
+        let tz = chrono_tz::America::New_York;
+        let line = |l: &[Link]| unanswered(l, now(), tz).unwrap_or_default();
+        let (mut sf, mut chase, finch) = (link(1, false, "SimpleFIN"), link(2, true, "Chase"), link(3, true, "Finch"));
+        assert_eq!(line(&[sf.clone(), chase.clone()]), "");
+        sf.messages = vec![note("error.network", "", None)];
+        assert!(line(std::slice::from_ref(&sf)).starts_with("SimpleFIN didn't answer the last sync. Lumaurel tries again at least once a day"));
+        hours(&mut sf, 48);
+        let said = line(&[sf.clone(), chase.clone()]);
+        assert!(said.starts_with("SimpleFIN hasn't answered since Sunday. ") && said.ends_with("nothing you need to do unless it lasts more than 3 days"), "{said}");
+        // Plaid answers for Finch, so only Chase is named.
+        chase.messages = sf.messages.clone();
+        hours(&mut chase, 48);
+        assert!(line(&[sf.clone(), chase.clone(), finch]).starts_with("SimpleFIN and Plaid (Chase) haven't answered since Sunday. "));
+        // Past three days it's no longer "nothing to do", on any page.
+        let fed = [fed("Ally", &[&sf])];
+        assert!(says(std::slice::from_ref(&sf), &fed).1);
+        hours(&mut sf, 73);
+        assert!(!says(std::slice::from_ref(&sf), &fed).1);
+        let said = line(&[sf.clone(), chase]);
+        assert!(said.starts_with("SimpleFIN hasn't answered since Saturday. Plaid hasn't answered since Sunday. ") && said.ends_with("Press Sync now, and if that doesn't help, check SimpleFIN's website for an outage"), "{said}");
+        sf.last_success = None;
+        assert!(line(&[sf]).starts_with("SimpleFIN hasn't answered yet. "));
     }
 }

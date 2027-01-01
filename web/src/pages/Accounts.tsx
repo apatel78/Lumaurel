@@ -334,7 +334,8 @@ function staleNote(a: { balance_date: string | null }): string {
   return old ? `No new data since ${txnDate(a.balance_date!)}` : "No balance yet"
 }
 
-function Row({ a, action, grip }: { a: AccountFull; action?: ReactNode; grip?: Handle }) {
+/** `mixed`: something else is behind, so the ones that are current say so. */
+function Row({ a, action, grip, mixed }: { a: AccountFull; action?: ReactNode; grip?: Handle; mixed?: boolean }) {
   const phone = usePhone()
   return (
     <li className="rec">
@@ -346,7 +347,7 @@ function Row({ a, action, grip }: { a: AccountFull; action?: ReactNode; grip?: H
         <div className="s">
           {a.institution || "—"} · {a.type_label}
           {a.apy && ` · ${a.apy.percent.toFixed(2)}% ${a.account_type === "loan" ? "interest" : "APY"}${a.apy.source === "estimated" ? " (est.)" : ""}`}
-          {a.closed_on ? ` · Closed ${within(shortDate(a.closed_on))}` : a.updated_on && (!a.stale || a.source === "Disconnected") && !(phone && shortDate(a.updated_on) === "Today") && ` · Updated ${within(shortDate(a.updated_on))}`}
+          {a.closed_on ? ` · Closed ${within(shortDate(a.closed_on))}` : a.updated_on && (!a.stale || a.source === "Disconnected") && !(phone && (!mixed || a.is_manual) && shortDate(a.updated_on) === "Today") && ` · Updated ${within(shortDate(a.updated_on))}`}
         </div>
       </a>
       <div className="num amt">{a.balance_cents == null ? "—" : money(a.balance_cents)}</div>
@@ -379,7 +380,7 @@ export function AccountsPage({ version, run }: PageProps) {
   const owed = total(["credit", "loans"])
   return (
     <>
-      <PageHead title="Accounts" sub={`Synced ${within(d.last_sync_label)}`}>
+      <PageHead title="Accounts" sub={d.attention?.[0] ?? `Synced ${within(d.last_sync_label)}`}>
         <a className="btn-outline wide-only" href="/settings/connections">
           Connections
         </a>
@@ -432,7 +433,7 @@ export function AccountsPage({ version, run }: PageProps) {
                 </FoldHead>
                 {!isShut(g.key) && (
                   <SortableList items={g.accounts} label={(a) => a.name} onOrder={(next) => reorder(g.key, next)}>
-                    {(a, grip) => <Row key={a.id} a={a} grip={grip} />}
+                    {(a, grip) => <Row key={a.id} a={a} grip={grip} mixed={!!d.attention?.length} />}
                   </SortableList>
                 )}
               </section>

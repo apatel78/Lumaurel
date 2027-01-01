@@ -177,6 +177,7 @@ pub async fn new_transactions(State(st): State<AppState>, Query(q): Query<NewQue
     let next_cursor = page.last().filter(|_| more).map(|(id, at)| cursor_for(*at, *id));
     let ids: Vec<Uuid> = page.iter().map(|p| p.0).collect();
     let found = TxnRow::by_ids(&mut conn, &ids).await?;
+    let links = banks::links(&mut conn).await?;
     let rows: Vec<NewTxn> =
         page.iter().filter_map(|(id, at)| found.iter().find(|t| t.id == *id).map(|t| NewTxn { txn: txn_json(t), first_seen_at: *at })).collect();
     Ok(Json(json!({
@@ -184,7 +185,8 @@ pub async fn new_transactions(State(st): State<AppState>, Query(q): Query<NewQue
         "rows": rows,
         "next_cursor": next_cursor,
         "last_sync_success": last_sync_success(&mut conn).await?,
-        "needs_attention": banks::sign_in_again(&banks::links(&mut conn).await?),
+        "needs_attention": banks::sign_in_again(&links),
+        "connections": links.iter().map(|l| json!({ "name": l.name, "service": l.service(), "last_success": l.last_success })).collect::<Vec<_>>(),
     }))
     .into_response())
 }

@@ -66,6 +66,7 @@
   .head-left:has(> .month-switch) { justify-content: space-between; }
   .head-left > .muted { display: none; }
   .head-left > .back-link { margin-left: -10px; }
+  .fresh { margin: -6px 0 -4px; color: var(--muted); font-size: 12px; }
   .head-right { flex: 0 0 auto; gap: 6px; flex-wrap: nowrap; justify-content: flex-end; }
   .head :is(.btn-accent, .btn-outline, .btn-ghost) { min-height: 36px; height: 36px; padding: 0 12px; white-space: nowrap; position: relative; }
   /* Drawn small, but as easy to hit as the rest. */
@@ -211,3 +212,5 @@
   .rec > .grow, .rec > .acct-link { flex-basis: 90px; }
   .card .seg button { padding: 0 9px; font-size: 12px; white-space: nowrap; }
 }
+/* A banner is the first thing on the page: off the edge of the screen. */
+@media (max-width: 640px) { .main > .demo-banner:first-child { margin-top: 12px; } }

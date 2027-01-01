@@ -140,6 +140,18 @@ describe("Sidebar", () => {
     draw(true, ["Sign in to Bank again"])
     expect(el.querySelector(".attention a")!.getAttribute("href")).toBe("/settings/connections")
   })
+  it("says what is behind instead of calling it synced", () => {
+    const draw = (attention: string[]) =>
+      render(<Sidebar page="" accounts={[{ id: "a", name: "A", institution: "Bank", group: "cash", group_label: "", type_label: "", balance_cents: 1, stale: false }]} attention={attention} uncategorized={0} lastSync="Today, 3:00 AM" syncing={false} onSync={() => {}} demo={false} onToggleDemo={() => {}} />)
+    const card = () => el.querySelector(".sync")!.textContent
+    draw([])
+    expect(card()).toContain("Synced today, 3:00 AM")
+    draw(["8 banks last updated Wednesday"])
+    expect(card()).toContain("8 banks last updated Wednesday")
+    expect(card()).not.toMatch(/synced/i)
+    draw(["A", "B", "C", "D"])
+    expect([...el.querySelectorAll(".attention a")].map((a) => a.textContent)).toEqual(["A", "B", "And 2 more"])
+  })
   const links = (base?: string) => {
     render(<Sidebar page="settings" accounts={[]} uncategorized={0} lastSync="today" syncing={false} onSync={() => {}} demo={false} onToggleDemo={() => {}} base={base} />)
     return [...el.querySelectorAll<HTMLAnchorElement>("a.nv")].map((a) => a.getAttribute("href"))

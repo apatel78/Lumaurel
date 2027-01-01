@@ -437,4 +437,5 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--primary); }
   .demo-note { margin: 8px 0 0; }
 }
 @media (display-mode: standalone) and (max-width: 640px) { .main { padding-top: 0; } .shell { padding-top: env(safe-area-inset-top); } }
-@media (max-width: 359px) { .page-head h1 { font-size: 17px; } .page-head { gap: 6px; } .page-head .btn { padding: 0 8px; font-size: 12px; } .page-head .row { gap: 6px; } }
+@media (max-width: 380px) { .page-head h1 { font-size: 19px; } .page-head, .page-head .row { gap: 6px; } .page-head .btn { padding: 0 9px; } }
+@media (max-width: 359px) { .page-head h1 { font-size: 17px; } .page-head { gap: 6px; } .page-head .btn { padding: 0 6px; font-size: 12px; } .page-head .row { gap: 6px; } }

@@ -1,4 +1,4 @@
-import { defineConfig } from "vite"
+import { defineConfig } from "vitest/config"
 import react from "@vitejs/plugin-react"
 
 // The Rust server serves the build from static/app at /app/.
@@ -6,6 +6,7 @@ import react from "@vitejs/plugin-react"
 export default defineConfig({
   plugins: [react()],
   base: "/app/",
+  test: { setupFiles: "src/test/setup.ts" },
   build: {
     outDir: "../static/app",
     emptyOutDir: true,

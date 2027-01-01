@@ -62,7 +62,8 @@ curl -H "$AUTH" "$APP/api/v1/agent/new?since=2026-12-31T00:00:00Z"
   "rows": [],
   "next_cursor": null,
   "last_sync_success": "2026-12-31T11:00:02.5Z",
-  "needs_attention": []
+  "needs_attention": [],
+  "connections": [{ "name": "SimpleFIN", "service": "SimpleFIN", "last_success": "2026-12-31T11:00:02.5Z" }]
 }
 ```
 
@@ -71,6 +72,8 @@ curl -H "$AUTH" "$APP/api/v1/agent/new?since=2026-12-31T00:00:00Z"
 - While `next_cursor` isn't null, ask again with the same `since` and that `cursor`.
 - Next time, use the first page's `as_of` **minus a day** as `since`, and skip the ids you've already seen. A sync's transactions
   carry the time it started, and appear a little later.
+- `last_sync_success` is when the last sync that brought anything started, even if one service failed in it. For how current each
+  service is, use `last_success` in `connections`: one entry for SimpleFIN and one for each Plaid bank.
 - `needs_attention` names the banks you have to sign in to again. Nothing new comes from them until you do.
 
 ## Other reads

@@ -35,7 +35,8 @@ pub fn sync_message(r: &RunResult) -> String {
             let mut parts = vec![format!("Synced {}", names(r, &["ok"])), found.trim_start_matches("Synced. ").to_string()];
             let failed = names(r, &["error"]);
             if !failed.is_empty() {
-                parts.push(format!("{failed} didn't sync: {}", r.errors.join("; ")));
+                // Each says who it's about.
+                parts.push(r.errors.join("; "));
             }
             let held = names(r, &["out_of_requests", "slowed_down"]);
             if !held.is_empty() {
@@ -46,9 +47,8 @@ pub fn sync_message(r: &RunResult) -> String {
         }
         "skipped" => r.note.clone().unwrap_or_else(|| "Nothing to sync".into()),
         _ => {
-            let failed = names(r, &["error"]);
             let why = if r.errors.is_empty() { "Sync failed".to_string() } else { r.errors.join("; ") };
-            sentences(&[if failed.is_empty() { why } else { format!("{failed} didn't sync: {why}") }, note])
+            sentences(&[why, note])
         }
     }
 }

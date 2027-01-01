@@ -36,9 +36,13 @@ struct Knobs {
     fetches: AtomicUsize,
     /// Answer every request with this HTTP status (0: the network fails).
     fail: Mutex<Option<u16>>,
+    /// Stop failing after this many more fetches (0: keep failing).
+    fail_for: AtomicUsize,
     /// From this fetch on (1-based; 0 = never), wait until `release` is set.
     hang_from: AtomicUsize,
     release: AtomicBool,
+    /// From this fetch on (1-based; 0 = never), the network fails.
+    fail_from: AtomicUsize,
     /// A request is waiting on `hang_from` right now.
     hanging: AtomicBool,
     /// Don't answer until the other source has been asked something (proves they run side by side).
@@ -73,8 +77,18 @@ impl Knobs {
                 }
             }
         }
-        match *self.fail.lock().unwrap() {
-            Some(s) => Err(s),
+        let fail_from = self.fail_from.load(Ordering::SeqCst);
+        if counts && fail_from > 0 && n >= fail_from {
+            return Err(0);
+        }
+        let mut fail = self.fail.lock().unwrap();
+        match *fail {
+            Some(s) => {
+                if counts && self.fail_for.load(Ordering::SeqCst) > 0 && self.fail_for.fetch_sub(1, Ordering::SeqCst) == 1 {
+                    *fail = None;
+                }
+                Err(s)
+            }
             None => Ok(()),
         }
     }
@@ -497,7 +511,7 @@ async fn a_rate_limited_or_failing_simplefin_leaves_plaid_alone(db: PgPool) {
     a.banks.sf.fail(Some(0));
     let r = a.runner().run(Trigger::Cron).await.unwrap();
     assert_eq!(r.status, "partial");
-    assert_eq!(r.errors, vec!["Could not reach SimpleFIN: timed out".to_string()]);
+    assert_eq!(r.errors, vec!["SimpleFIN didn't answer".to_string()]);
     assert!(!a.conn_row(chase).await.1.to_string().contains("error."));
     // A Plaid-only run leaves SimpleFIN's message as it was.
     let before = a.conn_row(sf).await;
@@ -858,7 +872,7 @@ async fn sync_now_says_no_new_transactions_and_names_what_failed(db: PgPool) {
     assert_eq!(r.json()["status"], "partial", "{}", r.body);
     let msg = r.json()["message"].as_str().unwrap().to_string();
     assert!(msg.starts_with("Synced Plaid (Chase). ") && msg.contains("new transactions"), "{msg}");
-    assert!(msg.contains("SimpleFIN didn't sync: Could not reach SimpleFIN: timed out"), "{msg}");
+    assert!(msg.contains("SimpleFIN didn't answer"), "{msg}");
     // Later, with nothing new anywhere.
     a.banks.sf.fail(None);
     a.runner().run(Trigger::Cron).await.unwrap();
@@ -1146,4 +1160,241 @@ async fn the_daily_sync_at_home_runs_once_a_day(db: PgPool) {
     assert!(due(&db).await.unwrap());
     lumaurel::demo::mark_sample(&db).await.unwrap();
     assert!(!due(&db).await.unwrap(), "the made-up accounts have no bank to ask");
+}
+
+// ---- A source that doesn't answer the nightly sync (issue 11) --------------------
+
+async fn event(a: &App, e: Value) -> Value {
+    let e = lambda_runtime::LambdaEvent::new(e, lambda_runtime::Context::default());
+    lumaurel::lambda::handle(a.state.clone(), a.router.clone(), e).await.unwrap()
+}
+
+/// Both sources connected and synced `hours` ago.
+async fn synced_before(a: &App, hours: i64) -> (Uuid, Uuid) {
+    let (sf, chase) = (a.simplefin().await, a.plaid("Chase").await);
+    a.runner().run(Trigger::Cron).await.unwrap();
+    let then = chrono::Utc::now() - Days::hours(hours);
+    for q in [
+        "UPDATE connections SET created_at = created_at - interval '9 days', last_success_at = $1, last_sync_at = $1",
+        "UPDATE provider_requests SET requested_at = $1 - interval '2 hours'",
+        "UPDATE sync_runs SET started_at = $1",
+    ] {
+        sqlx::query(q).bind(then).execute(&a.state.db).await.unwrap();
+    }
+    (sf, chase)
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_source_that_stalls_is_asked_again_the_same_night(db: PgPool) {
+    let a = app(db).await;
+    let (sf, _) = synced_before(&a, 24).await;
+    let (s0, p0) = (a.banks.sf.fetches(), a.banks.plaid.fetches());
+    a.banks.sf.fail(Some(0));
+    a.banks.sf.fail_for.store(1, Ordering::SeqCst);
+    let r = event(&a, json!({ "task": "sync" })).await;
+    assert_eq!((r["status"].as_str().unwrap(), &r["errors"]), ("ok", &json!([])), "{r}");
+    assert_eq!((a.banks.sf.fetches() - s0, a.banks.plaid.fetches() - p0), (2, 1), "only SimpleFIN is asked again");
+    assert_eq!(r["sources"][0]["requests"], 2);
+    let (ok, messages, _) = a.conn_row(sf).await;
+    assert!(ok.unwrap() > chrono::Utc::now() - Days::minutes(1) && !messages.to_string().contains("error."), "{messages}");
+    // Both tries count toward the day's limit, and the one that failed says why.
+    let tried: Vec<(Option<i32>, Option<String>, bool)> =
+        sqlx::query_as("SELECT status, error, took_ms IS NOT NULL FROM provider_requests WHERE connection_id = $1 AND requested_at > now() - interval '1 hour' ORDER BY id").bind(sf).fetch_all(&a.state.db).await.unwrap();
+    assert_eq!(tried, [(None, Some("SimpleFIN didn't answer".into()), true), (Some(200), None, true)]);
+    assert_eq!(a.claims().await, 0);
+    assert_eq!(event(&a, json!({ "task": "sync", "only": "behind" })).await["status"], "skipped", "nothing left to catch up on");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_source_down_all_night_is_caught_up_on_later_by_itself(db: PgPool) {
+    let a = app(db).await;
+    let (sf, chase) = synced_before(&a, 24).await;
+    let (s0, p0) = (a.banks.sf.fetches(), a.banks.plaid.fetches());
+    a.banks.sf.fail(Some(0));
+    let r = event(&a, json!({ "task": "sync" })).await;
+    assert_eq!((r["status"].as_str().unwrap(), r["errors"].as_array().unwrap().len()), ("partial", 1), "said once: {r}");
+    assert_eq!((a.banks.sf.fetches() - s0, a.banks.plaid.fetches() - p0), (3, 1));
+    a.runner().run(Trigger::Manual).await.unwrap();
+    assert_eq!(a.banks.sf.fetches() - s0, 4, "Sync now doesn't wait and retry");
+
+    a.banks.sf.fail(None);
+    let p1 = a.banks.plaid.fetches();
+    let r = event(&a, json!({ "task": "sync", "only": "behind" })).await;
+    assert_eq!((r["status"].as_str().unwrap(), r["sources"].as_array().unwrap().len()), ("ok", 1), "{r}");
+    assert_eq!(a.banks.plaid.fetches(), p1);
+    assert!(a.conn_row(sf).await.0 > a.conn_row(chase).await.0);
+    assert_eq!(a.scalar::<i64>("SELECT count(*) FROM sync_runs WHERE trigger = 'catch_up'").await, 1);
+    assert_eq!(event(&a, json!({ "task": "sync", "only": "behind" })).await["status"], "skipped");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_refusal_or_slow_down_is_never_asked_again(db: PgPool) {
+    let a = app(db).await;
+    synced_before(&a, 24).await;
+    for (status, tries) in [(429, 1), (403, 1), (402, 1), (503, 3)] {
+        sqlx::query("UPDATE connections SET backoff_until = NULL").execute(&a.state.db).await.unwrap();
+        a.banks.sf.fail(Some(status));
+        let before = a.banks.sf.fetches();
+        event(&a, json!({ "task": "sync" })).await;
+        assert_eq!(a.banks.sf.fetches() - before, tries, "{status}");
+        let late = lumaurel::sync::daily::behind(&a.state.db, 0).await.unwrap();
+        assert_eq!(late.len(), (status == 503) as usize, "the catch-up leaves {status} alone unless it may pass");
+    }
+    // Alone and down, Lambda isn't told to run it all again on top of the retries.
+    sqlx::query("DELETE FROM connections WHERE provider = 'plaid'").execute(&a.state.db).await.unwrap();
+    assert_eq!(event(&a, json!({ "task": "sync" })).await["status"], "error");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn sync_now_during_the_wait_is_not_repeated(db: PgPool) {
+    let a = app(db).await;
+    let (sf, _) = synced_before(&a, 24).await;
+    a.banks.sf.fail(Some(0));
+    a.banks.sf.fail_for.store(1, Ordering::SeqCst);
+    let mut cfg = plaid_config();
+    cfg.sync_retry_wait = Duration::from_secs(2);
+    let night = Runner::new(a.state.db.clone(), Arc::new(cfg), a.banks.clone());
+    let s0 = a.banks.sf.fetches();
+    let night = tokio::spawn(async move { night.run(Trigger::Cron).await.unwrap() });
+    until("the first try to fail", async || a.conn_row(sf).await.1.to_string().contains("error.network") && a.claims().await == 0).await;
+    let r = a.runner().run_only(Trigger::Manual, Some(&[sf])).await.unwrap();
+    assert_eq!(r.status, "ok", "{r:?}");
+    let r = night.await.unwrap();
+    assert_eq!((r.status.as_str(), source(&r, sf).status, r.errors.len()), ("ok", "ok", 0), "{r:?}");
+    assert_eq!(a.banks.sf.fetches() - s0, 2, "the night's try and Sync now");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn at_home_only_what_is_behind_is_asked_again_every_few_hours(db: PgPool) {
+    use lumaurel::sync::daily::{behind, due};
+    let a = app(db.clone()).await;
+    let (sf, _) = synced_before(&a, 23).await;
+    assert!(behind(&db, 6).await.unwrap().is_empty() && !due(&db).await.unwrap(), "a normal day: no extra syncs before the next daily one");
+    sqlx::query("UPDATE connections SET last_success_at = now() - interval '47 hours' WHERE id = $1").bind(sf).execute(&db).await.unwrap();
+    assert_eq!(behind(&db, 6).await.unwrap(), [sf], "the last daily sync missed it");
+    sqlx::query("UPDATE connections SET last_sync_at = now() - interval '5 hours'").execute(&db).await.unwrap();
+    assert!(behind(&db, 6).await.unwrap().is_empty(), "tried lately");
+    a.runner().run_only(Trigger::CatchUp, Some(&[sf])).await.unwrap();
+    assert!(!due(&db).await.unwrap());
+    sqlx::query("UPDATE sync_runs SET started_at = started_at - interval '2 hours' WHERE trigger = 'cron'").execute(&db).await.unwrap();
+    assert!(due(&db).await.unwrap(), "catching up doesn't push the next daily sync back");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn the_app_names_the_service_that_is_behind_until_it_has_synced(db: PgPool) {
+    let a = app(db).await;
+    synced_before(&a, 24).await;
+    let get = async |uri: &str| a.send(Request::builder().uri(uri).header(header::COOKIE, a.cookie.clone().unwrap()).body(Body::empty()).unwrap()).await.json();
+    let now = get("/api/v1/sidebar").await;
+    assert_eq!((&now["attention"], &now["retrying"]), (&json!([]), &json!(false)), "{now}");
+
+    a.banks.sf.fail(Some(0));
+    event(&a, json!({ "task": "sync" })).await;
+    for page in ["/api/v1/sidebar", "/api/v1/accounts"] {
+        let d = get(page).await;
+        let said = d["attention"][0].as_str().unwrap();
+        assert!(d["retrying"] == true && said.ends_with(" banks last updated yesterday") && !said.contains("SimpleFIN"), "{page}: {d}");
+    }
+    // An account's own page goes by its own service.
+    let id: Uuid = a.scalar("SELECT id FROM accounts WHERE connection_id = (SELECT id FROM connections WHERE provider = 'simplefin') LIMIT 1").await;
+    assert!(get(&format!("/api/v1/accounts/{id}")).await["last_sync_label"].as_str().unwrap().starts_with("Yesterday"));
+    let page = a.send(Request::builder().uri("/settings/connections").header(header::COOKIE, a.cookie.clone().unwrap()).body(Body::empty()).unwrap()).await.body;
+    assert!(page.contains("there&#39;s nothing you need to do") || page.contains("there&#x27;s nothing you need to do"), "{page}");
+    assert!(page.contains("Will retry") && !page.contains("Last sync failed"));
+
+    a.banks.sf.fail(None);
+    event(&a, json!({ "task": "sync", "only": "behind" })).await;
+    let d = get("/api/v1/sidebar").await;
+    assert_eq!(d["attention"], json!([]), "{d}");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn many_slow_banks_still_end_before_the_time_limit(db: PgPool) {
+    let a = app(db).await;
+    let sf = a.simplefin().await;
+    let chase = a.plaid("Chase").await;
+    a.banks.sf.fail(Some(0));
+    a.banks.plaid.fail(Some(0));
+    let mut night = a.runner();
+    // The retry itself never comes back: it's stopped, and what was known before stands.
+    let banks = a.banks.clone();
+    let cfg = { let mut c = plaid_config(); c.sync_retry_wait = Duration::from_millis(300); c };
+    night.cfg = Arc::new(cfg);
+    (night.run_limit, night.try_needs) = (Duration::from_secs(3), Duration::from_secs(1));
+    let run = tokio::spawn(async move { let t = std::time::Instant::now(); (night.run(Trigger::Cron).await.unwrap(), t.elapsed()) });
+    until("both first tries", async || banks.sf.fetches() == 1 && banks.plaid.fetches() == 1).await;
+    a.banks.plaid.fail(None);
+    a.banks.sf.hang_from.store(2, Ordering::SeqCst);
+    until("SimpleFIN to hang", async || a.banks.sf.hanging.load(Ordering::SeqCst)).await;
+    until("Chase to be in", async || a.conn_row(chase).await.0.is_some()).await;
+    let (r, took) = run.await.unwrap();
+    assert!(took < Duration::from_secs(6), "{took:?}");
+    assert_eq!((source(&r, sf).status, source(&r, chase).status, r.status.as_str()), ("error", "ok", "partial"), "{r:?}");
+    assert_eq!(a.claims().await, 0);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn history_that_stalls_after_todays_data_is_not_a_failure(db: PgPool) {
+    let a = app(db).await;
+    let sf = a.simplefin().await;
+    a.banks.sf.fail_from.store(2, Ordering::SeqCst);
+    let r = a.runner().run(Trigger::Cron).await.unwrap();
+    assert_eq!((r.status.as_str(), r.errors.len(), a.banks.sf.fetches()), ("ok", 0, 2), "{r:?}");
+    assert!(r.note.as_deref().unwrap().contains("History download continues"), "{r:?}");
+    assert!(!a.conn_row(sf).await.1.to_string().contains("error."));
+    a.banks.sf.fail_from.store(0, Ordering::SeqCst);
+    a.runner().run(Trigger::Cron).await.unwrap();
+    assert_eq!(a.backfill(sf).await["status"], "done", "the next sync carries on");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_sync_that_could_not_even_ask_says_so(db: PgPool) {
+    let a = app(db).await;
+    let (sf, _) = synced_before(&a, 1).await;
+    sqlx::query("UPDATE connections SET secret_encrypted = 'v1.nonsense' WHERE id = $1").bind(sf).execute(&a.state.db).await.unwrap();
+    a.runner().run(Trigger::Cron).await.unwrap();
+    assert_eq!(a.conn_row(sf).await.1[0]["code"], "error.internal");
+    let links = lumaurel::web::settings::banks::links(&mut a.state.db.acquire().await.unwrap()).await.unwrap();
+    let f = lumaurel::web::settings::banks::freshness(&links, &[], chrono::Utc::now(), a.state.cfg.tz);
+    assert_eq!((f.attention, f.retrying), (vec!["SimpleFIN couldn't sync".to_string()], false));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_retry_without_requests_left_keeps_the_reason(db: PgPool) {
+    let a = app(db).await;
+    let (sf, _) = synced_before(&a, 30).await;
+    sqlx::query("DELETE FROM connections WHERE provider = 'plaid'").execute(&a.state.db).await.unwrap();
+    sqlx::query("INSERT INTO provider_requests (connection_id, endpoint, requested_at) SELECT $1, 'accounts', now() - interval '3 hours' FROM generate_series(1, 15)").bind(sf).execute(&a.state.db).await.unwrap();
+    a.banks.sf.fail(Some(0));
+    let r = a.runner().run(Trigger::Cron).await.unwrap();
+    assert_eq!((r.status.as_str(), r.errors), ("error", vec!["SimpleFIN didn't answer".to_string()]));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn at_home_a_bad_day_neither_fills_the_list_nor_uses_up_requests(db: PgPool) {
+    let a = app(db.clone()).await;
+    let (sf, _) = synced_before(&a, 23).await;
+    sqlx::query("UPDATE connections SET last_success_at = now() - interval '47 hours', last_sync_at = now() - interval '23 hours' WHERE id = $1").bind(sf).execute(&db).await.unwrap();
+    a.banks.sf.fail(Some(0));
+    let f0 = a.banks.sf.fetches();
+    for _ in 0..3 {
+        lumaurel::sync::daily::look(&a.state).await.unwrap();
+    }
+    assert_eq!(a.banks.sf.fetches() - f0, 1, "one try, then a wait of hours");
+    // Out of requests: one line in Recent syncs, not one every ten minutes.
+    sqlx::query("DELETE FROM sync_runs WHERE trigger = 'catch_up'").execute(&db).await.unwrap();
+    sqlx::query("UPDATE connections SET last_sync_at = now() - interval '7 hours'").execute(&db).await.unwrap();
+    sqlx::query("INSERT INTO provider_requests (connection_id, endpoint, requested_at) SELECT $1, 'accounts', now() - interval '3 hours' FROM generate_series(1, 16)").bind(sf).execute(&db).await.unwrap();
+    for _ in 0..3 {
+        lumaurel::sync::daily::look(&a.state).await.unwrap();
+    }
+    assert_eq!(a.scalar::<i64>("SELECT count(*) FROM sync_runs WHERE trigger = 'catch_up'").await, 1);
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn a_sync_already_going_when_the_daily_one_starts_is_not_behind(db: PgPool) {
+    let a = app(db.clone()).await;
+    synced_before(&a, 3).await;
+    sqlx::query("INSERT INTO sync_runs (trigger, status, started_at) SELECT 'cron', 'skipped', max(last_success_at) + interval '2 minutes' FROM connections").execute(&db).await.unwrap();
+    assert!(lumaurel::sync::daily::behind(&db, 0).await.unwrap().is_empty());
 }

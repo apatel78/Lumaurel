@@ -6,6 +6,8 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest"
 // The width is read as the module loads, so it's set first.
 window.matchMedia = ((q: string) => ({ matches: q.includes("640"), addEventListener: () => {}, removeEventListener: () => {} })) as unknown as typeof window.matchMedia
 const { Transactions } = await import("../components/Transactions")
+const { AccountsPage } = await import("../pages/Accounts")
+const { Fresh } = await import("../components/Bits")
 
 let el: HTMLElement
 let root: Root
@@ -36,4 +38,32 @@ it("has filters and bulk changes on Transactions, not just on a computer", async
   expect(document.querySelector(".bulk-bar .bulk-acts")!.textContent).toMatch(/Set category.*Add to trip/)
   await click(/^Done$/)
   expect(document.querySelector(".bulk-bar")).toBeNull()
+})
+
+it("says on Overview that balances are current, and leaves it to the warning when they aren't", async () => {
+  const acct = { id: "a", name: "A", institution: "Bank", group: "cash" as const, group_label: "", type_label: "", balance_cents: 1, stale: false }
+  const draw = async (o: object) => {
+    await act(async () => root.render(<Fresh o={{ accounts: [acct], attention: [], last_sync_label: "Today, 3:11 AM", ...o }} />))
+    return el.textContent
+  }
+  expect(await draw({})).toBe("Balances updated today, 3:11 AM")
+  expect(await draw({ last_sync_label: "Yesterday, 3:11 AM" })).toBe("Balances updated yesterday, 3:11 AM")
+  expect(await draw({ attention: ["A last updated Wednesday"] })).toBe("")
+  expect(await draw({ last_sync_label: "Never" })).toBe("")
+  expect(await draw({ accounts: [{ ...acct, is_manual: true }] })).toBe("")
+})
+
+it("marks the accounts that are current only while another is behind", async () => {
+  const n = new Date()
+  const today = `${n.getFullYear()}-${String(n.getMonth() + 1).padStart(2, "0")}-${String(n.getDate()).padStart(2, "0")}`
+  const acct = (id: string, more = {}) => ({ id, name: id, source_name: id, group: "cash", account_type: "checking", type_label: "Checking", balance_cents: 100, stale: false, hidden: false, source: "Plaid", updated_on: today, ...more })
+  const draw = async (attention: string[], version: number) => {
+    const d = { groups: [{ key: "cash", label: "Cash", total_cents: 200, accounts: [acct("Linked"), acct("Cash jar", { is_manual: true })] }], hidden: [], closed: [], duplicates: [], types: [], last_sync_label: "Today, 3:11 AM", attention, today }
+    vi.stubGlobal("fetch", async () => new Response(JSON.stringify(d), { headers: { "content-type": "application/json" } }))
+    await act(async () => root.render(<AccountsPage {...({ version, run: () => {} } as unknown as Parameters<typeof AccountsPage>[0])} />))
+    await act(async () => new Promise((r) => setTimeout(r, 10)))
+    return [...el.querySelectorAll(".rec .s")].map((s) => s.textContent!.includes("Updated today"))
+  }
+  expect(await draw([], 1)).toEqual([false, false])
+  expect(await draw(["8 banks last updated Wednesday"], 2)).toEqual([true, false])
 })
