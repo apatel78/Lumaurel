@@ -42,6 +42,7 @@ lambda_runtime = "1.5.1"
 aws-config = { version = "1.15.0", default-features = false, features = ["behavior-version-latest", "rt-tokio", "default-https-client"] }
 aws-sdk-ssm = { version = "1.143.0", default-features = false, features = ["rt-tokio", "default-https-client"] }
 tower = { version = "0.5.3", features = ["util"] }
+rust_xlsxwriter = { version = "0.109.0", features = ["chrono"] }
 
 [dev-dependencies]
 http-body-util = "0.1.5"

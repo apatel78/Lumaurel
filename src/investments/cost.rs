@@ -137,8 +137,8 @@ fn from_typed(t: &Typed, p: &Position, copies: &[(Uuid, Vec<Entry>)]) -> Option<
 }
 
 /// Costs for the positions you typed one for (the last field says so), or that their own account's entries
-/// explain (or those of its copy through another source).
-pub async fn work_out(db: &mut PgConnection, positions: &[Position]) -> sqlx::Result<Vec<(Uuid, i64, Cost, bool)>> {
+/// explain (or those of its copy through another source). `until`: as of that day, for positions held then.
+pub async fn work_out(db: &mut PgConnection, positions: &[Position], until: Option<NaiveDate>) -> sqlx::Result<Vec<(Uuid, i64, Cost, bool)>> {
     if positions.is_empty() {
         return Ok(vec![]);
     }
@@ -146,10 +146,11 @@ pub async fn work_out(db: &mut PgConnection, positions: &[Position]) -> sqlx::Re
     let rows: Vec<(Uuid, Uuid, NaiveDate, Option<String>, Value)> = sqlx::query_as(
         "SELECT coalesce(a.duplicate_of, a.id), a.id, t.posted_date, t.payee_raw, t.raw
          FROM transactions t JOIN accounts a ON a.id = t.account_id
-         WHERE coalesce(a.duplicate_of, a.id) = ANY($1) AND t.raw ? 'investment_transaction_id' AND t.merged_from IS NULL AND NOT t.pending
+         WHERE coalesce(a.duplicate_of, a.id) = ANY($1) AND t.raw ? 'investment_transaction_id' AND t.merged_from IS NULL AND NOT t.pending AND ($2::date IS NULL OR t.posted_date <= $2)
          ORDER BY a.id, t.posted_date, t.id",
     )
     .bind(&ids)
+    .bind(until)
     .fetch_all(&mut *db)
     .await?;
     // Typed on the copy that counted at the time, which may be the other one now.

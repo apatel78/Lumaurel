@@ -64,6 +64,11 @@ fn read(text: &str) -> Option<Limits> {
     fine.then_some(l)
 }
 
+/// The limits this version came with, without asking for newer ones.
+pub fn built_in() -> &'static Limits {
+    &BUILT_IN
+}
+
 pub async fn limits(db: &mut PgConnection, http: &dyn Http, now: DateTime<Utc>) -> sqlx::Result<Limits> {
     let have = crate::published::latest(db, http, now, LATEST, KEPT, read).await?;
     Ok(have.filter(|l| l.as_of > BUILT_IN.as_of).unwrap_or_else(|| BUILT_IN.clone()))

@@ -116,6 +116,16 @@ pub async fn category_lines(db: &mut PgConnection, categories: &[i64], month: Na
     Ok(rows.into_iter().collect())
 }
 
+/// Each category's spending (None: uncategorized) in each month between two dates.
+pub async fn by_month(db: &mut PgConnection, from: NaiveDate, to: NaiveDate) -> sqlx::Result<Vec<(NaiveDate, Option<i64>, i64)>> {
+    sqlx::query_as(&format!("SELECT date_trunc('month', posted_date)::date, category_id, (-sum(amount_cents))::bigint FROM ({LINES}) l GROUP BY 1, 2")).bind(from).bind(to).fetch_all(db).await
+}
+
+/// Every transaction and category that counts as spending between two dates.
+pub async fn counted(db: &mut PgConnection, from: NaiveDate, to: NaiveDate) -> sqlx::Result<Vec<(uuid::Uuid, Option<i64>)>> {
+    sqlx::query_as(&format!("SELECT DISTINCT transaction_id, category_id FROM ({LINES}) l")).bind(from).bind(to).fetch_all(db).await
+}
+
 /// Total spending for each of the n months ending at end_month (oldest first).
 pub async fn monthly_totals(db: &mut PgConnection, end_month: NaiveDate, n: i32, filter: Filter<'_>) -> sqlx::Result<Vec<(NaiveDate, i64)>> {
     let start = add_months(end_month, -(n - 1));

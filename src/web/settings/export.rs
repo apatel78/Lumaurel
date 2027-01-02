@@ -1,190 +1,168 @@
-//! Settings → Export: CSV downloads of the ledger.
+//! Settings → Export Data: a spreadsheet of everything, one part of it as CSV, or a backup.
 
 use askama::Template;
 use axum::extract::{Path, Query, State};
-use axum::http::header;
-use axum::response::IntoResponse;
-use chrono::NaiveDate;
+use axum::http::{HeaderValue, header};
+use axum::response::{IntoResponse, Redirect, Response};
+use chrono::Datelike;
 use serde::Deserialize;
-use uuid::Uuid;
 
-use crate::web::core::*;
-use crate::categorize::payees;
-use crate::models::{self};
-use crate::providers::quantities;
+use crate::export::{self, Range};
+use crate::ledger::search::{Params, Search};
 use crate::state::AppState;
 use crate::util::parse_iso_date;
-use crate::money;
+use crate::web::core::*;
+
+/// What can be downloaded: the address, what it's called, and the file it comes in.
+const KINDS: [(&str, &str); 6] = [
+    ("spreadsheet", "Everything (Excel)"),
+    ("transactions", "Transactions (CSV)"),
+    ("balances", "Daily balances (CSV)"),
+    ("holdings", "Holdings (CSV)"),
+    ("daily_holdings", "Daily holdings (CSV)"),
+    ("recurring", "Recurring (CSV)"),
+];
+const DATES: [(&str, &str); 6] =
+    [("all", "All dates"), ("this_month", "This month"), ("last_month", "Last month"), ("this_year", "This year"), ("last_year", "Last year"), ("custom", "Custom")];
 
 #[derive(Template)]
 #[template(path = "export.html")]
 struct ExportPage {
     l: Layout,
     today: String,
+    kinds: [(&'static str, &'static str); 6],
+    dates: [(&'static str, &'static str); 6],
+    q: Asked,
+    problem: Option<&'static str>,
 }
 
-pub async fn export_page(ctx: Ctx) -> Res {
-    render(ExportPage { l: ctx.layout("Export Data"), today: ctx.today.to_string() })
+#[derive(Deserialize, Default, Clone)]
+pub struct Asked {
+    #[serde(default)]
+    include: String,
+    #[serde(default)]
+    dates: String,
+    #[serde(default)]
+    from: String,
+    #[serde(default)]
+    to: String,
+    /// Why the last try gave no file.
+    #[serde(default)]
+    problem: String,
+    /// Set by the page, and sent back in a cookie with the file so its button knows it's done.
+    #[serde(default)]
+    ticket: String,
 }
 
-#[derive(Deserialize)]
-pub struct RangeQuery {
-    from: Option<String>,
-    to: Option<String>,
+pub async fn export_page(ctx: Ctx, Query(q): Query<Asked>) -> Res {
+    let problem = match q.problem.as_str() {
+        "order" => Some("From must be before To"),
+        "dates" => Some("Check the dates"),
+        "none" => Some("Choose a date"),
+        "empty" => Some("There's nothing from those dates"),
+        _ => None,
+    };
+    render(ExportPage { l: ctx.layout("Export Data"), today: ctx.today.to_string(), kinds: KINDS, dates: DATES, q, problem })
 }
 
 /// GET /settings/export/backup: everything in one file.
 pub async fn download_backup(State(st): State<AppState>, ctx: Ctx) -> Res {
     let mut conn = st.db.acquire().await?;
     let body = crate::backup::make(&mut conn, chrono::Utc::now()).await?;
-    Ok((
+    Ok(file("application/octet-stream", &format!("lumaurel-backup-{}.gz", ctx.today), body))
+}
+
+fn file(kind: &str, name: &str, body: Vec<u8>) -> Response {
+    (
         [
-            (header::CONTENT_TYPE, "application/octet-stream".to_string()),
-            (header::CONTENT_DISPOSITION, format!("attachment; filename=\"lumaurel-backup-{}.gz\"", ctx.today)),
+            (header::CONTENT_TYPE, kind.to_string()),
+            (header::CONTENT_DISPOSITION, format!("attachment; filename=\"{name}\"")),
             (header::CACHE_CONTROL, "no-store".to_string()),
         ],
         body,
     )
-        .into_response())
+        .into_response()
 }
 
-fn dec(c: Option<i64>) -> String {
-    c.map(money::to_decimal).unwrap_or_default()
+/// The days asked for, or what's wrong with them. Dates on their own (no choice beside them) are custom ones.
+fn range(q: &Asked, ctx: &Ctx) -> Result<Range, &'static str> {
+    if let Some(r) = export::preset(&q.dates, ctx.today) {
+        return Ok(r);
+    }
+    // A link from Transactions has no choice in it, and what that page can't read it passes over.
+    let linked = q.dates.is_empty();
+    let day = |s: &str| if s.trim().is_empty() { Ok(None) } else { parse_iso_date(s.trim()).map(Some).ok_or("dates").or_else(|e| if linked { Ok(None) } else { Err(e) }) };
+    let r = Range { from: day(&q.from)?, to: day(&q.to)? };
+    if !linked && r.from.is_none() && r.to.is_none() {
+        return Err("none");
+    }
+    if r.from.zip(r.to).is_some_and(|(a, b)| a > b) { Err("order") } else { Ok(r) }
 }
 
-pub async fn export_download(State(st): State<AppState>, ctx: Ctx, Path(kind): Path<String>, Query(q): Query<RangeQuery>) -> Res {
-    let parse = |s: &Option<String>| -> Result<Option<NaiveDate>, ()> {
-        match s.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            None => Ok(None),
-            Some(v) => parse_iso_date(v).map(Some).ok_or(()),
-        }
+/// GET /settings/export/file?include=…, the page's form.
+pub async fn export_file(st: State<AppState>, ctx: Ctx, asked: Query<Asked>, filters: Query<Params>) -> Res {
+    let kind = if asked.include.is_empty() { "spreadsheet".to_string() } else { asked.include.clone() };
+    export_download(st, ctx, Path(kind), asked, filters).await
+}
+
+/// GET /settings/export/{kind}?dates=…&from=…&to=…; transactions take the Transactions page's filters too.
+pub async fn export_download(State(st): State<AppState>, ctx: Ctx, Path(kind): Path<String>, Query(q): Query<Asked>, Query(filters): Query<Params>) -> Res {
+    if !KINDS.iter().any(|(k, _)| *k == kind) {
+        return Err(AppError::NotFound);
+    }
+    // Back to the page as it was, saying why.
+    let refused = |why: &str| {
+        let mut p = url::form_urlencoded::Serializer::new(String::new());
+        p.append_pair("include", &kind).append_pair("dates", if q.dates.is_empty() { "custom" } else { &q.dates }).append_pair("from", &q.from).append_pair("to", &q.to).append_pair("problem", why);
+        Ok(Redirect::to(&format!("/settings/export?{}", p.finish())).into_response())
     };
-    let (Ok(from), Ok(to)) = (parse(&q.from), parse(&q.to)) else { return Ok(ctx.redirect_alert("/settings/export", "Dates are YYYY-MM-DD")) };
+    let today = ctx.today;
+    // Recurring is always as it is today.
+    let r = match if kind == "recurring" { Ok(Range::default()) } else { range(&q, &ctx) } {
+        Ok(r) => r,
+        Err(why) => return refused(why),
+    };
+    let days = match (r.from, r.to) {
+        // What was held on the last day; the first doesn't matter.
+        (_, to) if kind == "holdings" => to.unwrap_or(today).to_string(),
+        (Some(f), _) if matches!(q.dates.as_str(), "this_year" | "last_year") => f.year().to_string(),
+        (Some(f), _) if matches!(q.dates.as_str(), "this_month" | "last_month") => f.format("%Y-%m").to_string(),
+        (None, None) => today.to_string(),
+        (Some(f), None) => format!("from-{f}"),
+        (None, Some(t)) => format!("to-{t}"),
+        (Some(f), Some(t)) if f == t => f.to_string(),
+        (Some(f), Some(t)) => format!("{f}-to-{t}"),
+    };
     let mut conn = st.db.acquire().await?;
-    let mut w = csv::Writer::from_writer(vec![]);
-    let mut any = false;
-    match kind.as_str() {
-        // A split transaction is one row per piece.
-        "transactions" => {
-            type Row = (Uuid, NaiveDate, String, String, String, String, i64, Option<String>, String, Option<String>, bool, bool, String, Option<String>, String);
-            let rows: Vec<Row> = sqlx::query_as(
-                "SELECT t.id, t.posted_date, a.institution, coalesce(a.display_name, a.source_name), t.payee_normalized, t.description_raw,
-                   coalesce(s.amount_cents, t.amount_cents), c.name, t.kind, coalesce(s.note, t.note), t.pending, s.id IS NOT NULL, t.source, coalesce(t.display_name, al.display_name),
-                   array_to_string(ARRAY(SELECT x.name FROM categories x WHERE s.id IS NULL AND x.id = ANY(t.also_category_ids) AND x.id IS DISTINCT FROM t.category_id ORDER BY x.name), ', ')
-                 FROM transactions t JOIN accounts a ON a.id = t.account_id AND a.duplicate_of IS NULL AND NOT a.hidden
-                 LEFT JOIN payee_aliases al ON al.payee_normalized = t.payee_normalized
-                 LEFT JOIN transaction_splits s ON s.transaction_id = t.id
-                 LEFT JOIN categories c ON c.id = coalesce(s.category_id, t.category_id)
-                 WHERE ($1::date IS NULL OR t.posted_date >= $1) AND ($2::date IS NULL OR t.posted_date <= $2)
-                 ORDER BY t.posted_date, t.id, s.position",
-            )
-            .bind(from)
-            .bind(to)
-            .fetch_all(&mut *conn)
-            .await?;
-            w.write_record(["Date", "Account", "Institution", "Payee", "Bank description", "Amount", "Category", "Kind", "Note", "Pending", "Split", "Source", "Id", "Also in"])?;
-            any |= !rows.is_empty();
-            for r in rows {
-                w.write_record([
-                    r.1.to_string(),
-                    text_cell(r.3),
-                    text_cell(r.2),
-                    text_cell(r.13.unwrap_or_else(|| payees::display(&r.4))),
-                    text_cell(r.5),
-                    money::to_decimal(r.6),
-                    text_cell(r.7.unwrap_or_default()),
-                    r.8,
-                    text_cell(r.9.unwrap_or_default()),
-                    if r.10 { "yes".into() } else { String::new() },
-                    if r.11 { "yes".into() } else { String::new() },
-                    r.12,
-                    r.0.to_string(),
-                    text_cell(r.14),
-                ])?;
-            }
+    let mut reply = if kind == "spreadsheet" {
+        let sheets = export::everything(&mut conn, r, today, ctx.tz).await?;
+        if sheets.is_empty() {
+            return refused("empty");
         }
-        // As you see them: amount owed shown positive for cards and loans.
-        "balances" => {
-            let rows: Vec<(NaiveDate, String, String, String, i64, Option<i64>, String)> = sqlx::query_as(
-                "SELECT b.as_of_date, coalesce(a.display_name, a.source_name), a.institution, a.account_type, b.balance_cents, b.available_cents, b.source
-                 FROM balance_snapshots b JOIN accounts a ON a.id = b.account_id AND a.duplicate_of IS NULL AND NOT a.hidden
-                 WHERE ($1::date IS NULL OR b.as_of_date >= $1) AND ($2::date IS NULL OR b.as_of_date <= $2)
-                 ORDER BY b.as_of_date, a.display_order",
-            )
-            .bind(from)
-            .bind(to)
-            .fetch_all(&mut *conn)
-            .await?;
-            w.write_record(["Date", "Account", "Institution", "Type", "Balance", "Available", "Source"])?;
-            any |= !rows.is_empty();
-            for r in rows {
-                w.write_record([
-                    r.0.to_string(),
-                    text_cell(r.1),
-                    text_cell(r.2),
-                    models::type_label(&r.3).to_string(),
-                    money::to_decimal(models::display_balance(&r.3, r.4)),
-                    dec(r.5),
-                    r.6,
-                ])?;
+        // Making the file is all work and no waiting, so it gets a thread of its own.
+        let body = tokio::task::spawn_blocking(move || export::xlsx(&sheets)).await.map_err(|e| anyhow::anyhow!(e.to_string()))?.map_err(|e| anyhow::anyhow!(e.to_string()))?;
+        file("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", &format!("lumaurel-{days}.xlsx"), body)
+    } else {
+        let sheet = match kind.as_str() {
+            "transactions" => {
+                let mut search = Search::with_children(&mut conn, &filters).await?;
+                (search.from, search.to) = (r.from, r.to);
+                export::transactions(&mut conn, &search).await?.0
             }
+            "balances" => export::daily_balances(&mut conn, r).await?,
+            "holdings" => export::holdings(&mut conn, r, today).await?,
+            "daily_holdings" => export::daily_holdings(&mut conn, r).await?,
+            _ => export::recurring_items(&mut conn, today, ctx.tz).await?,
+        };
+        if sheet.rows.is_empty() {
+            return refused("empty");
         }
-        "holdings" => {
-            type Row = (NaiveDate, String, String, Option<String>, String, String, rust_decimal::Decimal, Option<i64>, i64, Option<i64>);
-            let rows: Vec<Row> = sqlx::query_as(
-                "SELECT h.as_of_date, coalesce(a.display_name, a.source_name), a.institution, s.symbol, s.name, s.security_type, h.quantity,
-                   h.price_cents, h.market_value_cents, h.cost_basis_cents
-                 FROM holding_snapshots h JOIN accounts a ON a.id = h.account_id AND a.duplicate_of IS NULL AND NOT a.hidden JOIN securities s ON s.id = h.security_id
-                 WHERE ($1::date IS NULL OR h.as_of_date >= $1) AND ($2::date IS NULL OR h.as_of_date <= $2)
-                 ORDER BY h.as_of_date, a.display_order, s.symbol NULLS LAST, s.name",
-            )
-            .bind(from)
-            .bind(to)
-            .fetch_all(&mut *conn)
-            .await?;
-            w.write_record(["Date", "Account", "Institution", "Symbol", "Name", "Type", "Shares", "Price", "Value", "Cost basis"])?;
-            any |= !rows.is_empty();
-            for r in rows {
-                w.write_record([
-                    r.0.to_string(),
-                    text_cell(r.1),
-                    text_cell(r.2),
-                    text_cell(r.3.unwrap_or_default()),
-                    text_cell(r.4),
-                    models::security_label(&r.5).to_string(),
-                    quantities::format(&r.6),
-                    dec(r.7),
-                    money::to_decimal(r.8),
-                    dec(r.9),
-                ])?;
-            }
-        }
-        _ => return Err(AppError::NotFound),
+        file("text/csv; charset=utf-8", &format!("lumaurel-{}-{days}.csv", kind.replace('_', "-")), export::csv(&sheet)?)
+    };
+    if !q.ticket.is_empty() && q.ticket.len() <= 20 && q.ticket.chars().all(|c| c.is_ascii_alphanumeric())
+        && let Ok(v) = HeaderValue::from_str(&format!("lumaurel_export_{}=1; Path=/settings/export; SameSite=Lax; Max-Age=60{}", q.ticket, if ctx.secure { "; Secure" } else { "" }))
+    {
+        reply.headers_mut().append(header::SET_COOKIE, v);
     }
-    if !any {
-        return Ok(ctx.redirect_alert("/settings/export", "There's nothing to download for those dates"));
-    }
-    let body = w.into_inner().map_err(|e| anyhow::anyhow!(e.to_string()))?;
-    let filename = format!("lumaurel-{kind}-{}.csv", ctx.today);
-    Ok((
-        [(header::CONTENT_TYPE, "text/csv; charset=utf-8".to_string()), (header::CONTENT_DISPOSITION, format!("attachment; filename=\"{filename}\""))],
-        body,
-    )
-        .into_response())
-}
-
-/// Text from banks (merchant names, notes) could start with = + - @ and run as a
-/// formula when the export is opened in Excel or Sheets; a leading ' keeps it text.
-fn text_cell(s: String) -> String {
-    if s.starts_with(['=', '+', '-', '@', '\t', '\r']) { format!("'{s}") } else { s }
-}
-
-#[cfg(test)]
-mod export_tests {
-    #[test]
-    fn neutralizes_spreadsheet_formulas() {
-        assert_eq!(super::text_cell("=HYPERLINK(\"x\")".into()), "'=HYPERLINK(\"x\")");
-        assert_eq!(super::text_cell("@SUM(A1)".into()), "'@SUM(A1)");
-        assert_eq!(super::text_cell("Trader Joe's".into()), "Trader Joe's");
-    }
+    Ok(reply)
 }

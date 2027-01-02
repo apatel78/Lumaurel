@@ -21,9 +21,12 @@ export function FilterMenu({ label, text, disabled, clear, clearText = "Show all
       const [to, me] = [e.target as Node, box.current]
       // Clicking a label's text focuses the page around the menu; that isn't leaving it.
       if (!me || me.contains(to) || (e.type === "focusin" && to.contains(me))) return
+      // In the phone's sheet, closing the list would move this button from under the finger before it's pressed.
+      const button = to instanceof Element && to.closest("a.btn-outline")
+      if (button && button.closest("dialog")) return
       setOpen(false)
       // The tap that puts the menu away does only that, not what's under it (a transaction, say). Another menu opens.
-      if (e.type !== "mousedown" || (to instanceof Element && to.closest(".filter-menu, .sheet-foot, .sheet-head, dialog.panel"))) return
+      if (e.type !== "mousedown" || button || (to instanceof Element && to.closest(".filter-menu, .sheet-foot, .sheet-head, dialog.panel"))) return
       const swallow = (c: Event) => {
         c.stopPropagation()
         c.preventDefault()

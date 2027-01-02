@@ -329,6 +329,8 @@ export function Transactions({ accounts, categories, uncategorized, query, onCle
               )}
             </>
   )
+  // The ignored ones are listed by merchant, which these filters don't say.
+  const canExport = !!meta?.count && !(merchants && mode === "ignored")
   const filters = (
     <>
               <DateFilter value={when} onChange={setWhen} />
@@ -339,6 +341,11 @@ export function Transactions({ accounts, categories, uncategorized, query, onCle
               {full && (
                 <a href="#/rules" className="btn-outline small-only">
                   Autocategorize
+                </a>
+              )}
+              {full && canExport && (
+                <a href={api.exportUrl(params)} className="btn-outline small-only">
+                  Export
                 </a>
               )}
             </>
@@ -410,8 +417,13 @@ export function Transactions({ accounts, categories, uncategorized, query, onCle
                   <a href="#/rules" className="btn-outline wide-only" title="Rules that categorize new transactions for you">
                     Autocategorize
                   </a>
+                  {canExport && (
+                    <a href={api.exportUrl(params)} className="btn-outline wide-only" title="Download these as a CSV file">
+                      Export
+                    </a>
+                  )}
                   <button className="btn-outline" disabled={adding} onClick={() => setAdding(true)}>
-                    {phone ? "Add" : "Add transaction"}
+                    <span>Add{!phone && <span className="roomy"> transaction</span>}</span>
                   </button>
                 </>
               ) : (

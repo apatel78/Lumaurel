@@ -100,7 +100,13 @@ small, .muted { color: var(--muted-fg); }
 /* The sidebar is the React app's (web/src/shell.tsx, styled by web/src/sidebar.css). */
 .shell { display: flex; }
 .main { flex: 1; min-width: 0; align-content: start; gap: 24px; }
-.export-dates { display: grid; grid-template-columns: repeat(2, minmax(0, 200px)); gap: 12px; }
+.export-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 240px)); gap: 12px; }
+@media (max-width: 640px) { .export-fields { grid-template-columns: 1fr; } }
+.export-fields:not(:has(option[value="custom"]:checked)) .export-custom { display: none; }
+/* Recurring is always as it is now, and holdings are as of one day. */
+.export-fields:has(option[value="recurring"]:checked) :is(.export-dates, .export-custom), .export-fields:has(option[value="holdings"]:checked) .export-from { display: none; }
+form[data-download] button { min-width: 104px; }
+form[data-download] button[aria-disabled="true"] { opacity: .6; cursor: default; }
 #side-root:empty { width: 260px; flex: none; background: #101114; border-right: 1px solid #1f2126; }
 :root[data-theme="light"] #side-root:empty { background: #ffffff; border-right-color: #e9ebef; }
 @media (min-width: 901px) { .main { padding: 24px 32px 48px; } }

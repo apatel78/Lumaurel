@@ -12,6 +12,7 @@ pub mod config;
 pub mod contributions;
 pub mod apy;
 pub mod demo;
+pub mod export;
 pub mod fake_simplefin;
 pub mod imports;
 pub mod income;

@@ -159,6 +159,7 @@ fn owner_routes() -> Router<AppState> {
         .route("/settings/import/restore", post(settings::restore_backup).layer(DefaultBodyLimit::max(crate::backup::MAX_BYTES + 64 * 1024)))
         .route("/settings/export", get(settings::export_page))
         .route("/settings/export/backup", get(settings::download_backup))
+        .route("/settings/export/file", get(settings::export_file))
         .route("/settings/export/{kind}", get(settings::export_download))
         // JSON for the React app in web/ (served from /app/).
         .route("/api/v1/overview", get(api_v1::overview))

@@ -57,8 +57,8 @@ fn ticker_payee<'a>(payee: &'a str, description: &str) -> Option<&'a str> {
     (short && !spelled_out()).then_some(payee)
 }
 
-/// `repaid`: this bare fund name is one of a dividend and its reinvestment (models::TXN_ROW_SELECT).
-pub fn title(description: &str, payee: &str, kind: &str, amount_cents: i64, repaid: bool) -> Option<String> {
+/// The security (its ticker when the text has one, else its name) and what happened to it. `repaid`: this bare fund name is one of a dividend and its reinvestment (models::TXN_ROW_SELECT).
+pub fn parts(description: &str, payee: &str, kind: &str, amount_cents: i64, repaid: bool) -> Option<(String, &'static str)> {
     let text = description.split_whitespace().collect::<Vec<_>>().join(" ");
     let what = match KINDS.iter().find(|(r, _)| r.is_match(&text)) {
         Some((_, what)) => what,
@@ -85,7 +85,11 @@ pub fn title(description: &str, payee: &str, kind: &str, amount_cents: i64, repa
         // In a sentence a word in capitals is the ticker; otherwise it's a name to tidy.
         if found.len() <= 5 && found.chars().all(|c| c.is_ascii_uppercase()) { found.to_string() } else { names::display(None, found, "mutual_fund") }
     };
-    Some(format!("{name} - {what}"))
+    Some((name, what))
+}
+
+pub fn title(description: &str, payee: &str, kind: &str, amount_cents: i64, repaid: bool) -> Option<String> {
+    parts(description, payee, kind, amount_cents, repaid).map(|(name, what)| format!("{name} - {what}"))
 }
 
 #[cfg(test)]

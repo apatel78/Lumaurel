@@ -198,6 +198,16 @@ pub async fn by_category_between(db: &mut PgConnection, from: NaiveDate, to: Nai
     .await
 }
 
+/// Each category's income (None: uncategorized) in each month between two dates.
+pub async fn by_month(db: &mut PgConnection, from: NaiveDate, to: NaiveDate) -> sqlx::Result<Vec<(NaiveDate, Option<i64>, i64)>> {
+    sqlx::query_as(&format!("SELECT date_trunc('month', t.posted_date)::date, c.id, sum(coalesce(s.amount_cents, t.amount_cents))::bigint {INCOME_LINES} GROUP BY 1, 2")).bind(from).bind(to).fetch_all(db).await
+}
+
+/// Every transaction and category that counts as income between two dates.
+pub async fn counted(db: &mut PgConnection, from: NaiveDate, to: NaiveDate) -> sqlx::Result<Vec<(Uuid, Option<i64>)>> {
+    sqlx::query_as(&format!("SELECT DISTINCT t.id, c.id {INCOME_LINES}")).bind(from).bind(to).fetch_all(db).await
+}
+
 /// What each transaction adds to one income category in a month (a split: its lines there).
 pub async fn category_lines(db: &mut PgConnection, categories: &[i64], month: NaiveDate) -> sqlx::Result<HashMap<Uuid, i64>> {
     let rows: Vec<(Uuid, i64)> =

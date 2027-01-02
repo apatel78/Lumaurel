@@ -60,7 +60,7 @@ AWS updates billing a few times a day, so the cap can take a few hours to notice
 
 ## Backups
 
-**Settings → Export Data** downloads everything in one file, and Import Data restores it into any copy of the app.
+**Settings → Export Data → Download a backup** saves everything in one file, and Import Data restores it into any copy of the app.
 
 `deploy/backup.sh` saves an encrypted copy of the database to your computer. It needs
 [age](https://github.com/FiloSottile/age) and the Postgres client tools; the top of the script explains the setup.

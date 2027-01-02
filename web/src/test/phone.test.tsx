@@ -67,3 +67,19 @@ it("marks the accounts that are current only while another is behind", async () 
   expect(await draw([], 1)).toEqual([false, false])
   expect(await draw(["8 banks last updated Wednesday"], 2)).toEqual([true, false])
 })
+
+it("keeps a list open under Export in the phone's filters, so the first tap isn't lost", async () => {
+  HTMLDialogElement.prototype.showModal = function () {
+    this.setAttribute("open", "")
+  }
+  await act(async () => root.render(<Transactions accounts={[]} categories={[]} uncategorized={0} query="" version={0} onChanged={() => {}} full today="2026-12-22" />))
+  await click(/^Filters/)
+  await click(/^All types/)
+  const link = [...document.querySelectorAll("dialog.sheet a")].find((a) => a.textContent === "Export")!
+  const open = () => document.querySelector("dialog.sheet .filter-pop") !== null
+  await act(async () => void link.dispatchEvent(new MouseEvent("mousedown", { bubbles: true })))
+  await act(async () => void link.dispatchEvent(new FocusEvent("focusin", { bubbles: true })))
+  expect(open()).toBe(true)
+  await act(async () => void document.querySelector("dialog.sheet h2")!.dispatchEvent(new MouseEvent("mousedown", { bubbles: true })))
+  expect(open()).toBe(false)
+})

@@ -272,6 +272,44 @@
     }
   }, true)
 
+  // ---- Downloads ---------------------------------------------------------------
+  // The page stays while the file is made, so the button says so until the file's cookie arrives.
+  // A date box that isn't shown must not stop the form, or be sent with it.
+  const hiddenDates = (form) => form.querySelectorAll(".export-custom").forEach((l) => (l.querySelector("input").disabled = getComputedStyle(l).display === "none"))
+  document.querySelectorAll("form[data-download]").forEach((form) => {
+    hiddenDates(form)
+    form.addEventListener("change", () => hiddenDates(form))
+  })
+  // Back can bring the choices back after the page has loaded.
+  window.addEventListener("pageshow", () => document.querySelectorAll("form[data-download]").forEach(hiddenDates))
+  document.addEventListener("submit", (e) => {
+    const form = e.target
+    if (!form.matches?.("form[data-download]")) return
+    const button = form.querySelector("button")
+    // Still there for the keyboard while it waits; a second press does nothing.
+    if (button.getAttribute("aria-disabled") === "true") return e.preventDefault()
+    const ticket = Date.now().toString(36)
+    let field = form.querySelector("[name=ticket]")
+    if (!field) {
+      field = Object.assign(document.createElement("input"), { type: "hidden", name: "ticket" })
+      form.append(field)
+    }
+    field.value = ticket
+    form.querySelector("[role=alert]")?.remove()
+    const text = button.textContent
+    const started = Date.now()
+    const status = form.querySelector("[role=status]")
+    button.setAttribute("aria-disabled", "true")
+    button.textContent = status.textContent = "Preparing…"
+    const timer = setInterval(() => {
+      if (!document.cookie.includes(`lumaurel_export_${ticket}=`) && Date.now() - started < 60_000) return
+      clearInterval(timer)
+      button.removeAttribute("aria-disabled")
+      button.textContent = text
+      status.textContent = ""
+    }, 250)
+  })
+
   // ---- Long requests (connect, history download) -------------------------------
   // The pressed button says what's happening; every other busy button (and the sidebar's Sync
   // now, web/src/shell.tsx) waits until the page has its answer.

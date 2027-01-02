@@ -771,6 +771,8 @@ const pairs = (f: Form): [string, string][] =>
 export const api = {
   sidebar: () => get<SidebarData>("/api/v1/sidebar"),
   overview: (month?: string) => get<Overview>(`/api/v1/overview${month ? `?month=${month}` : ""}`),
+  /** The file with every transaction these filters find. */
+  exportUrl: (params: Record<string, string | undefined>) => `/settings/export/transactions?${new URLSearchParams(Object.entries(params).filter((e): e is [string, string] => !!e[1]))}`,
   transactions: (params: Record<string, string | undefined>) => {
     const q = new URLSearchParams(Object.entries(params).filter((e): e is [string, string] => !!e[1]))
     return get<TxnPage>(`/api/v1/transactions?${q}`)

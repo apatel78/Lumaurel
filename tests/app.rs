@@ -9,6 +9,7 @@ use axum::http::{header, Request, StatusCode};
 use axum::Router;
 use lumaurel::auth::{owner, sessions};
 use lumaurel::config::Config;
+use lumaurel::export::{self, Cell, Range, Sheet};
 use lumaurel::fake_simplefin::{self, FakeSimpleFin};
 use lumaurel::providers::http::Http;
 use lumaurel::state::AppState;
@@ -848,7 +849,161 @@ async fn exports_download_as_csv(db: PgPool) {
     let r = a.get("/settings/export/transactions").await;
     assert_eq!(r.status, StatusCode::OK);
     assert!(r.headers.get(header::CONTENT_TYPE).unwrap().to_str().unwrap().starts_with("text/csv"));
+    assert!(r.body.starts_with('\u{feff}'), "Excel on Windows reads accents only with a byte order mark");
     assert!(r.body.lines().count() > 100);
+    for kind in ["balances", "holdings", "daily_holdings"] {
+        let r = a.get(&format!("/settings/export/{kind}?dates=all")).await;
+        assert_eq!(r.status, StatusCode::OK, "{kind}");
+        assert!(r.body.lines().count() > 1, "{kind}");
+    }
+    assert_eq!(a.get("/settings/export/secrets").await.status, StatusCode::NOT_FOUND);
+    // The button knows its file came by the cookie sent with it, and only a plain ticket is sent back.
+    let r = a.get("/settings/export/file?include=transactions&dates=all&ticket=abc123").await;
+    assert!(r.headers.get_all(header::SET_COOKIE).iter().any(|c| c.to_str().unwrap().starts_with("lumaurel_export_abc123=1;")));
+    let r = a.get("/settings/export/file?include=transactions&dates=all&ticket=a%3Bb").await;
+    assert!(!r.headers.get_all(header::SET_COOKIE).iter().any(|c| c.to_str().unwrap().contains("lumaurel_export")));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn the_spreadsheet_has_every_tab_and_survives_lambda(db: PgPool) {
+    use base64::Engine;
+    let a = signed_in_with_bank(db).await;
+    let mut conn = a.state.db.acquire().await.unwrap();
+    let (today, tz) = (a.state.cfg.today(), a.state.cfg.tz);
+    let sheets = export::everything(&mut conn, Range::default(), today, tz).await.unwrap();
+    let names: Vec<&str> = sheets.iter().map(|s| s.name).collect();
+    for tab in ["Transactions", "By Month", "Accounts", "Balances", "Holdings"] {
+        assert!(names.contains(&tab), "{tab}: {names:?}");
+    }
+    assert!(sheets.iter().all(|s| !s.rows.is_empty() && s.rows.iter().all(|r| r.len() == s.columns.len())));
+    // The tabs say what the app says.
+    let net = a.get_api("/api/v1/overview").await["totals"]["net_worth_cents"].as_i64().unwrap();
+    assert_eq!(cell(&sheets, "Accounts", "Net worth", "Balance"), Cell::Cents(net));
+    let listed = a.get_api("/api/v1/transactions").await["count"].as_i64().unwrap();
+    assert_eq!(sheets[0].rows.len() as i64, listed);
+
+    // Through Lambda's JSON the file arrives whole.
+    let mut ask = home_event();
+    ask["rawPath"] = json!("/settings/export/file");
+    ask["requestContext"]["http"]["path"] = json!("/settings/export/file");
+    ask["rawQueryString"] = json!("include=spreadsheet&dates=all");
+    ask["cookies"] = json!([a.cookie.clone().unwrap()]);
+    let r = lambda(&a, ask).await.unwrap();
+    assert_eq!((&r["statusCode"], &r["isBase64Encoded"]), (&json!(200), &json!(true)), "{r}");
+    let file = base64::engine::general_purpose::STANDARD.decode(r["body"].as_str().unwrap()).unwrap();
+    assert!(file.starts_with(b"PK") && file[file.len() - 22..].starts_with(b"PK\x05\x06"), "a whole zip file");
+    let last = format!("xl/worksheets/sheet{}.xml", sheets.len());
+    assert!(file.windows(last.len()).any(|w| w == last.as_bytes()), "a sheet for each tab");
+}
+
+/// What a tab says under `column` in the first row that starts with `first`.
+fn cell(sheets: &[Sheet], tab: &str, first: &str, column: &str) -> Cell {
+    let s = sheets.iter().find(|s| s.name == tab).unwrap_or_else(|| panic!("no {tab} tab"));
+    let c = s.columns.iter().position(|c| c.0 == column).unwrap_or_else(|| panic!("no {column} in {tab}"));
+    s.rows.iter().find(|r| r[0] == Cell::Text(first.into())).unwrap_or_else(|| panic!("no {first} in {tab}"))[c].clone()
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn exported_debts_are_negative_and_a_quiet_day_gives_the_last_balance(db: PgPool) {
+    let mut a = app(db);
+    a.sign_in().await;
+    let today = a.state.cfg.today();
+    let day = |ago: i64| today - chrono::Duration::days(ago);
+    let (cash, card) = (plain_account(&a, "Cash", "checking").await, plain_account(&a, "Card", "credit_card").await);
+    balance_on(&a, cash, 20, 100_000).await;
+    balance_on(&a, cash, 2, 300_000).await;
+    balance_on(&a, card, 20, -25_000).await;
+    let mut conn = a.state.db.acquire().await.unwrap();
+    // Ten days ago nothing was recorded, so it's what was there ten days before that.
+    let on = Range { from: Some(day(10)), to: Some(day(10)) };
+    let sheets = export::everything(&mut conn, on, today, a.state.cfg.tz).await.unwrap();
+    assert_eq!(cell(&sheets, "Accounts", "Cash", "Balance"), Cell::Cents(100_000));
+    assert_eq!(cell(&sheets, "Accounts", "Cash", "As of"), Cell::Date(day(20)));
+    assert_eq!(cell(&sheets, "Accounts", "Card", "Balance"), Cell::Cents(-25_000));
+    assert_eq!(cell(&sheets, "Accounts", "Net worth", "Balance"), Cell::Cents(75_000));
+    assert!(sheets.iter().all(|s| s.name != "By Month"), "empty tabs are left out");
+    assert_eq!(sheets[0].rows, [[Cell::Text("No transactions in these dates".into())]]);
+    let csv = a.get(&format!("/settings/export/balances?from={0}&to={0}", day(10))).await.body;
+    assert_eq!(csv.lines().count(), 3, "{csv}");
+    assert!(csv.contains("-250.00") && csv.contains(&day(20).to_string()), "{csv}");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn exported_split_parts_are_what_their_categories_are(db: PgPool) {
+    let mut a = app(db);
+    a.sign_in().await;
+    let acct = plain_account(&a, "Cash", "checking").await;
+    let pay = plain_txn(&a, acct, 3, 90_000, "ACME PAYROLL", "income").await;
+    let (salary, health) = (a.category_id("Paycheck").await, a.category_id("Health").await);
+    sqlx::query("INSERT INTO transaction_splits (transaction_id, amount_cents, position, category_id) VALUES ($1, 100000, 0, $2), ($1, -10000, 1, $3)")
+        .bind(pay).bind(salary).bind(health).execute(&a.state.db).await.unwrap();
+    let trip: i64 = a.scalar("INSERT INTO trips (name) VALUES ('Coast') RETURNING id").await;
+    let meal = plain_txn(&a, acct, 2, -4_000, "ZORBLAT CAFÉ", "expense").await;
+    sqlx::query("UPDATE transactions SET trip_id = $1 WHERE id = $2").bind(trip).bind(meal).execute(&a.state.db).await.unwrap();
+
+    let all = a.get("/settings/export/transactions").await.body;
+    let line = |text: &str| all.lines().find(|l| l.contains(text)).unwrap_or_else(|| panic!("no {text}: {all}")).to_string();
+    assert!(line(",1000.00,").contains("Paycheck,Income,Income"), "{all}");
+    assert!(line(",-100.00,").contains("Health,Expense,Spending"), "{all}");
+    assert!(line("ZORBLAT").contains("Uncategorized,Expense,Spending,Coast") && line("ZORBLAT").contains('É'), "{all}");
+
+    // The Transactions page's filters, as its Export button sends them.
+    let found = a.get(&format!("/settings/export/transactions?category={health}")).await.body;
+    assert_eq!(found.lines().count(), 2, "only that part: {found}");
+    assert_eq!(a.get("/settings/export/transactions?q=zorblat").await.body.lines().count(), 2);
+    // Also in a category: listed there, but its money is counted in its own.
+    let dining = a.category_id("Dining").await;
+    sqlx::query("UPDATE transactions SET category_id = $1, also_category_ids = ARRAY[$2] WHERE id = $3").bind(dining).bind(health).bind(meal).execute(&a.state.db).await.unwrap();
+    let found = a.get(&format!("/settings/export/transactions?category={health}")).await.body;
+    assert!(found.lines().any(|l| l.contains("ZORBLAT") && l.contains("Counted in Dining")), "{found}");
+    // An account whose purchases you leave out of spending says so.
+    sqlx::query("UPDATE accounts SET include_in_spending = false").execute(&a.state.db).await.unwrap();
+    assert!(a.get("/settings/export/transactions?q=zorblat").await.body.contains("Dining,Expense,Not counted"));
+    // Opened in the app again, the file's columns are found.
+    let header: Vec<String> = all.trim_start_matches('\u{feff}').lines().next().unwrap().split(',').map(String::from).collect();
+    let m = lumaurel::imports::mappings::guess_txn(&header);
+    assert_eq!((m.date.as_deref(), m.payee.as_deref(), m.amount.as_deref(), m.description.as_deref()), (Some("Date"), Some("Merchant"), Some("Amount"), Some("Bank description")));
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn exported_holdings_have_typed_costs_and_go_back_in_time(db: PgPool) {
+    let mut a = app(db);
+    a.sign_in().await;
+    let today = a.state.cfg.today();
+    let acct = plain_account(&a, "Broker", "brokerage").await;
+    let coin: i64 = a.scalar("INSERT INTO securities (source_key, symbol, name, security_type) VALUES ('t:eth', 'ETH', 'Ethereum', 'crypto') RETURNING id").await;
+    for (ago, shares, cents) in [(40, 1, 5_000i64), (1, 2, 20_000)] {
+        let day = today - chrono::Duration::days(ago);
+        sqlx::query("INSERT INTO holding_snapshots (account_id, security_id, as_of_date, quantity, market_value_cents, source) VALUES ($1, $2, $3, $4, $5, 'plaid')")
+            .bind(acct).bind(coin).bind(day).bind(shares).bind(cents).execute(&a.state.db).await.unwrap();
+        balance_on(&a, acct, ago, cents).await;
+    }
+    assert_eq!(a.post_api(&format!("/accounts/{acct}/cost"), &[("security_id", coin.to_string()), ("cost", "150".into())]).await.status, StatusCode::OK);
+    let now = a.get("/settings/export/holdings").await.body;
+    assert!(now.contains(",200.00,75.00,150.00,You,50.00,"), "{now}");
+    let before = (today - chrono::Duration::days(30)).to_string();
+    let then = a.get(&format!("/settings/export/holdings?to={before}")).await.body;
+    assert_eq!(then.lines().count(), 2);
+    assert!(then.contains(",50.00,") && !then.contains(",200.00,"), "{then}");
+}
+
+#[sqlx::test(migrations = "./migrations")]
+async fn an_export_that_gives_nothing_says_why_and_keeps_the_dates(db: PgPool) {
+    let a = signed_in_with_bank(db).await;
+    for (asked, why, says) in [
+        ("from=2026-05-02&to=2026-05-01", "order", "From must be before To"),
+        ("from=soon&to=", "dates", "Check the dates"),
+        ("from=&to=", "none", "Choose a date"),
+        ("from=1990-01-01&to=1990-01-31", "empty", "nothing from those dates"),
+    ] {
+        for include in ["spreadsheet", "transactions"] {
+            let r = a.get(&format!("/settings/export/file?include={include}&dates=custom&{asked}")).await;
+            assert_eq!(r.status, StatusCode::SEE_OTHER, "{include} {asked}");
+            let back = r.location().to_string();
+            assert!(back.contains(&format!("include={include}&dates=custom&{asked}&problem={why}")), "{back}");
+            assert!(a.get(&back).await.body.replace("&#39;", "'").contains(says), "{back}");
+        }
+    }
 }
 
 #[sqlx::test(migrations = "./migrations")]
@@ -2792,8 +2947,7 @@ async fn an_import_can_make_its_own_account_and_works_out_what_the_file_holds(db
 async fn export_covers_everything_by_default_and_leaves_out_duplicate_accounts(db: PgPool) {
     let a = signed_in_with_bank(db).await;
     let page = a.get("/settings/export").await.body;
-    assert!(page.contains(r#"name="from">"#), "no dates means everything: {page}");
-    assert!(page.contains("Download a backup") && page.contains("/settings/export/balances") && page.contains("/settings/export/holdings"));
+    assert!(page.contains("Download a backup") && page.contains("Everything (Excel)"), "{page}");
 
     let all = a.get("/settings/export/transactions").await.body;
     let before = all.lines().count();
@@ -5165,6 +5319,10 @@ async fn an_hsa_in_two_accounts_counts_a_deposit_once(db: PgPool) {
     sqlx::query("UPDATE accounts SET source_name = 'Health'").execute(&a.state.db).await.unwrap();
     let y = put_in(&a, Hsa, 2026, "2026-12-30").await;
     assert_eq!((&y["total_cents"], y["ask"].as_array().unwrap().len()), (&json!(50_000), 1), "{y}");
+    // The spreadsheet says so too, instead of leaving it out.
+    let sheets = export::everything(&mut a.state.db.acquire().await.unwrap(), Range::default(), a.state.cfg.today(), a.state.cfg.tz).await.unwrap();
+    let rows = &sheets.iter().find(|s| s.name == "Contributions").unwrap().rows;
+    assert!(rows.iter().any(|r| matches!(&r[7], Cell::Text(t) if t.contains("may be a contribution"))), "{rows:?}");
 }
 
 #[sqlx::test(migrations = "./migrations")]

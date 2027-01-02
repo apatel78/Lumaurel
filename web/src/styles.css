@@ -627,6 +627,7 @@ html:has(dialog.panel[open]) { overflow: hidden; }
 .tx-acts { display: flex; align-items: center; gap: 8px; margin-left: auto; }
 .tx-acts .badge { margin-left: 6px; }
 @media (min-width: 641px) { .small-only { display: none !important; } }
+@media (max-width: 1180px) { .roomy { display: none; } }
 @media (max-width: 640px) {
   .wide-only { display: none !important; }
   .tx-head.two .select { max-width: 100%; }

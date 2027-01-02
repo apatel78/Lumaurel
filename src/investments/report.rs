@@ -251,21 +251,38 @@ pub async fn cash(db: &mut PgConnection, ids: &[Uuid]) -> sqlx::Result<HashMap<U
 /// Current holdings (each account's latest date), combined by security across
 /// accounts, with each one's value at start when known.
 pub async fn holdings(db: &mut PgConnection, ids: &[Uuid], start: NaiveDate) -> sqlx::Result<Vec<Holding>> {
+    holdings_on(db, ids, start, None).await
+}
+
+/// The same as they were on a day (None: now).
+pub async fn holdings_on(db: &mut PgConnection, ids: &[Uuid], start: NaiveDate, day: Option<NaiveDate>) -> sqlx::Result<Vec<Holding>> {
+    let current = match day {
+        // The tables as they were: these names stand for the real ones in the rest of the query.
+        Some(d) => CURRENT.replacen(
+            "WITH src",
+            &format!(
+                "WITH holding_snapshots AS (SELECT * FROM holding_snapshots WHERE as_of_date <= DATE '{d}'),
+                 balance_snapshots AS (SELECT * FROM balance_snapshots WHERE as_of_date <= DATE '{d}'), src"
+            ),
+            1,
+        ),
+        None => CURRENT.to_string(),
+    };
     if ids.is_empty() {
         return Ok(vec![]);
     }
     type Row = (i64, Option<String>, String, String, Decimal, Option<i64>, i64, Option<i64>, Option<bool>, Option<i64>, Vec<String>, NaiveDate, bool, bool, bool);
     // No source gave a cost: the purchases themselves may tell.
     let unknown: Vec<cost::Position> = sqlx::query_as(&format!(
-        "{CURRENT} SELECT cur.shown, cur.security_id, s.symbol, s.name, cur.quantity::float8 AS quantity FROM cur JOIN securities s ON s.id = cur.security_id
+        "{current} SELECT cur.shown, cur.security_id, s.symbol, s.name, cur.quantity::float8 AS quantity FROM cur JOIN securities s ON s.id = cur.security_id
          WHERE cur.cost_basis_cents IS NULL AND s.security_type <> 'cash' AND coalesce(s.symbol, '') NOT LIKE 'CUR:%'"
     ))
     .bind(ids)
     .fetch_all(&mut *db)
     .await?;
-    let worked = cost::work_out(db, &unknown).await?;
+    let worked = cost::work_out(db, &unknown, day).await?;
     let rows: Vec<Row> = sqlx::query_as(
-        &format!("{CURRENT}, worked AS (
+        &format!("{current}, worked AS (
           SELECT * FROM unnest($3::uuid[], $4::bigint[], $5::bigint[], $6::boolean[], $7::boolean[]) AS w(shown, security_id, cost, deposits, typed)
         ), start_day AS (
           SELECT src.shown, src.held, max(h.as_of_date) AS d FROM src JOIN holding_snapshots h ON h.account_id = src.held
