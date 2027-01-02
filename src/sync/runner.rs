@@ -22,7 +22,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration as StdDuration, Instant};
 
-use chrono::{DateTime, Duration, NaiveDate, Utc};
+use chrono::{DateTime, Duration, NaiveDate, SubsecRound, Utc};
 use serde::Serialize;
 use serde_json::json;
 use sqlx::{PgConnection, PgPool};
@@ -521,7 +521,8 @@ impl Runner {
     }
 
     async fn run_claimed(&self, trigger: Trigger, only: Option<&[Uuid]>) -> sqlx::Result<RunResult> {
-        let now = self.now.unwrap_or_else(Utc::now);
+        // To the microsecond, like Postgres: a finer time would look later than itself once saved.
+        let now = self.now.unwrap_or_else(Utc::now).trunc_subsecs(6);
         let run_id = self.open_run(trigger, now).await?;
         let mut guard = RunGuard { db: self.db.clone(), run_id, claims: vec![], done: false };
         let result = self.run_inner(trigger, only, now, run_id, &mut guard).await;

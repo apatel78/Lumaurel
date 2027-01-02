@@ -1321,6 +1321,8 @@ async fn many_slow_banks_still_end_before_the_time_limit(db: PgPool) {
     let cfg = { let mut c = plaid_config(); c.sync_retry_wait = Duration::from_millis(300); c };
     night.cfg = Arc::new(cfg);
     (night.run_limit, night.try_needs) = (Duration::from_secs(3), Duration::from_secs(1));
+    // Linux clocks are finer than the microseconds Postgres keeps, so what was just saved reads as a little earlier.
+    night.now = Some(chrono::SubsecRound::trunc_subsecs(chrono::Utc::now(), 6) + chrono::Duration::nanoseconds(500));
     let run = tokio::spawn(async move { let t = std::time::Instant::now(); (night.run(Trigger::Cron).await.unwrap(), t.elapsed()) });
     until("both first tries", async || banks.sf.fetches() == 1 && banks.plaid.fetches() == 1).await;
     a.banks.plaid.fail(None);
